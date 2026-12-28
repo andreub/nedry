@@ -78,6 +78,8 @@ enum Phase {
     Rejected,
     Succeeded,
     Failed,
+    /// The host stopped in the middle, so nobody knows how it ended.
+    Lost,
 }
 
 impl Phase {
@@ -165,6 +167,40 @@ impl Hub {
     }
 }
 
+/// After its time plus this, a request without news is over: its host is gone. The host decides with its own clock.
+const GRACE: u64 = 10;
+/// No request lasts longer than this, whatever the host says.
+const MAX_LIFE: u64 = 3600;
+
+impl Hub {
+    fn close_in_time(self: &Arc<Self>, id: String, expires_at: u64) {
+        let hub = Arc::clone(self);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let left = expires_at.saturating_sub(now).min(MAX_LIFE).saturating_add(GRACE);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(left)).await;
+            if let Some(entry) = lock(&hub.requests).get(&id) {
+                match entry.phase() {
+                    Phase::Pending => hub.set(entry, Phase::Expired, None),
+                    Phase::Answered => hub.set(entry, Phase::Lost, None),
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// `nedryd` has just started, so what it had before is over. It publishes again what it has now.
+    fn host_started(&self, host: &str) {
+        for entry in lock(&self.requests).values().filter(|e| e.host == host) {
+            match entry.phase() {
+                Phase::Pending => self.set(entry, Phase::Cancelled, None),
+                Phase::Answered | Phase::Running => self.set(entry, Phase::Lost, None),
+                _ => {}
+            }
+        }
+    }
+}
+
 async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
     let host = match hub.host(&headers, peer).await {
         Ok((host, _)) => host,
@@ -178,6 +214,7 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     let credentials: Vec<String> =
         credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
     let summary = list::Summary::new(&request, &bytes);
+    hub.close_in_time(request.id.clone(), request.expires_at);
     hub.store(request.id, Entry::new(host, bytes, request.expires_at, credentials, summary))
 }
 
@@ -238,8 +275,16 @@ async fn result(
 }
 
 /// One JSON line per answer, and an empty line as heartbeat.
-async fn stream(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> Result<Response, StatusCode> {
+async fn stream(
+    State(hub): Shared,
+    ConnectInfo(peer): From,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
     let (host, known) = hub.host(&headers, peer).await?;
+    if uri.query() == Some("started=true") {
+        hub.host_started(&host);
+    }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     lock(&hub.streams).insert(host.clone(), tx.clone());
     tokio::spawn(async move {

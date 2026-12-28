@@ -16,7 +16,8 @@ async function joining() {
   const hosts = await ask('/api/v1/joining'), box = await caches.open('news');
   const told = JSON.parse((await (await box.match('/joining'))?.text()) ?? '[]');
   await box.put('/joining', new Response(JSON.stringify(hosts.map((h) => h.id))));
-  return hosts.filter((h) => !told.includes(h.id)).map((h) => h.host);
+  const names = (list) => list.map((h) => h.host);
+  return { all: names(hosts), fresh: names(hosts.filter((h) => !told.includes(h.id))) };
 }
 const joinText = (hosts) => (es ? [`¿Añadir ${hosts.join(', ')}?`, 'Escanea el QR de su terminal. Hasta entonces no se añade.'] : [`Add ${hosts.join(', ')}?`, 'Scan the QR code in its terminal. It is not added until then.']);
 /** Hosts and passkeys that came in or left and were not notified yet. The settings write the first mark; without one,
@@ -44,13 +45,14 @@ const show = (tag, [title, body], renotify) => self.registration.showNotificatio
 /** Always shows something, because iOS takes the permission away from a page that does not. */
 async function notify() {
   try {
-    const [news, joins, hosts] = await Promise.all([unseen().catch(() => []), joining().catch(() => []), ask('/api/v1/pending')]);
-    if (joins.length) await show('join', joinText(joins), true);
+    const [news, joins, hosts] = await Promise.all([unseen().catch(() => []), joining().catch(() => ({ all: [], fresh: [] })), ask('/api/v1/pending')]);
+    const quiet = !news.length && !hosts.length && joins.all.length;
+    if (joins.fresh.length || quiet) await show('join', joinText(joins.all), joins.fresh.length > 0);
     if (news.length) {
-      for (const old of joins.length ? [] : await self.registration.getNotifications({ tag: 'join' })) old.close();
+      for (const old of joins.all.length ? [] : await self.registration.getNotifications({ tag: 'join' })) old.close();
       await show('news', newsText(news), true);
     }
-    const other = news.length || joins.length;
+    const other = news.length || joins.fresh.length || quiet;
     // One push may be about everything.
     if (hosts.length || !other) await show('pending', pendingText(hosts), !other);
   } catch { await show('pending', es ? ['Hay algo nuevo', 'Ábrelo para verlo.'] : ['There is something new', 'Open it to see it.'], true); }

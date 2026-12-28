@@ -25,7 +25,7 @@ export function passkeyPage(app, { passkeys }) {
   const { button, status, say, does } = action(T.create);
   const steps = section([], card('', el('p', {}, T.createWhy), small(T.createSteps)), card('claim', el('p', {}, T.createHint)));
   const heading = title(T.createTitle), actions = el('div', { class: 'actions' }, button);
-  app.replaceChildren(bar(), heading, steps, actions, status);
+  app.replaceChildren(bar(heading), steps, actions, status);
   does(async () => {
     const passkey = await createPasskey('Nedry', passkeys.map((p) => p.id));
     button.textContent = T.check; button.disabled = false; say('');
@@ -48,24 +48,25 @@ export async function pairPage(app, { passkeys }) {
   try { secret = unb64(link); } catch { secret = new Uint8Array(); }
   const id = b64(await sha256(join(text.encode('nedry/v1/pair-id'), new Uint8Array(1), secret)));
   const answer = secret.length === 32 && await fetch(`/api/v1/pairings/${id}`);
-  if (!answer || !answer.ok) { app.replaceChildren(bar(), title(T.badLink), section([], el('p', {}, T.badLinkHow))); return; }
+  if (!answer || !answer.ok) { app.replaceChildren(bar(title(T.badLink)), section([], el('p', {}, T.badLinkHow))); return; }
   const p = await answer.json();
   const about = section([], card('', el('p', {}, T.addDevice, ' ', el('strong', {}, ...safe(p.device)), '.'), el('p', {}, T.addMeans, ' ', el('strong', {}, ...safe(p.approver)), '.')), card('claim', el('p', {}, T.addOnlyIf)));
   const heading = title('');
   heading.append(`${p.member ? T.trustOn : T.addTitle} `, ...safe(p.host), '?');
   if (!passkeys.length) {
-    app.replaceChildren(bar(), heading, about, section([], el('p', {}, T.firstPasskey)), el('div', { class: 'actions' }, el('a', { class: 'go button', href: `/passkey#${link}` }, T.create)));
+    app.replaceChildren(bar(heading), about, section([], el('p', {}, T.firstPasskey)), el('div', { class: 'actions' }, el('a', { class: 'go button', href: `/passkey#${link}` }, T.create)));
     return;
   }
   const { button, status, say, does } = action(p.member ? T.trust : T.addHost);
   const actions = el('div', { class: 'actions' }, button);
-  app.replaceChildren(bar(), heading, about, actions, status);
+  app.replaceChildren(bar(heading), about, actions, status);
   does(async () => {
     const signed = text.encode([location.hostname, p.host, p.token, p.approver, p.id].join('\n'));
     const { assertion, mldsa65Public } = await sign('nedry/v1/pair', signed, passkeys.map((k) => k.id));
     const passkey = { es256: passkeys.find((k) => k.id === assertion.credential_id).es256, mldsa65: b64(mldsa65Public), assertion };
     const mac = b64(await hmac(secret, text.encode([assertion.credential_id, passkey.es256, passkey.mldsa65].join('\n'))));
     const sent = await post(`/api/v1/pairings/${p.id}`, { passkey, mac });
+    if (sent.status === 504 || sent.status === 404) { say(T.nobodyThere, 'bad'); button.hidden = true; return; }
     if (sent.status === 409) { say(T.nameTaken, 'bad'); return; }
     await checked(sent);
     document.body.dataset.phase = 'added';

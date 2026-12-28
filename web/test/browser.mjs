@@ -28,6 +28,7 @@ const operations = {
   text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.innerText); },
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
+  slowStatus: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 12000 }, has); },
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
   elements: async ({ at }) => (await page.$$(at)).length,
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
@@ -59,7 +60,10 @@ const operations = {
   forgetNews: async () => page.evaluate(() => caches.delete('news')),
   waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },
   dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),
-  shot: async ({ path }) => { await page.screenshot({ path, fullPage: true }); },
+  shot: async ({ path }) => {
+    // The page may be changing at that moment.
+    for (let left = 3; ; left--) try { await page.waitForSelector('h1'); await page.screenshot({ path, fullPage: true }); return; } catch (e) { if (!left) throw e; await new Promise((r) => setTimeout(r, 200)); }
+  },
   problems: async () => problems,
 };
 console.log('ready');

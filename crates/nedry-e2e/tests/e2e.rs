@@ -528,3 +528,107 @@ fn a_renewed_certificate_is_used_without_a_restart() {
     w.approve(&asked.id);
     assert_eq!(asked.end().stdout, "still here\n");
 }
+
+fn becomes(w: &World, id: &str, phase: &str, limit: u64) {
+    let deadline = Instant::now() + Duration::from_secs(limit);
+    while w.look(id).0 != phase {
+        assert!(Instant::now() < deadline, "it is {} and not {phase}", w.look(id).0);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Ctrl+C in a real terminal, while it waits.
+#[test]
+fn ctrl_c_in_a_terminal_cancels_it() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let w = World::new();
+    let line = format!("{} run -- touch {}", binary("nedry").display(), text(&w, "mark"));
+    let mut child = Command::new("script")
+        .args(["-qec", &line, "/dev/null"])
+        .env("NEDRY_SOCKET", w.socket("host-a", "bot"))
+        .current_dir(w.home(BOT))
+        .uid(BOT)
+        .gid(BOT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let id = loop {
+        let mut seen = String::new();
+        assert!(output.read_line(&mut seen).unwrap() > 0, "no link");
+        if let Some((_, id)) = seen.trim().rsplit_once("/r/") {
+            break id.to_owned();
+        }
+    };
+    let answer = w.sign(&id);
+    child.stdin.as_mut().unwrap().write_all(b"\x03").unwrap();
+    becomes(&w, &id, "cancelled", 5);
+    assert_eq!(w.answer(&id, &answer), 409);
+    child.wait().unwrap();
+    assert!(!w.dir.join("mark").exists());
+}
+
+#[test]
+fn a_restarted_host_leaves_nothing_waiting_on_the_phone() {
+    let mut w = World::new();
+    let waiting = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let running = w.ask("host-a", &["--", "sleep", "30"]);
+    let other = w.ask("host-b", &["--", "true"]);
+    let late = w.sign(&waiting.id);
+    let (first, second) = (waiting.id.clone(), running.id.clone());
+    w.approve(&running.id);
+    becomes(&w, &running.id, "running", 5);
+    w.stop_host("host-a");
+    assert_eq!(waiting.end().code, 123, "the terminal does not wait for ever");
+    running.end();
+    w.start_host("host-a");
+    becomes(&w, &first, "cancelled", 8);
+    becomes(&w, &second, "lost", 8);
+    assert_eq!(w.look(&other.id).0, "pending", "the other host has nothing to do with it");
+    assert_eq!(w.answer(&first, &late), 409);
+    w.approve(&other.id);
+    assert_eq!(other.end().code, 0);
+    let again = w.ask("host-a", &["--", "echo", "back"]);
+    w.approve(&again.id);
+    assert_eq!(again.end().stdout, "back\n");
+    assert!(!w.dir.join("mark").exists());
+}
+
+/// The host went away and never came back: the hub closes the request on its own.
+#[test]
+fn a_request_without_a_host_expires_on_the_phone() {
+    let mut w = World::new();
+    let asked = w.ask("host-a", &["--", "true"]);
+    let mut request: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    let id = nedry_core::random_id().unwrap();
+    request["id"] = id.clone().into();
+    request["expires_at"] = (request["created_at"].as_u64().unwrap()).into();
+    w.stop_host("host-a");
+    let body = serde_json::to_vec(&request).unwrap();
+    assert_eq!(w.call(Some(w.token("host-a")), "POST", "/api/v1/requests", &body).0, 200);
+    assert_eq!(w.look(&id).0, "pending");
+    becomes(&w, &id, "expired", 15);
+}
+
+/// Two devices, or two taps: only the first answer counts.
+#[test]
+fn only_the_first_answer_counts() {
+    let w = World::new();
+    let asked = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let answer = w.sign(&asked.id);
+    w.deny(&asked.id);
+    assert_eq!(w.answer(&asked.id, &answer), 409);
+    asked.end();
+    assert!(!w.dir.join("mark").exists());
+    let asked = w.ask("host-a", &["--", "sh", "-c", &format!("echo x >> {}", text(&w, "count"))]);
+    let answer = w.sign(&asked.id);
+    let codes: Vec<u16> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..6).map(|_| s.spawn(|| w.answer(&asked.id, &answer))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 1, "{codes:?}");
+    assert_eq!(asked.end().code, 0);
+    assert_eq!(std::fs::read_to_string(w.dir.join("count")).unwrap(), "x\n");
+}

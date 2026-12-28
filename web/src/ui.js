@@ -43,9 +43,25 @@ function slidersIcon() {
   return icon;
 }
 
-/** The bar of every page: the logo leads to the list of requests, and the button to the settings. */
-export const bar = () => el('nav', { class: 'bar' },
-  el('a', { class: 'brand', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 }), el('span', {}, 'Nedry')),
+/** The bar of every page, with its title: the logo leads to the list of requests, and the button to the settings. */
+export const bar = (heading) => el('nav', { class: 'bar' },
+  el('a', { class: 'brand', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 })), heading,
   el('a', { class: 'gear', href: '/settings', 'aria-label': T.settings }, slidersIcon()));
 
 export const title = (text) => el('h1', { class: 'title' }, text);
+
+/** Follows what the hub pushes, for as long as the page is open. The browser gives up when the hub answers with an error,
+ * for example just after a restart, and a phone cuts it without saying so while the page is not in view. */
+export function follow(url, onData, onLost = () => {}) {
+  let events, again, over = false;
+  const open = () => {
+    clearTimeout(again); events?.close();
+    events = new EventSource(url);
+    events.onmessage = (e) => onData(JSON.parse(e.data));
+    events.onerror = () => { onLost(); if (events.readyState === EventSource.CLOSED && !over) { clearTimeout(again); again = setTimeout(open, 1500); } };
+  };
+  const seen = () => { if (document.visibilityState === 'visible' && !over) open(); };
+  document.addEventListener('visibilitychange', seen);
+  open();
+  return () => { over = true; clearTimeout(again); events.close(); document.removeEventListener('visibilitychange', seen); };
+}

@@ -1,7 +1,7 @@
 //! A person with a passkey adds a host from the phone. The host shows a link with a secret, and the phone uses it to prove
 //! to the host where the keys come from, so this hub cannot put others in their place without changing the page itself.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use nedry_approval::{Site, check_pairing};
 use nedry_core::{Paired, Pairing, unb64, valid_name};
 use serde::Serialize;
+use tokio::sync::Notify;
 
 use crate::history::What;
 use crate::hosts::{Known, token};
@@ -21,7 +22,9 @@ use crate::{Shared, lock};
 const MAX_OPEN: usize = 20;
 const LASTS: Duration = Duration::from_secs(900);
 /// The terminal asks for the answer all the time. After this silence, somebody closed it.
-const GONE: Duration = Duration::from_secs(20);
+const GONE: Duration = Duration::from_secs(10);
+/// How long the phone waits for the terminal to take the answer.
+const COLLECT: Duration = Duration::from_secs(5);
 /// Anybody who reaches the hub can start one, so they do not ring more often than this.
 const QUIET: Duration = Duration::from_secs(5);
 
@@ -33,6 +36,15 @@ struct Open {
     /// Last time that the terminal asked.
     seen: Instant,
     answer: Option<Paired>,
+    /// The terminal has the answer.
+    collected: Arc<Notify>,
+}
+
+impl Open {
+    /// It can still be answered, and somebody waits for it.
+    fn waits(&self) -> bool {
+        self.answer.is_none() && self.since.elapsed() < LASTS && self.seen.elapsed() < GONE
+    }
 }
 
 #[derive(Default)]
@@ -56,7 +68,7 @@ impl Pairings {
         let left = |o: &Open| LASTS.saturating_sub(o.since.elapsed()).as_secs();
         lock(&self.open)
             .iter()
-            .filter(|o| o.answer.is_none() && left(o) > 0 && o.seen.elapsed() < GONE)
+            .filter(|o| o.waits())
             .map(|o| Joining {
                 id: o.pairing.id.clone(),
                 host: o.pairing.host.clone(),
@@ -88,7 +100,15 @@ pub async fn start(
     if open.len() >= MAX_OPEN {
         open.remove(0);
     }
-    open.push(Open { pairing, known, device, since: Instant::now(), seen: Instant::now(), answer: None });
+    open.push(Open {
+        pairing,
+        known,
+        device,
+        since: Instant::now(),
+        seen: Instant::now(),
+        answer: None,
+        collected: Arc::default(),
+    });
     drop(open);
     hub.refresh();
     let mut rang = lock(&hub.pairings.rang);
@@ -119,7 +139,7 @@ pub async fn show(
 ) -> Result<Json<Asked>, StatusCode> {
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
     let open = lock(&hub.pairings.open);
-    let found = open.iter().find(|o| o.pairing.id == id && o.since.elapsed() < LASTS && o.answer.is_none());
+    let found = open.iter().find(|o| o.pairing.id == id && o.waits());
     let o = found.ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(Asked {
         pairing: o.pairing.clone(),
@@ -146,28 +166,43 @@ pub async fn answer(
     };
     let (origin, rp_id) = seen_by_the_browser(&headers);
     let site = Site { origin: &origin, rp_id: &rp_id };
-    let mut open = lock(&hub.pairings.open);
-    let found = open.iter_mut().find(|o| o.pairing.id == id && o.since.elapsed() < LASTS && o.answer.is_none());
-    let Some(o) = found else { return StatusCode::NOT_FOUND };
-    let same_keys = (&registered.es256, &registered.mldsa65) == (&paired.passkey.es256, &paired.passkey.mldsa65);
-    let text = o.pairing.text(&rp_id, o.known.token());
-    if !same_keys || check_pairing(&text, &paired.passkey, &o.pairing.approver, &site).is_err() {
-        return StatusCode::FORBIDDEN;
-    }
-    let what = match hub.hosts.welcome(&o.pairing.host, &o.known) {
-        Ok(true) => What::HostAdded,
-        Ok(false) => What::HostTrusts,
-        Err(e) => {
-            eprintln!("nedry-hub: {e}");
+    // A block, so that nothing is locked while it waits.
+    let (host, known, collected) = {
+        let mut open = lock(&hub.pairings.open);
+        let found = open.iter_mut().find(|o| o.pairing.id == id && o.waits());
+        let Some(o) = found else { return StatusCode::NOT_FOUND };
+        let same_keys = (&registered.es256, &registered.mldsa65) == (&paired.passkey.es256, &paired.passkey.mldsa65);
+        let text = o.pairing.text(&rp_id, o.known.token());
+        if !same_keys || check_pairing(&text, &paired.passkey, &o.pairing.approver, &site).is_err() {
+            return StatusCode::FORBIDDEN;
+        }
+        if hub.hosts.taken(&o.pairing.host, &o.known) {
             return StatusCode::CONFLICT;
         }
+        paired.device = device;
+        o.answer = Some(paired);
+        (o.pairing.host.clone(), o.known.clone(), o.collected.clone())
     };
-    paired.device = device;
-    o.answer = Some(paired);
-    let host = o.pairing.host.clone();
-    drop(open);
-    hub.note(what, &host, &here.name);
-    StatusCode::OK
+    // In its own task, because the phone may leave before the end and the host would be half in.
+    let work = tokio::spawn(async move {
+        if tokio::time::timeout(COLLECT, collected.notified()).await.is_err() {
+            // Nobody at the terminal any more: nothing was added anywhere.
+            lock(&hub.pairings.open).retain(|o| o.pairing.id != id);
+            hub.refresh();
+            return StatusCode::GATEWAY_TIMEOUT;
+        }
+        let what = match hub.hosts.welcome(&host, &known) {
+            Ok(true) => What::HostAdded,
+            Ok(false) => What::HostTrusts,
+            Err(e) => {
+                eprintln!("nedry-hub: {e}");
+                return StatusCode::CONFLICT;
+            }
+        };
+        hub.note(what, &host, &here.name);
+        StatusCode::OK
+    });
+    work.await.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// 202 means "not yet, ask again". Only for the host that started it.
@@ -182,5 +217,8 @@ pub async fn result(
     let found = found.ok_or(StatusCode::NOT_FOUND)?;
     found.seen = Instant::now();
     let answer = found.answer.clone();
+    if answer.is_some() {
+        found.collected.notify_one();
+    }
     Ok((if answer.is_some() { StatusCode::OK } else { StatusCode::ACCEPTED }, Json(answer)))
 }

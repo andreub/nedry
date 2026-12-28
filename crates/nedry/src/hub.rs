@@ -94,8 +94,9 @@ impl Hub {
         let mut told = false;
         // The same error is written once, or a hub that is down for a day would fill the log.
         let mut last = String::new();
+        let mut started = true;
         loop {
-            match self.listen_once() {
+            match self.listen_once(&mut started) {
                 Ok(()) => {
                     wait = Duration::from_millis(100);
                     last.clear();
@@ -130,8 +131,11 @@ impl Hub {
     }
 
     /// `Ok` if the stream worked for a while and then ended.
-    fn listen_once(&self) -> Result<()> {
-        let mut stream = self.client.open_stream(self.client.connect(SILENCE)?, "/api/v1/stream")?;
+    /// `started` is true until the hub knows that this process is new, and that what it had before is over.
+    fn listen_once(&self, started: &mut bool) -> Result<()> {
+        let path = if *started { "/api/v1/stream?started=true" } else { "/api/v1/stream" };
+        let mut stream = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
+        *started = false;
         // The hub keeps requests in memory: after a restart it needs them again.
         let pending: Vec<_> = lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.credentials.clone())).collect();
         for (bytes, credentials) in pending {

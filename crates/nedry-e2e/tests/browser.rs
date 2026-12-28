@@ -376,3 +376,59 @@ fn one_passkey_for_every_host() {
     b.phase("succeeded");
     assert_eq!(asked.end().stdout, "still\n");
 }
+
+/// The hub restarts while the pages are open on the phone.
+#[test]
+#[ignore = "needs the browser image"]
+fn open_pages_survive_a_restart_of_the_hub() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    enroll(&w, &mut b);
+    b.open("/");
+    b.act(json!({ "op": "waiting", "is": 0 }));
+    w.stop_hub();
+    b.act(json!({ "op": "status", "has": "No connection" }));
+    w.start_hub();
+    let asked = w.ask_when_ready("host-a", &["--", "echo", "after"]);
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    b.click(".item.ask");
+    b.act(json!({ "op": "text", "at": "header.ask" }));
+    w.stop_hub();
+    w.start_hub();
+    w.published(&asked.id);
+    b.click("button.go");
+    b.phase("succeeded");
+    assert_eq!(asked.end().stdout, "after\n");
+}
+
+/// What the page says when the other side goes away before the tap.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_says_when_nobody_waits_any_more() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    let mut asked = w.ask("host-a", &["--", "true"]);
+    b.open(&format!("/r/{}", asked.id));
+    asked.child.kill().unwrap();
+    asked.child.wait().unwrap();
+    b.phase("cancelled");
+    assert!(b.text(".title").contains("Cancelada"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".actions button:not([hidden])" })), 0);
+
+    let terminal = Terminal::add(&w, "host-b");
+    b.open(&format!("/pair#{}", terminal.secret));
+    drop(terminal);
+    b.click("button.go");
+    b.act(json!({ "op": "slowStatus", "has": "Nadie contesta" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "button.go:not([hidden])" })), 0);
+    b.open("/");
+    assert!(!b.text("main").contains("host-b"));
+    // The logo leads to the list from every page, and the title of the page is not the name of the app again.
+    for path in ["/settings", "/passkey", "/pair"] {
+        b.open(path);
+        assert!(!b.text(".bar").contains("Nedry"));
+        b.click(".brand");
+        b.act(json!({ "op": "waiting", "is": 0 }));
+    }
+}

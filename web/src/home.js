@@ -1,11 +1,11 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
 import { refreshPush } from './settings.js';
-import { card, command, el, safe, section, small, bar, title } from './ui.js';
+import { card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
 // Orange: waiting. Green: approved. Red: denied, or an answer that is not valid. Black: the command failed. White: expired.
 // What was cancelled or removed is grey.
-const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', expired: 'late', running: 'yes' };
+const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', lost: 'broke', expired: 'late', running: 'yes' };
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
 function row(item) {
@@ -51,7 +51,7 @@ export async function homePage(app, data) {
   // The first visit: without a passkey nobody can approve.
   const first = data.passkeys.length ? [] : [section(T.firstVisit, el('p', {}, T.createWhy), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/passkey' }, T.create)))];
   first[0]?.classList.add('first');
-  app.replaceChildren(bar(), ...first, heading, waiting, status, old);
+  app.replaceChildren(bar(heading), ...first, waiting, status, old);
   const show = ({ items, joining, history }) => {
     const now = [...joining.map(joinCard), ...items.filter(waits).map(row)];
     const ended = items.filter((i) => !waits(i)).map((i) => [i.created_at, row(i)]);
@@ -66,14 +66,12 @@ export async function homePage(app, data) {
   };
   show(data);
   setInterval(clocks, 1000);
-  const events = new EventSource('/api/v1/list/stream');
-  events.onmessage = (e) => { status.textContent = ''; show(JSON.parse(e.data)); };
-  events.onerror = () => { status.textContent = T.lost; };
+  follow('/api/v1/list/stream', (live) => { status.textContent = ''; show(live); }, () => { status.textContent = T.lost; });
   if (data.push_key) refreshPush();
   // iOS freezes the page in the background and may show an old one later.
   addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 }
 
 export function strangerPage(app, { device }) {
-  app.replaceChildren(bar(), title(T.stranger), section([], card('', ...(device ? [small(T.strangerHow), el('p', { class: 'cmd' }, ...safe(device.id)), small(...safe(device.name))] : [small(T.unknown)]))));
+  app.replaceChildren(bar(title(T.stranger)), section([], card('', ...(device ? [small(T.strangerHow), el('p', { class: 'cmd' }, ...safe(device.id)), small(...safe(device.name))] : [small(T.unknown)]))));
 }

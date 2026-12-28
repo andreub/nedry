@@ -112,6 +112,11 @@ impl Hosts {
         })
     }
 
+    /// Another host has that name.
+    pub fn taken(&self, name: &str, new: &Known) -> bool {
+        lock(&self.known).get(name).is_some_and(|old| old != new)
+    }
+
     /// Somebody added it from the phone. False if it was in already, which is fine.
     pub fn welcome(&self, name: &str, new: &Known) -> Result<bool, String> {
         let mut known = lock(&self.known);

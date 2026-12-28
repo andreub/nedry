@@ -14,6 +14,7 @@ serde_json.workspace = true
 aws-lc-rs.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls.workspace = true
+rqrr = { version = "0.9", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

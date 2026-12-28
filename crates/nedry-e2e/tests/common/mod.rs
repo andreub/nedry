@@ -359,6 +359,24 @@ impl World {
         Asked::wait(child)
     }
 
+    /// The hub has just started, so the host may need some tries.
+    pub fn ask_when_ready(&self, host: &str, args: &[&str]) -> Asked {
+        let start = Instant::now();
+        while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.ask(host, args)
+    }
+    /// Waits until the hub has that request, after a restart.
+    pub fn published(&self, id: &str) {
+        let start = Instant::now();
+        while self.call(None, "GET", &format!("/api/v1/requests/{id}"), b"").0 != 200 {
+            assert!(start.elapsed() < Duration::from_secs(15), "the host did not publish it again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn client(&self, token: Option<String>) -> Client {
         let tls = nedry_http::client_config(&std::fs::read(self.dir.join("cert.pem")).unwrap()).unwrap();
         Client { tls, name: NAME.into(), address: format!("127.0.0.1:{}", self.hub_port), token }
@@ -374,7 +392,7 @@ impl World {
     /// Like the page of the hub in the browser.
     pub fn post(&self, origin: &str, path: &str, body: &impl serde::Serialize) -> u16 {
         let client = self.client(None);
-        let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+        let mut conn = client.connect(Duration::from_secs(10)).unwrap();
         let body = serde_json::to_vec(body).unwrap();
         client.send_with(&mut conn, "POST", path, &[("Origin", origin)], &body, 1 << 20).unwrap().status
     }
@@ -557,6 +575,8 @@ pub struct Terminal {
     process: Child,
     output: BufReader<std::process::ChildStdout>,
     pub secret: String,
+    /// What it showed until the link.
+    pub screen: String,
 }
 
 impl Terminal {
@@ -575,7 +595,7 @@ impl Terminal {
             assert!(output.read_line(&mut seen).unwrap() > 0, "no link: {seen}");
             if let Some((_, secret)) = seen[from..].trim().split_once("/pair#") {
                 assert!(seen.contains('█'), "no QR code: {seen}");
-                return Terminal { process, output, secret: secret.into() };
+                return Terminal { process, output, secret: secret.into(), screen: seen.clone() };
             }
         }
     }

@@ -201,6 +201,8 @@ How it is achieved:
   here, a reused one 24 ms. A heartbeat every 10 s finds dead ones; `nedryd` reconnects at once and publishes its pending requests again.
 - `nedry-notify` also keeps its channel connections open where the platform allows it.
 - **The hub works in memory.** Pending requests are not written to disk before answering (each synced write takes about 4 ms there); the history is saved afterwards. If the hub restarts, hosts
+- **Nothing stays open when a side goes away.** `nedryd` says when it has just started, and the hub closes what that host had: `cancelled` if it waited, `lost` if it was running (nobody knows how it ended). If the host never comes back, the hub closes the request 10 seconds after its time. This is only display: the host decides with its own clock.
+- **A host is added only when its terminal takes the answer.** The phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. The QR code survives a restart of the hub, because its secret is in the terminal.
   publish again.
 - **Notifications never block.** They are handed over after the hub acknowledges, so the link always works, and nobody waits for the channel.
 - **The page is one small response**: request, styles and script included, below 100 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
@@ -1133,6 +1135,7 @@ fuzz/                   request and assertion parsers
 
 ### Tests
 
+- **Journeys with interruptions**, with the real programs, a real browser and a real terminal: Ctrl+C, a closed terminal, a restart of the hub or of a host at each moment, a host that never comes back, two answers at once, and the QR code read as a camera would.
 - **Verification**: valid vectors plus one failing case per check in section 10 (wrong origin, no user verification, unknown key, changed byte, expired, reused,
   missing or invalid ML-DSA signature, signatures from two different credentials).
 - **Post-quantum**: a client or a server that only offers X25519 must fail the handshake, in both directions and on every leg.

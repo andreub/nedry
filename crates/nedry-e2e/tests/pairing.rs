@@ -237,3 +237,76 @@ fn a_host_does_not_believe_the_hub_about_the_passkey() {
     assert!(added && !text.contains('\u{1b}'), "{text}");
     assert_eq!(pinned(&w, "host-a").matches("admin:").count(), 1);
 }
+
+fn screen(w: &World, path: &str) -> String {
+    String::from_utf8(w.call(None, "GET", path, b"").1).unwrap()
+}
+
+/// The terminal was closed, and the page is still open on the phone. Nothing may look added.
+#[test]
+fn nothing_is_added_if_nobody_waits_at_the_terminal() {
+    let w = world();
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    let secret = terminal.secret.clone();
+    drop(terminal);
+    assert_eq!(w.pair(&secret, &w.key), 504, "the hub cannot say yes for the host");
+    assert_eq!(w.pair(&secret, &w.key), 404);
+    assert_eq!(pinned(&w, "host-a"), "{}\n");
+    assert!(!screen(&w, "/").contains(r#""what":"host-trusts""#));
+    assert_eq!(screen(&w, "/api/v1/joining"), "[]");
+    // Another try works.
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0 && runs(&w, "host-a"));
+}
+
+#[test]
+fn a_qr_code_survives_a_restart_of_the_hub() {
+    let mut w = world();
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    w.stop_hub();
+    std::thread::sleep(Duration::from_millis(2500));
+    w.start_hub();
+    let start = std::time::Instant::now();
+    while !screen(&w, "/api/v1/joining").contains("host-a") {
+        assert!(start.elapsed() < Duration::from_secs(8), "the terminal did not come back");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    let (good, text) = terminal.end();
+    assert!(good && text.contains("The hub is back"), "{text}");
+    assert!(runs(&w, "host-a"));
+}
+
+/// What a camera reads from the terminal, and not only that there is something that looks like a QR code.
+#[test]
+fn the_qr_code_on_the_terminal_is_the_link() {
+    let w = world();
+    let terminal = Terminal::add(&w, "host-a");
+    let rows: Vec<Vec<char>> = terminal
+        .screen
+        .lines()
+        .filter_map(|l| l.strip_prefix("\x1b[38;5;16;48;5;231m")?.strip_suffix("\x1b[0m"))
+        .map(|l| l.chars().collect())
+        .collect();
+    // Each character is two modules, one over the other, and each module is 8 x 8 points here.
+    let dark = |x: usize, y: usize| match rows[y / 2][x] {
+        '█' => true,
+        '▀' => y.is_multiple_of(2),
+        '▄' => !y.is_multiple_of(2),
+        _ => false,
+    };
+    let mut image =
+        rqrr::PreparedImage::prepare_from_greyscale(
+            rows[0].len() * 8,
+            rows.len() * 16,
+            |x, y| {
+                if dark(x / 8, y / 8) { 0 } else { 255 }
+            },
+        );
+    let grids = image.detect_grids();
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0].decode().unwrap().1, format!("{ORIGIN}/pair#{}", terminal.secret));
+}
