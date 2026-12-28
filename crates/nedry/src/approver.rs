@@ -301,7 +301,7 @@ mod tests {
             mldsa65_public_key: String::new(),
         };
         for (raw, name) in [
-            ("iphone17", "iphone17"),
+            ("phone17", "phone17"),
             ("My Phone", "my-phone"),
             ("a\nevil: []\x1b[2J", "a-evil------2j"),
             ("", "device"),

@@ -685,11 +685,11 @@ Each signature covers the weakness of the other:
 
 When Apple supports ML-DSA passkeys, the key will live in the authenticator and both rows become one signature. Until then, a passkey provider without PRF cannot be enrolled.
 
-**Tested on a real iPhone** (Safari 27.3, 2026-12-28) with a throwaway page and server:
+**Tested on a real phone** (iOS, Safari 27.3, 2026-12-28) with a throwaway page and server:
 
 - The platform passkey returned the same PRF secret every time, in Safari and as a home-screen web app: the ML-DSA-65 public key was identical in both, and the server verified both signatures.
 - What was encrypted with a PRF-derived key in Safari was decrypted from the home-screen app, as the [GitHub App key](#keys-created-on-demand) needs.
-- **One passkey works on several devices**: a passkey created on the iPhone and synced by the platform account gave the same ML-DSA-65 key on a Mac (Firefox 162, Touch ID), which also decrypted what the
+- **One passkey works on several devices**: a passkey created on the phone and synced by the platform account gave the same ML-DSA-65 key on a computer (Firefox 162, fingerprint), which also decrypted what the
   phone had encrypted. One enrollment covers both devices. Safari on the Mac was not tested.
 - **Safari did not return the public key** through `getPublicKey()` when the passkey was created. The page must also send the attestation object, and enrollment reads the key from there.
 - A third-party password manager created the passkey but returned no PRF secret. Enrollment must check that PRF works with a real signature before accepting a passkey, and say why if it does not.
@@ -732,9 +732,9 @@ Traefik router of every second view uses a `pq-only` TLS option.
 
 | Leg or element | Protection | State |
 |---|---|---|
-| Approval | ES256 **+ ML-DSA-65**, both required | Tested on the approver's iPhone, in Safari and as a home-screen app (2026-12-28) |
+| Approval | ES256 **+ ML-DSA-65**, both required | Tested on a phone with iOS, in Safari and as a home-screen app (2026-12-28) |
 | Every `nedryd` → hub | X25519MLKEM768 required at both ends, both with `rustls` | Tested in the prototype: each side refuses a peer that only offers classical groups |
-| Phone → hub, and second views (Traefik) | X25519MLKEM768 required | The approver's iPhone negotiates it with a server that accepts nothing else (2026-12-28). The second views, to be tested in the prototype |
+| Phone → hub, and second views (Traefik) | X25519MLKEM768 required | A phone with iOS negotiates it with a server that accepts nothing else (2026-12-28). The second views, to be tested in the prototype |
 | Tailnet underneath | WireGuard with ML-KEM | On for the hub and the first host; phone and every new host **[verify]** |
 | `nedry-notify` → channel | X25519MLKEM768 required by `nedry-notify` | Telegram, Slack, Discord, Pushover and ntfy.sh negotiate it (checked 2026-12-28) |
 | Channel → phone | Assumed classical, outside our control | No command is sent through it |
@@ -1213,7 +1213,7 @@ Automatic approval has no phase yet. It needs named actions (phase 3), some mont
 **Phase 0 so far.** Works: each command in its own systemd unit, as root or as the user of `--as`, the service files of `systemd/` with their sandbox, new hosts joining with a code, the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
-The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done on an iPhone, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone. `/settings` turns push on or off for the device and sends a test.
+The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done with iOS, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone. `/settings` turns push on or off for the device and sends a test.
 
 Notifications work through `nedry-notify`, with Telegram and `webhook`, tested against a pretend platform. What all this settled:
 
@@ -1244,7 +1244,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 4. **Resolved** (2026-12-28): a container that shares the network of its own Tailscale node sees the real tailnet address, and the node's local API identifies the device.
 5. **[verify]** The phone can register a deploy key from the page: GitHub answers cross-origin requests to both endpoints (checked 2026-12-28), but the full flow is untested. From the phone's page, the API answers a request with a
    fake token as expected (401).
-6. **Resolved** (2026-12-28): an iPhone receives the empty push in the home-screen web app, and the request can be approved from there.
+6. **Resolved** (2026-12-28): a phone with iOS receives the empty push in the home-screen web app, and the request can be approved from there.
 
 7. **Central policy: a lost phone.** Its passkey is still removed on every host by hand. Should another passkey with `policy: true` be able to remove it from all of them, with one signature per host? Proposed: yes, only to
    remove and never to add, once the central policy works.
