@@ -3,12 +3,14 @@ import { T, spanish } from './texts.js';
 import { refreshPush } from './settings.js';
 import { card, command, el, hostColour, safe, section, small, bar, title } from './ui.js';
 
+// Green: somebody said yes. Red: no, or an answer that is not valid. Amber: yes, but the command failed. The rest is grey.
+const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke' };
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
 async function row(item) {
   const open = waits(item), href = `/r/${item.id}`;
   const state = el('span', { class: 'clock state', 'data-expires': item.phase === 'pending' ? item.expires_at : '' }, T.short[item.phase]);
-  if (!open) return el('a', { class: `item ${['failed', 'rejected'].includes(item.phase) ? 'failed' : ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), command(item.command));
+  if (!open) return el('a', { class: `item ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), command(item.command));
   const link = el('a', { class: 'item ask', href }, el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(item.host)), state),
     el('div', { class: 'run' }, command(item.command), ...(item.more_steps ? [el('p', { class: 'where' }, T.moreSteps(item.more_steps))] : [])),
     el('div', { class: 'foot' }, el('span', {}, ...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)), el('span', {}, `${T.code} ${item.code}`)));
@@ -19,7 +21,7 @@ async function row(item) {
 /** A host or a passkey that came in or left, with the same look as a finished request. */
 function eventRow({ at, what, name, from }) {
   const when = new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
-  return el('div', { class: `item event ${what}` }, el('div', { class: 'top' }, el('span', {}, ...safe(name)), el('span', { class: 'state' }, T.events[what] ?? what)),
+  return el('div', { class: `item event ${TONE[what] ?? ''}` }, el('div', { class: 'top' }, el('span', {}, ...safe(name)), el('span', { class: 'state' }, T.events[what] ?? what)),
     small(...(from ? [`${T.from} `, ...safe(from)] : [T.onHub]), `, ${when}`));
 }
 

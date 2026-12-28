@@ -2,14 +2,14 @@
 :root {
   color-scheme: light dark;
   --ground: #e8edec; --surface: #ffffff; --ink: #14262b; --soft: #4b6067; --line: #c5d0cf;
-  --go: #f4b73f; --go-ink: #14262b; --bad: #a8231b; --bad-ground: #f8dcd7; --good: #1a6546;
+  --go: #f4b73f; --go-ink: #14262b; --bad: #a8231b; --bad-ground: #f8dcd7; --good: #1a6546; --warn: #7d4a00;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --sign: "DIN Alternate", Bahnschrift, "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --ground: #0d1b20; --surface: #15282e; --ink: #e5eeed; --soft: #9db1b5; --line: #2c454c;
-    --bad: #ff9d92; --bad-ground: #431d1a; --good: #78d6a5;
+    --bad: #ff9d92; --bad-ground: #431d1a; --good: #78d6a5; --warn: #f4b73f;
   }
 }
 * { box-sizing: border-box; }
@@ -84,12 +84,16 @@ a.ask .name { font-size: 1.7rem; }
 a.ask .clock { font-size: 1.4rem; }
 a.ask .foot { font-size: .95rem; }
 .item .cmd { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-/* Finished requests have no colour and no block: there is nothing to do with them. */
+/* Finished ones have no block, because there is nothing to do with them. The colour says if somebody said yes. */
 .recent { margin-top: 3rem; }
 .recent h2 { color: var(--soft); }
 .recent .item { padding: .7rem 0; border-top: 1px solid var(--line); color: var(--soft); }
 .recent .top { display: flex; justify-content: space-between; gap: 1rem; font-size: .95rem; }
-.recent .failed .state { color: var(--bad); }
+.recent .state { flex: none; font-weight: 600; }
+.recent .state::before { content: ""; display: inline-block; width: .6rem; height: .6rem; margin-right: .45rem; border-radius: 50%; background: currentColor; }
+.recent .yes .state { color: var(--good); }
+.recent .no .state { color: var(--bad); }
+.recent .broke .state { color: var(--warn); }
 .recent .cmd { font-size: .9rem; -webkit-line-clamp: 1; }
 
 .row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .5rem; }
