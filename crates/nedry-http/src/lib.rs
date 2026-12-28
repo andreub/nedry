@@ -59,6 +59,18 @@ pub struct Client {
     pub token: Option<String>,
 }
 
+/// Name, address and path of an `https://` URL. Anything unusual is refused.
+pub fn parse_url(url: &str) -> std::result::Result<(String, String, String), &'static str> {
+    let rest = url.strip_prefix("https://").ok_or("the address must start with https://")?;
+    let (host, path) = rest.split_once('/').map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
+    let (name, port) = host.rsplit_once(':').unwrap_or((host, "443"));
+    let name_ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
+    if !name_ok || port.parse::<u16>().is_err() || !path.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("the address is not valid");
+    }
+    Ok((name.to_ascii_lowercase(), format!("{name}:{port}"), path))
+}
+
 pub struct Connection {
     io: BufReader<StreamOwned<ClientConnection, TcpStream>>,
 }
@@ -66,6 +78,8 @@ pub struct Connection {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// False if the body has no known length. It is not read, and the connection cannot be used again.
+    pub complete: bool,
 }
 
 impl Client {
@@ -101,37 +115,39 @@ impl Client {
 
     /// One request on an open connection, which stays open for the next one.
     pub fn send(&self, conn: &mut Connection, method: &str, path: &str, body: &[u8], max: usize) -> Result<Response> {
-        self.send_with(conn, method, path, None, body, max)
+        self.send_with(conn, method, path, &[], body, max)
     }
 
-    /// Like `send`, with one more header.
+    /// Like `send`, with more headers.
     pub fn send_with(
         &self,
         conn: &mut Connection,
         method: &str,
         path: &str,
-        extra: Option<(&str, &str)>,
+        extra: &[(&str, &str)],
         body: &[u8],
         max: usize,
     ) -> Result<Response> {
-        let extra = match extra {
-            Some((_, value)) if value.contains(['\r', '\n']) => return Err(bad("header not allowed")),
-            Some((name, value)) => format!("{name}: {value}\r\n"),
-            None => String::new(),
-        };
+        if extra.iter().any(|(_, value)| value.contains(['\r', '\n'])) {
+            return Err(bad("header not allowed"));
+        }
+        let extra: String = extra.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
         let mut message = self.head(method, path, "1.1", &extra, body.len()).into_bytes();
         message.extend_from_slice(body);
         conn.io.get_mut().write_all(&message)?;
         conn.io.get_mut().flush()?;
         let (status, length) = conn.read_head()?;
         // 204 never has a body, so servers leave the length out.
-        let length = if status == 204 { 0 } else { length.ok_or_else(|| bad("answer without a length"))? };
+        let Some(length) = (if status == 204 { Some(0) } else { length }) else {
+            // Only the status is of use, and the connection is not.
+            return Ok(Response { status, body: Vec::new(), complete: false });
+        };
         if length > max {
             return Err(bad("answer too long"));
         }
         let mut body = vec![0; length];
         conn.io.read_exact(&mut body)?;
-        Ok(Response { status, body })
+        Ok(Response { status, body, complete: true })
     }
 
     /// Uses the connection in `slot` if there is one, and leaves it open for the next time. An idle connection may have
@@ -143,19 +159,19 @@ impl Client {
         timeout: Duration,
         method: &str,
         path: &str,
-        extra: Option<(&str, &str)>,
+        extra: &[(&str, &str)],
         body: &[u8],
         max: usize,
     ) -> Result<Response> {
         if let Some(mut conn) = slot.take()
             && let Ok(answer) = self.send_with(&mut conn, method, path, extra, body, max)
         {
-            *slot = Some(conn);
+            *slot = answer.complete.then_some(conn);
             return Ok(answer);
         }
         let mut conn = self.connect(timeout)?;
         let answer = self.send_with(&mut conn, method, path, extra, body, max)?;
-        *slot = Some(conn);
+        *slot = answer.complete.then_some(conn);
         Ok(answer)
     }
 
@@ -213,6 +229,17 @@ pub fn read_line(io: &mut impl BufRead, max: usize) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urls() {
+        let ok = |n: &str, a: &str, p: &str| Ok((n.into(), a.into(), p.into()));
+        assert_eq!(parse_url("https://a.example/x?y=1"), ok("a.example", "a.example:443", "/x?y=1"));
+        assert_eq!(parse_url("https://A.example:8443"), ok("a.example", "A.example:8443", "/"));
+        for bad in ["http://a", "https://", "https://a@b/", "https://a b/", "https://a:x/", "https://a/\r\nX: y", "https://a?b/"]
+        {
+            assert!(parse_url(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn lines_are_limited() {

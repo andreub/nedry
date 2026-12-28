@@ -1,43 +1,11 @@
 import { T, spanish } from './texts.js';
 import { NoPrf, b64, challenge, createPasskey, hex, join, sha256, sign, unb64 } from './sign.js';
+import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, top } from './ui.js';
+import { homePage, strangerPage } from './home.js';
 
 const app = document.getElementById('app');
 const data = JSON.parse(document.getElementById('data').textContent);
 document.documentElement.lang = spanish ? 'es' : 'en';
-
-function el(tag, attributes = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(attributes)) k === 'onclick' ? (node.onclick = v) : node.setAttribute(k, v);
-  node.append(...children.flat());
-  return node;
-}
-
-// Control, invisible, direction-changing and unusual space characters, which can hide or reorder text.
-const ODD = /[\p{C}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u115f\u1160\u3164\uffa0\u2800\ufe00-\ufe0f]/u;
-let oddSeen = false;
-/** Text as nodes, with every odd character visible. `keep` are the ones that are normal in this place. */
-function safe(value, keep = '') {
-  const out = []; let plain = '';
-  for (const c of value) {
-    if (!ODD.test(c) || keep.includes(c)) { plain += c; continue; }
-    oddSeen = true;
-    out.push(plain, el('span', { class: 'odd' }, 'U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0'))); plain = '';
-  }
-  return [...out, plain];
-}
-
-/** Quotes an argument as a shell would need it, so that its limits are clear. */
-const quoted = (arg) => (/^[\w@%+=:,./{}-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`);
-const command = (argv) => el('p', { class: 'cmd' }, argv.map((a, i) => (i ? [' ', ...safe(quoted(a))] : el('b', {}, ...safe(quoted(a))))).flat());
-const card = (extra, ...children) => el('div', { class: `card ${extra}` }, ...children);
-const section = (title, ...children) => el('section', {}, el('h2', {}, ...[title].flat()), ...children);
-const small = (...children) => el('p', { class: 'small' }, ...children);
-const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '' });
-
-async function hostColour(name) {
-  const [a, b] = await sha256(new TextEncoder().encode(name));
-  return `oklch(42% 0.11 ${Math.round((a * 256 + b) / 65536 * 360)})`;
-}
 
 function fileCard(file) {
   const bytes = unb64(file.content);
@@ -81,7 +49,7 @@ async function approvalPage() {
   header.style.setProperty('--host', await hostColour(r.host));
   app.replaceChildren(header, section(T.commands, ...commands, ...env), ...(files.length ? [section(T.files, ...files, small(T.filesNote))] : []),
     section(T.warnings, ...warnings), section([`${T.reason} `, ...safe(r.requester.name)], card('claim', el('p', {}, ...reason))),
-    el('div', { class: 'actions' }, approve, deny), status, help);
+    el('div', { class: 'actions' }, approve, deny), status, help, el('p', { class: 'small all' }, el('a', { href: '/' }, T.all)));
 
   let phase = 'pending';
   const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
@@ -124,10 +92,6 @@ async function approvalPage() {
   follow(r.id, show);
 }
 
-function top(title) {
-  return el('header', { class: 'top' }, el('img', { src: '/icon.svg', alt: '', width: 56, height: 56 }), el('h1', {}, title));
-}
-
 async function enrollPage() {
   const bytes = unb64(data.request), r = JSON.parse(new TextDecoder().decode(bytes));
   document.title = `Nedry: ${T.enroll}`;
@@ -159,5 +123,7 @@ async function enrollPage() {
   });
 }
 
-if (!data.request) app.replaceChildren(top('Nedry'), el('p', {}, T.gone));
+if (data.kind === 'home') homePage(app, data);
+else if (data.kind === 'stranger') strangerPage(app, data);
+else if (!data.request) app.replaceChildren(top('Nedry'), el('p', {}, T.gone), el('p', { class: 'small all' }, el('a', { href: '/' }, T.all)));
 else (data.kind === 'enrollment' ? enrollPage : approvalPage)();

@@ -54,21 +54,15 @@ pub struct Endpoint {
 
 impl Endpoint {
     pub fn new(url: &str, token: Option<String>, site: &Site) -> Result<Self, String> {
-        let rest = url.strip_prefix("https://").ok_or("the address must start with https://")?;
-        let (host, path) = rest.split_once('/').map_or((rest, String::new()), |(h, p)| (h, format!("/{p}")));
-        let (name, port) = host.rsplit_once(':').unwrap_or((host, "443"));
-        let valid = |c: char| c.is_ascii_graphic() && c != '@';
-        if name.is_empty() || port.parse::<u16>().is_err() || !rest.chars().all(valid) {
-            return Err("the address is not valid".into());
-        }
-        let client = Client { tls: site.tls.clone(), name: name.into(), address: format!("{name}:{port}"), token };
+        let (name, address, path) = nedry_http::parse_url(url)?;
+        let client = Client { tls: site.tls.clone(), name, address, token };
         Ok(Endpoint { client, connection: None, path })
     }
 
     pub fn post(&mut self, path: &str, body: &serde_json::Value) -> Result<Response, SendError> {
         let body = body.to_string();
         self.client
-            .send_reusing(&mut self.connection, TIMEOUT, "POST", path, None, body.as_bytes(), MAX_ANSWER)
+            .send_reusing(&mut self.connection, TIMEOUT, "POST", path, &[], body.as_bytes(), MAX_ANSWER)
             .map_err(|e| SendError::Temporary(e.to_string(), None))
     }
 }

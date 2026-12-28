@@ -491,7 +491,7 @@ enum Outcome {
 The hub maps identities to **roles**, and the rest of its code only knows roles:
 
 ```yaml
-# hub: access.yaml
+# hub: access.yaml (in the prototype: `identity` and `viewers` inside hub.yaml)
 version: 1
 identity:
   provider: tailscale        # later: oidc
@@ -590,7 +590,7 @@ channels:
     secret_file: slack-webhook-url
 ```
 
-**Notifications are optional.** Without `nedry-notify`, the link is still in the terminal, and the live list (phase 2) shows every pending request.
+**Notifications are optional.** Without `nedry-notify`, the link is still in the terminal, and the live list shows every pending request.
 
 Common behaviour, written once and not in each channel:
 
@@ -605,8 +605,15 @@ Common behaviour, written once and not in each channel:
 that accepts a plain HTTP call, the generic `webhook` channel (it posts the event as JSON) avoids even that. Channels are compiled in; plugins loaded at run time are left out, because they
 would run unreviewed code next to the tokens.
 
-**Web push is the exception**: its subscriptions are created by the approval page, so the hub sends it. It carries no command, and its payload encryption is classical P-256 (RFC 8291).
-Because a compromised hub controls it, a host must keep at least one channel of its own.
+**Web push is the exception**: its subscriptions are created by the hub's page, so the hub sends it, only to devices with the `viewer` role.
+
+- **It has no content.** The phone shows a fixed text ("a request is waiting") and opens the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
+  only learns the moment.
+- The connection to the push service requires X25519MLKEM768: Apple, Google and Mozilla negotiate it (checked 2026-12-28), Windows does not and is refused.
+- The hub only calls the services in its configuration. Otherwise, a device could make it call any address.
+- The token for the push service (RFC 8292) is signed with ES256, the only option of the standard. Forging it only allows sending an empty notification.
+
+Because a compromised hub controls it, a host can also have a channel of its own.
 
 ### Extension points
 
@@ -714,7 +721,7 @@ Traefik router of every second view uses a `pq-only` TLS option.
 | Tailnet underneath | WireGuard with ML-KEM | On for the hub and the first host; phone and every new host **[verify]** |
 | `nedry-notify` → channel | X25519MLKEM768 required by `nedry-notify` | Telegram, Slack, Discord, Pushover and ntfy.sh negotiate it (checked 2026-12-28) |
 | Channel → phone | Assumed classical, outside our control | No command is sent through it |
-| Web push → phone | Payload encryption is classical | No command is sent through it |
+| Hub → push service → phone | X25519MLKEM768 up to the service; from there it is Apple's, Google's or Mozilla's | The message is empty |
 | Traefik → `nedry-view` | Plain HTTP inside one host's Docker network | Not TLS, never leaves the host |
 | Request hash, tokens, ids | SHA-256 and 256-bit random values | Enough against known quantum attacks |
 | `nedry-read` and `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them, and the API only with the `allow_classical` exception |
@@ -1040,7 +1047,9 @@ Automatic approval has no phase yet. It needs named actions (phase 3), some mont
 **Phase 0 so far.** Works: the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
-The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done on an iPhone, 2026-12-28). Notifications work through `nedry-notify`, with Telegram and `webhook`, tested against a pretend platform. What all this settled:
+The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done on an iPhone, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone and turns on push.
+
+Notifications work through `nedry-notify`, with Telegram and `webhook`, tested against a pretend platform. What all this settled:
 
 - The page is one response of about 45 KB. Its Content-Security-Policy only allows the hash of its own script and style.
 - Invisible, direction-changing and unusual space characters are shown as red codes such as `U+202E`, and add a warning.
@@ -1054,8 +1063,7 @@ Not yet in the prototype, on purpose:
 | Missing | Today instead |
 |---|---|
 | Transient systemd units | A child process with a clean environment, its own process group and a time limit |
-| Accepting a host on the hub, Tailscale identity, history on disk | A file with the hash of each host's token; everything in memory |
-| The live list, history and installing the page as an app | One page for each request |
+| Accepting a host on the hub, checking the node of each host, history on disk | A file with the hash of each host's token; everything in memory, with the last 20 finished requests in the list |
 | Channels without post-quantum TLS (`allow_classical`), and other platforms than Telegram and `webhook` | They are refused |
 | Second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
 | Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
@@ -1071,7 +1079,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 4. **Resolved** (2026-12-28): a container that shares the network of its own Tailscale node sees the real tailnet address, and the node's local API identifies the device.
 5. **[verify]** The phone can register a deploy key from the page: GitHub answers cross-origin requests to both endpoints (checked 2026-12-28), but the full flow is untested. From the phone's page, the API answers a request with a
    fake token as expected (401).
-6. **[verify]** Receiving push in the home-screen web app on iOS. Passkeys work there, and the push interface is available (2026-12-28); sending one is untested.
+6. **[verify]** Receiving push in the home-screen web app on iOS. Passkeys work there, and the push interface is available (2026-12-28); sending one is implemented and tested against a pretend service, not yet on the phone.
 
 ## 17. Rejected alternatives
 

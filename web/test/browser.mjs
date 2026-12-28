@@ -30,6 +30,12 @@ const operations = {
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
   elements: async ({ at }) => (await page.$$(at)).length,
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
+  // No real push service here: only what the page does with the answer of the browser.
+  pretendPush: async ({ endpoint }) => page.evaluateOnNewDocument((e) => {
+    Notification.requestPermission = async () => 'granted';
+    PushManager.prototype.subscribe = async (o) => { window.pushKey = o.applicationServerKey.length; return { endpoint: e }; };
+  }, endpoint),
+  waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },
   dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),
   shot: async ({ path }) => { await page.screenshot({ path, fullPage: true }); },
   problems: async () => problems,

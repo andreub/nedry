@@ -178,6 +178,58 @@ fn denying_and_failing_are_shown_in_english() {
     b.no_problems();
 }
 
+#[test]
+#[ignore = "needs the browser image"]
+fn the_list_is_live() {
+    let w = World::with(Setup { list: true, ..Setup::default() });
+    let mut b = Browser::new(&w, "es-ES", true);
+    let endpoint = format!("https://localhost:{}/sub", w.push.as_ref().unwrap().port);
+    b.act(json!({ "op": "pretendPush", "endpoint": endpoint }));
+    b.open("/");
+    assert!(b.text("main").contains("No hay nada pendiente"));
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[hidden]" }));
+    assert!(b.text("main").contains("están activados"));
+
+    let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    let two = w.ask("host-b", &["--step", "echo dos \u{202e}", "--step", "true"]);
+    b.act(json!({ "op": "waiting", "is": 2 }));
+    w.push.as_ref().unwrap().wait(1);
+    let seen = b.text("main");
+    for part in ["host-a", "'uno<img src=x>'", "host-b", "U+202E", "+1 pasos más", "Esperan tu respuesta"] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".item img" })), 0);
+    b.shot("7-list");
+    b.click(&format!("a[href='/r/{}']", one.id));
+    b.click("button.no");
+    b.phase("denied");
+    b.click(".all a");
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    assert!(b.text(".recent").contains("Rechazada"));
+    w.deny(&two.id);
+    b.act(json!({ "op": "waiting", "is": 0 }));
+    b.shot("8-list-empty");
+    b.no_problems();
+    one.end();
+    two.end();
+}
+
+#[test]
+#[ignore = "needs the browser image"]
+fn a_device_without_access_sees_its_own_id() {
+    let w = World::with(Setup { list: true, ..Setup::default() });
+    *w.device.lock().unwrap() = Some("tablet-id");
+    let mut b = Browser::new(&w, "en-GB", true);
+    let asked = w.ask("host-a", &["--", "echo", "SECRET"]);
+    assert_eq!(b.open("/")["status"], 403);
+    let seen = b.text("main");
+    assert!(seen.contains("tablet-id") && !seen.contains("SECRET"), "{seen}");
+    w.deny(&asked.id);
+    asked.end();
+}
+
 /// Some apps open links in their own browser, without passkeys.
 #[test]
 #[ignore = "needs the browser image"]

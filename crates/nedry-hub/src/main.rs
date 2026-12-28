@@ -1,6 +1,9 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
+mod identity;
+mod list;
 mod page;
+mod push;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -37,6 +40,14 @@ struct Config {
     private_key: String,
     /// Name of each host and the SHA-256 (hex) of its token.
     hosts: BTreeMap<String, String>,
+    /// Who connects. Without it nobody can see the list, and request links work as always.
+    #[serde(default)]
+    identity: identity::Provider,
+    /// Devices that may see the list and get push notifications.
+    #[serde(default)]
+    viewers: Vec<String>,
+    #[serde(default)]
+    push: Option<push::Config>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +90,8 @@ struct Entry {
     expires_at: u64,
     /// Ids of the passkeys that may answer. Public, and only to offer the right one.
     credentials: Vec<String>,
+    /// For the list. Only requests have one.
+    summary: Option<list::Summary>,
     /// Pages follow it, so they see each change at once.
     status: watch::Sender<Status>,
     /// Only for enrollments: what the phone sent.
@@ -86,9 +99,16 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(host: String, kind: Kind, bytes: Bytes, expires_at: u64, credentials: Vec<String>) -> Self {
+    fn new(
+        host: String,
+        kind: Kind,
+        bytes: Bytes,
+        expires_at: u64,
+        credentials: Vec<String>,
+        summary: Option<list::Summary>,
+    ) -> Self {
         let status = watch::Sender::new(Status { phase: Phase::Pending, exit: None });
-        Entry { host, kind, bytes, expires_at, credentials, status, answer: watch::Sender::new(None) }
+        Entry { host, kind, bytes, expires_at, credentials, summary, status, answer: watch::Sender::new(None) }
     }
     fn phase(&self) -> Phase {
         self.status.borrow().phase
@@ -100,6 +120,11 @@ struct Hub {
     hosts: BTreeMap<String, String>,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
+    /// Changes each time that the list does.
+    changes: watch::Sender<u64>,
+    identity: identity::Provider,
+    viewers: Vec<String>,
+    push: Option<push::Push>,
 }
 
 type Shared = State<Arc<Hub>>;
@@ -109,6 +134,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
+    fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
+        entry.status.send_replace(Status { phase, exit });
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// The host that owns the token.
     fn host(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
         let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
@@ -132,7 +162,7 @@ impl Hub {
         if !sent {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        entry.status.send_replace(Status { phase: Phase::Answered, exit: None });
+        self.set(entry, Phase::Answered, None);
         StatusCode::OK
     }
 }
@@ -149,7 +179,8 @@ async fn publish(State(hub): Shared, headers: HeaderMap, bytes: Bytes) -> Status
     let credentials = headers.get(CREDENTIALS_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let credentials: Vec<String> =
         credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
-    hub.store(request.id, Entry::new(host, Kind::Request, bytes, request.expires_at, credentials))
+    let summary = list::Summary::new(&request, &bytes);
+    hub.store(request.id, Entry::new(host, Kind::Request, bytes, request.expires_at, credentials, Some(summary)))
 }
 
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
@@ -161,14 +192,19 @@ impl Hub {
                 return StatusCode::CONFLICT;
             }
             // Keeps the pages that are following it.
-            old.status.send_replace(Status { phase: Phase::Pending, exit: None });
+            self.set(old, Phase::Pending, None);
             return StatusCode::OK;
         }
         if requests.len() >= MAX_REQUESTS {
             let oldest = requests.iter().min_by_key(|(_, e)| (!e.phase().is_final(), e.expires_at)).map(|(id, _)| id.clone());
             oldest.and_then(|id| requests.remove(&id));
         }
+        let is_request = new.kind == Kind::Request;
         requests.insert(id, new);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        if let (true, Some(push)) = (is_request, &self.push) {
+            push.wake();
+        }
         StatusCode::OK
     }
 }
@@ -183,7 +219,7 @@ async fn invite(State(hub): Shared, headers: HeaderMap, bytes: Bytes) -> StatusC
     if invitation.host != host {
         return StatusCode::FORBIDDEN;
     }
-    hub.store(invitation.id, Entry::new(host, Kind::Enrollment, bytes, invitation.expires_at, Vec::new()))
+    hub.store(invitation.id, Entry::new(host, Kind::Enrollment, bytes, invitation.expires_at, Vec::new(), None))
 }
 
 /// The phone's new keys. The first answer counts; the host verifies them and its admin compares the fingerprint.
@@ -194,7 +230,7 @@ async fn enroll(State(hub): Shared, Path(id): Path<String>, Json(answer): Json<E
         return StatusCode::CONFLICT;
     }
     let Ok(bytes) = serde_json::to_vec(&answer) else { return StatusCode::BAD_REQUEST };
-    entry.status.send_replace(Status { phase: Phase::Answered, exit: None });
+    hub.set(entry, Phase::Answered, None);
     entry.answer.send_replace(Some(bytes.into()));
     StatusCode::OK
 }
@@ -236,7 +272,7 @@ async fn result(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap, 
     };
     match lock(&hub.requests).get_mut(&id) {
         Some(entry) if entry.host == host => {
-            entry.status.send_replace(Status { phase: outcome.state, exit: outcome.exit });
+            hub.set(entry, outcome.state, outcome.exit);
             StatusCode::OK
         }
         _ => StatusCode::NOT_FOUND,
@@ -352,8 +388,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).unwrap_or_else(|| "/etc/nedry-hub/hub.yaml".into());
     let config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
     let tls = nedry_http::server_config(&std::fs::read(&config.certificate)?, &std::fs::read(&config.private_key)?)?;
-    let hub =
-        Arc::new(Hub { page: page::Page::new(), hosts: config.hosts, requests: Mutex::default(), streams: Mutex::default() });
+    let push = config.push.map(|c| push::Push::start(c, config.viewers.clone())).transpose()?;
+    let hub = Arc::new(Hub {
+        page: page::Page::new(),
+        hosts: config.hosts,
+        requests: Mutex::default(),
+        streams: Mutex::default(),
+        changes: watch::Sender::new(0),
+        identity: config.identity,
+        viewers: config.viewers,
+        push,
+    });
     let app = Router::new()
         .route("/api/v1/requests", post(publish))
         .route("/api/v1/requests/{id}", get(show))
@@ -367,12 +412,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/r/{id}", get(request_page))
         .route("/r/{id}/stream", get(follow))
         .route("/enroll/{id}", get(enroll_page))
+        .route("/", get(list::home))
+        .route("/api/v1/list/stream", get(list::follow))
+        .route("/api/v1/push", post(list::subscribe))
         .route("/icon.svg", get(page::icon))
+        .route("/icon.png", get(page::icon_png))
+        .route("/sw.js", get(page::worker))
+        .route("/manifest.webmanifest", get(page::manifest))
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .layer(axum::middleware::map_response(page::secure))
         .with_state(hub);
     let listener = TcpListener::bind(config.listen).await?;
     eprintln!("nedry-hub ready");
+    let app = app.into_make_service_with_connect_info::<identity::Peer>();
     axum::serve(Tls::new(listener, TlsAcceptor::from(tls), config.listen), app).await?;
     Ok(())
 }

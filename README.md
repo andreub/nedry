@@ -32,9 +32,12 @@ Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificat
 
 ```bash
 demo/demo.sh tour      # about 5 minutes: it guides you step by step
+demo/demo.sh up        # update it later, keeping your passkey
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
 demo/demo.sh down      # removes everything
 ```
+
+The address without a path (`https://nedry-demo…`) lists every request, live. Add it to the home screen to get push notifications: Telegram is not needed.
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
 

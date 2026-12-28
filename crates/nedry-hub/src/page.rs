@@ -10,6 +10,9 @@ use serde::Serialize;
 const PAGE: &str = include_str!("../../../web/dist/page.html");
 const STYLE: &str = include_str!("../../../web/dist/style.css");
 const SCRIPT: &str = include_str!("../../../web/dist/app.js");
+const WORKER: &str = include_str!("../../../web/dist/sw.js");
+const MANIFEST: &str = include_str!("../../../web/dist/manifest.webmanifest");
+const ICON_PNG: &[u8] = include_bytes!("../../../web/dist/icon.png");
 const ICON: &str = include_str!("../../../web/dist/icon.svg");
 
 pub struct Page {
@@ -29,7 +32,7 @@ impl Page {
             before: before.replace("{{STYLE}}", STYLE),
             after: after.replace("{{SCRIPT}}", SCRIPT),
             policy: format!(
-                "default-src 'none'; script-src {}; style-src {}; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                "default-src 'none'; script-src {}; style-src {}; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
                 source(SCRIPT),
                 source(STYLE)
             ),
@@ -51,6 +54,18 @@ impl Page {
 
 pub async fn icon() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "image/svg+xml")], ICON)
+}
+
+pub async fn icon_png() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/png")], ICON_PNG)
+}
+
+pub async fn worker() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript")], WORKER)
+}
+
+pub async fn manifest() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/manifest+json")], MANIFEST)
 }
 
 /// Headers for every response.

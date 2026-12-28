@@ -27,7 +27,7 @@ impl Webhook {
 impl Channel for Webhook {
     fn send(&mut self, message: &Message) -> Result<Option<String>, SendError> {
         let body = serde_json::json!({ "event": message.event, "text": message.text });
-        let path = if self.0.path.is_empty() { "/".to_owned() } else { self.0.path.clone() };
+        let path = self.0.path.clone();
         let status = self.0.post(&path, &body)?.status;
         let why = format!("the webhook answered {status}");
         match status {

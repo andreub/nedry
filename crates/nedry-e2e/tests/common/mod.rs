@@ -59,6 +59,29 @@ pub struct World {
     hub: Option<Process>,
     hosts: BTreeMap<&'static str, Process>,
     notify: Option<Process>,
+    /// Stable id of the device that the pretend Tailscale daemon answers with.
+    pub device: Arc<Mutex<Option<&'static str>>>,
+    pub push: Option<Platform>,
+}
+
+/// Answers `whois` like the local Tailscale daemon.
+fn pretend_tailscale(socket: &Path, device: Arc<Mutex<Option<&'static str>>>) {
+    let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut io = BufReader::new(stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && io.read_line(&mut head).unwrap() > 0 {}
+            assert!(head.starts_with("GET /localapi/v0/whois?addr=127.0.0.1%3A"), "{head}");
+            let answer = match *device.lock().unwrap() {
+                Some(id) => format!(
+                    "HTTP/1.0 200 OK\r\n\r\n{{\"Node\":{{\"ID\":1,\"StableID\":\"{id}\",\"ComputedName\":\"my-phone\"}}}}"
+                ),
+                None => "HTTP/1.0 404 Not Found\r\n\r\nno match".into(),
+            };
+            let _ = io.get_mut().write_all(answer.as_bytes());
+        }
+    });
 }
 
 /// What to change from the usual setup.
@@ -69,6 +92,8 @@ pub struct Setup {
     pub delay: Duration,
     /// Host B accepts another passkey instead of the usual one.
     pub other_key_on_b: bool,
+    /// The hub knows devices, `phone-id` may see the list, and there is push.
+    pub list: bool,
 }
 
 pub fn binary(name: &str) -> PathBuf {
@@ -193,14 +218,26 @@ impl World {
                 ),
             );
         }
+        let device = Arc::new(Mutex::new(Some("phone-id")));
+        let push = setup.list.then(Platform::new);
+        let mut extra = String::new();
+        if let Some(push) = &push {
+            std::fs::create_dir(dir.join("push")).unwrap();
+            std::fs::write(dir.join("push.pem"), &push.ca).unwrap();
+            pretend_tailscale(&dir.join("tailscaled.sock"), device.clone());
+            extra = format!(
+                "identity: {{provider: tailscale, socket: {0}/tailscaled.sock}}\nviewers: [phone-id]\npush: {{data: {0}/push, ca: {0}/push.pem, services: [localhost]}}\n",
+                dir.display()
+            );
+        }
         private(
             &dir.join("hub.yaml"),
             &format!(
-                "listen: 127.0.0.1:{hub_port}\ncertificate: {0}/cert.pem\nprivate_key: {0}/key.pem\nhosts:\n{hub_hosts}",
+                "listen: 127.0.0.1:{hub_port}\ncertificate: {0}/cert.pem\nprivate_key: {0}/key.pem\nhosts:\n{hub_hosts}{extra}",
                 dir.display()
             ),
         );
-        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None };
+        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None, device, push };
         world.start_hub();
         for host in ["host-a", "host-b"] {
             let etc = world.dir.join(host);
@@ -404,7 +441,7 @@ impl Platform {
                         io.read_exact(&mut body).unwrap();
                         let number = {
                             let mut calls = calls.lock().unwrap();
-                            calls.push((head, serde_json::from_slice(&body).unwrap()));
+                            calls.push((head, serde_json::from_slice(&body).unwrap_or_default()));
                             calls.len()
                         };
                         let good = (200, format!(r#"{{"ok":true,"result":{{"message_id":{number}}}}}"#));

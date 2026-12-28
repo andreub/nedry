@@ -544,6 +544,7 @@ dependencies = [
 name = "nedry-e2e"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
  "nedry-core",
  "nedry-http",
  "nedry-testkey",
@@ -563,6 +564,7 @@ dependencies = [
 name = "nedry-hub"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "nedry-core",
@@ -1038,6 +1040,7 @@ version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

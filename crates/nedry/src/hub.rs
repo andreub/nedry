@@ -54,7 +54,7 @@ impl Hub {
             let slot = Slot::default();
             for Report { id, state, exit } in queue {
                 let body = serde_json::json!({ "state": state, "exit": exit }).to_string();
-                let _ = post(&sender, &slot, &format!("/api/v1/requests/{id}/result"), None, body.as_bytes());
+                let _ = post(&sender, &slot, &format!("/api/v1/requests/{id}/result"), &[], body.as_bytes());
             }
         });
         hub
@@ -70,7 +70,7 @@ impl Hub {
     }
 
     fn send_request(&self, bytes: &[u8], credentials: &str) -> Result<()> {
-        match post(&self.client, &self.sending, "/api/v1/requests", Some((CREDENTIALS_HEADER, credentials)), bytes)? {
+        match post(&self.client, &self.sending, "/api/v1/requests", &[(CREDENTIALS_HEADER, credentials)], bytes)? {
             200 => Ok(()),
             status => Err(Error::other(format!("the hub answered {status}"))),
         }
@@ -111,7 +111,7 @@ impl Hub {
         while let Ok(line) = stream.read_line() {
             if line.is_empty() {
                 // Keeps the other connection open too, so that a request never waits for a new one.
-                post(&self.client, &self.sending, "/api/v1/ping", None, b"")?;
+                post(&self.client, &self.sending, "/api/v1/ping", &[], b"")?;
                 continue;
             }
             let (id, answer) = match serde_json::from_str(&line) {
@@ -128,7 +128,7 @@ impl Hub {
     }
 }
 
-fn post(client: &Client, slot: &Slot, path: &str, extra: Option<(&str, &str)>, body: &[u8]) -> Result<u16> {
+fn post(client: &Client, slot: &Slot, path: &str, extra: &[(&str, &str)], body: &[u8]) -> Result<u16> {
     let mut slot = lock(slot);
     client.send_reusing(&mut slot, Duration::from_secs(10), "POST", path, extra, body, MAX_ANSWER).map(|a| a.status)
 }
