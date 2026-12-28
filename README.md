@@ -52,6 +52,10 @@ docker build -t nedry-dev -f dev.Dockerfile .
 # The page, in a real browser
 docker build -t nedry-browser -f browser.Dockerfile .
 ./dev.sh --browser sh -c 'cargo build && cargo test -p nedry-e2e --test browser -- --ignored'
+
+# Real systemd units, with the service files installed. This container is privileged
+docker build -t nedry-systemd -f systemd.Dockerfile .
+./dev.sh --systemd cargo test -p nedry-e2e --test systemd -- --ignored
 ```
 
 `crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
@@ -64,5 +68,6 @@ docker build -t nedry-browser -f browser.Dockerfile .
 | `crates/nedry-policy` | Who may ask for what, and warnings |
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
 | `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
+| `systemd` | Service files for a host, with their sandbox |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |

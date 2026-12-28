@@ -4,9 +4,9 @@
 //! with it, and it goes on if the daemon restarts (then its output is lost, and a program
 //! that cannot write may end). `runner: direct` is for containers without systemd.
 
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, chown};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use nedry_approval::AuthorizedRequest;
 use nedry_core::{EXIT_UNAVAILABLE, PATH_DIRS, Request, Step, unb64};
+use nedry_policy::Account;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::config::Runner;
+use crate::config::{self, Runner};
 
 pub const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// Same code as a shell gives for a killed program.
@@ -35,7 +36,14 @@ impl Drop for JobDir {
 /// Runs the steps in order and stops at the first failure. `output` receives (is stderr, bytes).
 pub fn run(job: &AuthorizedRequest, runner: Runner, jobs: &Path, limit: Duration, output: impl Fn(bool, &[u8]) + Sync) -> i32 {
     let request = job.request();
-    match prepare(request, jobs) {
+    let user = match config::account(&request.run_as) {
+        Ok(user) => user,
+        Err(e) => {
+            output(true, format!("nedry: {e}\n").as_bytes());
+            return EXIT_UNAVAILABLE;
+        }
+    };
+    match prepare(request, jobs, user.gid) {
         Err(e) => {
             output(true, format!("nedry: cannot prepare the job: {e}\n").as_bytes());
             EXIT_UNAVAILABLE
@@ -43,8 +51,8 @@ pub fn run(job: &AuthorizedRequest, runner: Runner, jobs: &Path, limit: Duration
         Ok(dir) => {
             for (step, number) in request.steps.iter().zip(1..) {
                 let command = match runner {
-                    Runner::Systemd => unit(request, step, number, &dir.0, limit),
-                    Runner::Direct => direct(request, step, &dir.0),
+                    Runner::Systemd => unit(request, step, number, &dir.0, &user, limit),
+                    Runner::Direct => direct(request, step, &dir.0, &user),
                 };
                 let code = run_step(command, runner, limit, &output);
                 if code != 0 {
@@ -56,14 +64,21 @@ pub fn run(job: &AuthorizedRequest, runner: Runner, jobs: &Path, limit: Duration
     }
 }
 
-fn prepare(request: &Request, jobs: &Path) -> std::io::Result<JobDir> {
+/// The approved copies. The user that runs the command can read them through its group, and only root can change them.
+fn prepare(request: &Request, jobs: &Path, group: u32) -> std::io::Result<JobDir> {
     let path = jobs.join(&request.id);
     DirBuilder::new().mode(0o700).create(&path)?;
     let dir = JobDir(path);
+    let share = |path: &Path| {
+        chown(path, None, Some(group))?;
+        std::fs::set_permissions(path, Permissions::from_mode(0o750))
+    };
     for file in &request.files {
         let bytes = unb64(&file.content).ok_or_else(|| std::io::Error::other("content is not base64url"))?;
         OpenOptions::new().write(true).create_new(true).mode(0o700).open(dir.0.join(&file.name))?.write_all(&bytes)?;
+        share(&dir.0.join(&file.name))?;
     }
+    share(&dir.0)?;
     Ok(dir)
 }
 
@@ -87,31 +102,36 @@ fn argument(arg: &str, request: &Request, dir: &Path) -> PathBuf {
 }
 
 /// Everything that the command gets from its environment.
-fn environment(request: &Request) -> Vec<(String, String)> {
-    let fixed = [("PATH", PATH_DIRS.join(":")), ("HOME", "/root".into()), ("LANG", "C.UTF-8".into())];
+fn environment(request: &Request, user: &Account) -> Vec<(String, String)> {
+    let fixed = [("PATH", PATH_DIRS.join(":")), ("HOME", user.home.clone()), ("LANG", "C.UTF-8".into())];
     let asked = request.env.iter().map(|(k, v)| (k.clone(), v.clone()));
     fixed.into_iter().map(|(k, v)| (k.to_owned(), v)).chain(asked).collect()
 }
 
-fn direct(request: &Request, step: &Step, dir: &Path) -> Command {
+fn direct(request: &Request, step: &Step, dir: &Path, user: &Account) -> Command {
     let mut args = step.argv.iter().map(|a| argument(a, request, dir));
     let mut command = Command::new(args.next().unwrap_or_default());
-    command.args(args).current_dir(&step.cwd).env_clear().envs(environment(request));
+    command.args(args).current_dir(&step.cwd).env_clear().envs(environment(request, user));
+    if user.uid != 0 {
+        // Without its other groups, which systemd does give.
+        command.uid(user.uid).gid(user.gid);
+    }
     command
 }
 
 /// `systemd-run` passes the arguments as a list, never through a shell, and gives back output and exit code.
-fn unit(request: &Request, step: &Step, number: usize, dir: &Path, limit: Duration) -> Command {
+fn unit(request: &Request, step: &Step, number: usize, dir: &Path, user: &Account, limit: Duration) -> Command {
     let mut command = Command::new(SYSTEMD_RUN);
     command.env_clear().args(["--quiet", "--wait", "--pipe", "--collect", "--service-type=exec"]);
     // Without this, systemd would replace `${NAME}` in the arguments: something else than what was signed.
     command.arg("--expand-environment=no");
     command.arg(format!("--unit=nedry-{}-{number}.service", request.id));
     command.arg(format!("--description=Nedry: approved request of {}", request.requester.name));
+    command.arg(format!("--uid={}", user.name));
     command.arg(format!("--working-directory={}", step.cwd));
     command.arg(format!("--property=RuntimeMaxSec={}", limit.as_secs()));
     command.args(["--property=TimeoutStopSec=5", "--property=KillMode=control-group"]);
-    command.args(environment(request).into_iter().map(|(k, v)| format!("--setenv={k}={v}")));
+    command.args(environment(request, user).into_iter().map(|(k, v)| format!("--setenv={k}={v}")));
     command.arg("--").args(step.argv.iter().map(|a| argument(a, request, dir)));
     command
 }

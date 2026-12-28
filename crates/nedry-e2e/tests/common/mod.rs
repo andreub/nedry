@@ -31,7 +31,7 @@ rules:
   - id: bot-any
     who: bot
     can: any
-    run_as: [root]
+    run_as: [root, www-data]
     approval: required
     approvers: [admin]
   - id: reviewer-any

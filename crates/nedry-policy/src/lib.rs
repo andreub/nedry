@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Step};
+use nedry_core::{Ask, Step, valid_user};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -21,7 +21,8 @@ struct Rule {
     who: String,
     #[serde(rename = "can")]
     _can: Can,
-    run_as: Vec<RunAs>,
+    /// Names of users.
+    run_as: Vec<String>,
     #[serde(rename = "approval")]
     _approval: Approval,
     approvers: Vec<String>,
@@ -39,12 +40,6 @@ enum Can {
 #[serde(rename_all = "kebab-case")]
 enum Approval {
     Required,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum RunAs {
-    Root,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,13 +66,16 @@ impl Policy {
             if rule.approvers.is_empty() || rule.run_as.is_empty() {
                 return Err(format!("rule {}: approvers and run_as cannot be empty", rule.id));
             }
+            if let Some(user) = rule.run_as.iter().find(|u| !valid_user(u)) {
+                return Err(format!("rule {}: run_as has a user name that is not valid: {user:?}", rule.id));
+            }
         }
         Ok(policy)
     }
 
-    /// The first rule of that requester decides. No rule, no permission.
-    pub fn decide(&self, requester: &str) -> Decision {
-        match self.rules.iter().find(|r| r.who == requester) {
+    /// The first rule for that requester and that user decides. No rule, no permission.
+    pub fn decide(&self, requester: &str, run_as: &str) -> Decision {
+        match self.rules.iter().find(|r| r.who == requester && r.run_as.iter().any(|u| u == run_as)) {
             Some(rule) => Decision::Required { rule: rule.id.clone(), approvers: rule.approvers.clone() },
             None => Decision::Refused,
         }
@@ -108,6 +106,28 @@ pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32
             return Err(format!("{name}: another requester already has this user"));
         }
         found.insert(name, uid);
+    }
+    Ok(found)
+}
+
+/// A user of this host that can run commands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub name: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub home: String,
+}
+
+/// Looks it up by name, never by number: the approver must see the name that the policy has.
+pub fn account(name: &str, passwd: &str) -> Result<Account, String> {
+    let line = passwd.lines().find(|l| l.split(':').next() == Some(name)).ok_or(format!("there is no user called {name}"))?;
+    let fields: Vec<&str> = line.split(':').collect();
+    let [_, _, uid, gid, _, home, ..] = fields.as_slice() else { return Err(format!("{name}: line of passwd not understood")) };
+    let number = |text: &str| text.parse::<u32>().map_err(|_| format!("{name}: line of passwd not understood"));
+    let found = Account { name: name.into(), uid: number(uid)?, gid: number(gid)?, home: home.to_string() };
+    if found.uid == 0 && name != "root" {
+        return Err(format!("{name} is root with another name"));
     }
     Ok(found)
 }
@@ -183,9 +203,9 @@ mod tests {
     #[test]
     fn refused_by_default() {
         let policy = Policy::parse(GOOD).unwrap();
-        assert_eq!(policy.decide("bot"), Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()] });
-        assert_eq!(policy.decide("reviewer"), Decision::Refused);
-        assert_eq!(Policy::parse("version: 1\nrules: []\n").unwrap().decide("bot"), Decision::Refused);
+        assert_eq!(policy.decide("bot", "root"), Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()] });
+        assert_eq!(policy.decide("reviewer", "root"), Decision::Refused);
+        assert_eq!(Policy::parse("version: 1\nrules: []\n").unwrap().decide("bot", "root"), Decision::Refused);
     }
 
     #[test]
@@ -198,7 +218,10 @@ mod tests {
             ("approvers: [admin]", "approvers: []"),
             ("approvers: [admin]", "approvers: [admin]\n    from: host-b"),
             ("can: any", "can: git-push"),
-            ("run_as: [root]", "run_as: [postgres]"),
+            ("run_as: [root]", "run_as: []"),
+            ("run_as: [root]", "run_as: [\"*\"]"),
+            ("run_as: [root]", "run_as: [\"0\"]"),
+            ("    run_as: [root]\n", ""),
             ("version: 1", "version: 2"),
         ] {
             let text = GOOD.replace(from, to);
@@ -207,6 +230,28 @@ mod tests {
         }
         let repeated = format!("{GOOD}{}", GOOD.split_once("rules:\n").unwrap().1);
         assert!(Policy::parse(&repeated).is_err());
+    }
+
+    #[test]
+    fn each_user_needs_permission() {
+        let extra = "  - id: bot-deploy\n    who: bot\n    can: any\n    run_as: [deploy, web]\n    approval: required\n    approvers: [other]\n";
+        let policy = Policy::parse(&format!("{GOOD}{extra}")).unwrap();
+        let rule = |who, user| match policy.decide(who, user) {
+            Decision::Required { rule, .. } => Some(rule),
+            Decision::Refused => None,
+        };
+        assert_eq!((rule("bot", "root").unwrap(), rule("bot", "web").unwrap()), ("bot-any".into(), "bot-deploy".into()));
+        assert_eq!((rule("bot", "postgres"), rule("bot", ""), rule("reviewer", "web")), (None, None, None));
+    }
+
+    #[test]
+    fn accounts() {
+        let passwd = "root:x:0:0::/root:/bin/sh\ntoor:x:0:0::/root:/bin/sh\nweb:x:33:34:a,b:/srv/web:/bin/false\nbad:x:\n";
+        assert_eq!(account("web", passwd).unwrap(), Account { name: "web".into(), uid: 33, gid: 34, home: "/srv/web".into() });
+        assert_eq!(account("root", passwd).unwrap().uid, 0);
+        for bad in ["toor", "bad", "we", "33", ""] {
+            assert!(account(bad, passwd).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

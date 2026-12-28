@@ -24,6 +24,7 @@ const MAX_TEXT: usize = 200;
 pub struct Summary {
     host: String,
     requester: String,
+    run_as: String,
     code: String,
     /// The first command, cut if it is long.
     command: Vec<String>,
@@ -48,6 +49,7 @@ impl Summary {
         Summary {
             host: request.host.clone(),
             requester: request.requester.name.clone(),
+            run_as: request.run_as.clone(),
             code: code(bytes),
             command,
             more_steps: request.steps.len().saturating_sub(1),

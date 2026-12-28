@@ -78,7 +78,8 @@ fn start(dir: &Path) -> Result<(), String> {
         |name: &str, mode| DirBuilder::new().recursive(true).mode(mode).create(run_dir.join(name)).map_err(|e| e.to_string());
     make("", 0o711)?;
     make("r", 0o711)?;
-    make("jobs", 0o700)?;
+    // Each job has its own permissions, and its name cannot be guessed.
+    make("jobs", 0o711)?;
     runner::clean(&run_dir.join("jobs"), Duration::from_secs(config.limits.command_seconds));
 
     let notifier = Notifier::new(config.notify_socket.clone());
@@ -161,9 +162,11 @@ impl Daemon {
 
         // Policy first: what it does not allow never reaches the hub or the phone.
         let policy = config::policy(&self.dir).map_err(refuse)?;
-        let Decision::Required { rule, approvers } = policy.decide(&who.name) else {
-            return Err(refuse("the policy does not allow it".into()));
+        let run_as = ask.run_as.clone().unwrap_or_else(|| "root".into());
+        let Decision::Required { rule, approvers } = policy.decide(&who.name, &run_as) else {
+            return Err(refuse(format!("the policy does not allow it as {}", run_as.escape_debug())));
         };
+        config::account(&run_as).map_err(refuse)?;
         let ask = check(ask).map_err(refuse)?;
         if let Some(why) = ask.steps.iter().find_map(refused_program) {
             return Err(refuse(why));
@@ -177,8 +180,7 @@ impl Daemon {
         let limits = self.config.limits;
         let slot = self.limiter.begin(&who.name, &limits, Instant::now()).map_err(refuse)?;
         let flags = flags(&ask, who.uid);
-        let facts =
-            HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as: "root".into(), rule, flags, now: now() };
+        let facts = HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now() };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
         let event = Event {
@@ -213,7 +215,12 @@ impl Daemon {
         };
 
         // Written before the command starts.
-        audit("run", &self.config.host, who, serde_json::json!({ "id": id, "by": job.by(), "steps": job.request().steps }));
+        audit(
+            "run",
+            &self.config.host,
+            who,
+            serde_json::json!({ "id": id, "by": job.by(), "as": job.request().run_as, "steps": job.request().steps }),
+        );
         self.hub.report(&id, "running", None);
         tell(EventKind::Running);
         let jobs = Path::new(&self.config.run_dir).join("jobs");
@@ -269,7 +276,9 @@ impl Daemon {
             }
         };
         let unavailable = |e| (EXIT_UNAVAILABLE, e);
-        let Decision::Required { rule, approvers } = config::policy(&self.dir).map_err(unavailable)?.decide(&who.name) else {
+        let Decision::Required { rule, approvers } =
+            config::policy(&self.dir).map_err(unavailable)?.decide(&who.name, &pending.request().run_as)
+        else {
             return Err((EXIT_REFUSED, "the policy does not allow it any more".into()));
         };
         if rule != pending.request().rule {

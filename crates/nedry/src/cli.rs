@@ -8,11 +8,12 @@ use std::path::Path;
 use nedry_core::{Ask, AskFile, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Step, b64, unb64};
 
 pub const USAGE: &str = "\
-Ask to run a command as root. A person approves it on their phone.
+Ask to run a command as root, or as another user. A person approves it on their phone.
 
-  nedry run [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
-  nedry run [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
+  nedry run [--as USER] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
+  nedry run [--as USER] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
 
+Without --as it runs as root. The policy of the host says which users are allowed.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
 Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
 
@@ -43,6 +44,8 @@ fn parse(args: &[String]) -> Result<Ask, String> {
         let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--reason" => ask.reason = value()?,
+            "--as" if ask.run_as.is_some() => return Err("--as is there twice".into()),
+            "--as" => ask.run_as = Some(value()?),
             "--file" => {
                 let path = value()?;
                 ask.files.push(attach(Path::new(&path))?);

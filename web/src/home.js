@@ -8,7 +8,7 @@ const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 async function row(item) {
   const link = el('a', { class: 'card item', href: `/r/${item.id}` },
     el('div', { class: 'meta' }, el('span', {}, ...safe(item.host)), el('span', { class: 'state', 'data-expires': item.phase === 'pending' ? item.expires_at : '' }, T.short[item.phase])),
-    command(item.command), small(...safe(item.requester), ` · ${item.code}`, item.more_steps ? ` · +${item.more_steps} ${T.moreSteps}` : ''));
+    command(item.command), small(...safe(item.requester), ' → ', ...safe(item.run_as), ` · ${item.code}`, item.more_steps ? ` · +${item.more_steps} ${T.moreSteps}` : ''));
   link.style.setProperty('--host', await hostColour(item.host));
   return link;
 }

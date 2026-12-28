@@ -64,6 +64,21 @@ fn the_approved_copy_of_a_script_runs_in_a_unit() {
     assert_eq!(asked.end().stdout, "good now\n");
 }
 
+#[test]
+#[ignore = "needs systemd"]
+fn another_user_gets_its_groups_and_nothing_of_root() {
+    let w = world(Setup::default());
+    sh("groupadd -f nedry-probe; usermod -aG nedry-probe www-data");
+    let script = w.home(BOT).join("who.sh");
+    std::fs::write(&script, "id -un; id -Gn; echo $HOME; grep CapEff /proc/self/status; cat /etc/shadow; echo x >> $0\n")
+        .unwrap();
+    let asked = w.ask("host-a", &["--as", "www-data", "--", "sh", "who.sh"]);
+    w.approve(&asked.id);
+    let end = asked.end();
+    assert_eq!(end.stdout, "www-data\nwww-data nedry-probe\n/var/www\nCapEff:\t0000000000000000\n");
+    assert_eq!(end.stderr.matches("ermission denied").count(), 2, "{}", end.stderr);
+}
+
 /// A process that leaves its group and session would survive without a unit.
 #[test]
 #[ignore = "needs systemd"]

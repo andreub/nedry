@@ -47,6 +47,38 @@ fn an_approved_command_runs_as_root_with_a_clean_environment() {
 }
 
 #[test]
+fn a_command_can_run_as_another_user() {
+    let w = World::new();
+    let script = w.home(BOT).join("who.sh");
+    // The approved copy can be read by that user, but not changed.
+    std::fs::write(&script, "id -un; echo $HOME; echo evil >> $0; echo x > $(dirname $0)/new; cat $0 | wc -l\n").unwrap();
+    let asked = w.ask("host-a", &["--as", "www-data", "--", "sh", "who.sh"]);
+    let shown: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    assert_eq!(shown["run_as"], "www-data");
+    w.approve(&asked.id);
+    let end = asked.end();
+    assert_eq!((end.code, end.stdout.as_str()), (0, "www-data\n/var/www\n1\n"), "{}", end.stderr);
+    assert_eq!(end.stderr.matches("ermission denied").count(), 2, "{}", end.stderr);
+    assert!(w.log("host-a").contains("\"as\":\"www-data\""));
+
+    // What the policy does not name never reaches the phone.
+    for (who, uid, user) in [("bot", BOT, "daemon"), ("reviewer", REVIEWER, "www-data"), ("bot", BOT, "33"), ("bot", BOT, "")] {
+        let end = w.nedry("host-a", who, uid, &["--as", user, "--", "true"]).output().unwrap();
+        assert_eq!(end.status.code(), Some(122), "{who} as {user:?}");
+        assert!(!String::from_utf8_lossy(&end.stderr).contains("/r/"));
+    }
+}
+
+#[test]
+fn a_user_that_the_policy_names_must_exist() {
+    let w = World::new();
+    write_private(&w, "host-a/policy.yaml", &POLICY.replace("www-data", "nobody-here"));
+    let end = w.nedry("host-a", "bot", BOT, &["--as", "nobody-here", "--", "true"]).output().unwrap();
+    assert_eq!(end.status.code(), Some(122));
+    assert!(String::from_utf8_lossy(&end.stderr).contains("no user called nobody-here"));
+}
+
+#[test]
 fn steps_stop_at_the_first_failure() {
     let w = World::new();
     let asked = w.ask("host-a", &["--step", "echo one", "--step", "false", "--step", "echo two"]);
@@ -375,7 +407,7 @@ fn speed() {
     let (asked, run) = (p95(&mut asked_ms), p95(&mut run_ms));
     println!("typed -> link shown:   median {:.1} ms, p95 {:.1} ms (target 33)", asked.0, asked.1);
     println!(
-        "approved -> running:   median {:.1} ms, p95 {:.1} ms (target 45, of which 30 for systemd, not used yet)",
+        "approved -> running:   median {:.1} ms, p95 {:.1} ms (target 45; `systemd.rs` measures it with units)",
         run.0, run.1
     );
     if !cfg!(debug_assertions) {

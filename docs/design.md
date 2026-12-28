@@ -189,8 +189,8 @@ Rule: nothing in Nedry polls, sleeps or opens a connection while a request is wa
 | Start the transient unit | 30 ms | 24-29 ms on the first host; 70-95 ms on the hub's machine, if it becomes a host |
 | **Approval received by the hub → command running** | **45 ms** | |
 
-**Prototype** (optimized build, 21 ms round trip simulated, 95th percentile): request typed → link shown, 26 ms; approval received → command running, 19 ms without the transient unit, so about 45-49 ms with it. That last
-step is at the limit of the budget and has to be measured again on the first host.
+**Prototype** (optimized build, 21 ms round trip simulated, 95th percentile): request typed → link shown, 26 ms; approval received → command running in its unit, 24-29 ms, measured
+on a laptop. It has to be measured again on the first host, where starting a unit is slower.
 
 The distance between host and hub sets the floor: a hub on the same local network would save about 20 ms per round trip. Outside the budget: the channel's delivery, the phone's own
 connection, Face ID and the person.
@@ -291,11 +291,15 @@ Each step runs in its own transient systemd unit, `nedry-<short id>-<n>.service`
 |---|---|---|
 | Arguments | the `argv` array, never through a shell | No injection. Pipes need an explicit `bash -c`, which is flagged |
 | `Environment` | fixed `PATH`, `LANG`, `HOME` + the allowlisted `env` | Nothing inherited |
-| `User` | `run_as` | `root`, or `nedry-ext` for external services |
+| `User` | `run_as` | `root`, the user of `--as`, or `nedry-ext` for external services. With its groups and its home |
+| `${NAME}` in arguments | not replaced (`--expand-environment=no`) | systemd would change what was signed |
 | `StandardInput` | `null` | No interactive use |
 | `RuntimeMaxSec` | 15 min, policy can change it | No forgotten jobs |
 | `KillMode` | `control-group` | No processes left behind |
 
+- **A user is allowed only by name**, one by one: no wildcards, no numbers, and another name for uid 0 is refused. A user in a group such as `docker` can become root, so allowing it is allowing root.
+- The approved copies of the files belong to root. The user of the command can read them, not change them.
+- If `nedryd` restarts, a running command goes on, but its output is lost, and a program that cannot write may end. Do not restart Nedry in the middle of an upgrade.
 - Output is streamed to the CLI and kept 24 hours for `nedry logs <id>`, readable only by its requester and root. **The requester sees the
   output**: approving `cat /etc/shadow` hands it over.
 - The hub receives the exit code and the duration, never the output. Notifications only say "done" or "failed".
@@ -388,11 +392,14 @@ After that, reads do not ask again, and each push asks as usual. The first push 
 ## 8. Command line
 
 ```bash
-nedry run [--reason TEXT] [--file F]... -- CMD [ARGS...]
+nedry run [--as USER] [--reason TEXT] [--file F]... -- CMD [ARGS...]
+nedry run --as deploy --reason "update X" -- git -C /srv/x pull
 nedry run --reason "deploy X" --step "git -C /srv/x pull" --step "systemctl restart x"
 nedry run --on host-b --reason "update" -- apt-get upgrade -y
 nedry status | logs ID | cancel ID
 ```
+
+`--as` chooses the user that runs the command, by name; without it, root. The policy must list that user in `run_as`. The name is part of what is signed, and the page shows it at the top.
 
 `--step` is split into words by the CLI, without a shell; the page shows the resulting arguments.
 
@@ -406,7 +413,7 @@ nedry status | logs ID | cancel ID
 
 A command may return the same numbers, so the CLI also prints the reason on stderr and supports `--json`.
 
-- **`sudo` shim**: `/usr/local/lib/nedry/shims/sudo`, first in the requester's `PATH`, translates `sudo CMD` into `nedry run -- CMD`. Options it does not
+- **`sudo` shim**: `/usr/local/lib/nedry/shims/sudo`, first in the requester's `PATH`, translates `sudo CMD` into `nedry run -- CMD`, and `sudo -u USER CMD` into `nedry run --as USER -- CMD`. Options it does not
   support fail with a clear message. It is a convenience, not a control: the real `sudo` still refuses the requester.
 - **Instructions for AI requesters**: always give a reason, group related steps, never put secrets in arguments, do not retry after a denial, and allow
   the tool call to wait 10 minutes.
@@ -520,7 +527,9 @@ hosts:
 
 1. On its first start, `nedryd` creates a random 256-bit token, stored for root only, and connects to the hub.
 2. The hub keeps a hash of the token and the node it came from, as **pending**. A pending host cannot publish requests.
-3. Both sides show the same short code. The admin compares them and confirms on the hub with `nedry-hub host accept host-a`.
+3. Both sides show the same code of 80 bits, made from the name and the hash of the token: the host with `nedry host`, the hub with `nedry-hub host list`. The admin copies it from the host: `nedry-hub host accept host-a CODE`.
+   Another host that asks with the same name has another code, and a name in use cannot be taken.
+4. The host connects by itself. `nedry-hub host remove host-a` ends its connection at once.
 
 From then on, the token is only valid from that node. The token is still needed with Tailscale because every program and container on a host shares the host's node: without it, any of them
 could publish false requests or cancel real ones.
@@ -1044,7 +1053,7 @@ This repository ships programs and an image, never a real configuration. Each in
 
 Automatic approval has no phase yet. It needs named actions (phase 3), some months of audit log to choose which ones are worth it, and its own security review.
 
-**Phase 0 so far.** Works: the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
+**Phase 0 so far.** Works: each command in its own systemd unit, as root or as the user of `--as`, the service files of `systemd/` with their sandbox, new hosts joining with a code, the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
 The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done on an iPhone, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone. `/settings` turns push on or off for the device and sends a test.
@@ -1062,8 +1071,7 @@ Not yet in the prototype, on purpose:
 
 | Missing | Today instead |
 |---|---|
-| Transient systemd units | A child process with a clean environment, its own process group and a time limit |
-| Accepting a host on the hub, checking the node of each host, history on disk | A file with the hash of each host's token; everything in memory, with the last 20 finished requests in the list |
+| History on disk | Everything in memory, with the last 20 finished requests in the list |
 | Channels without post-quantum TLS (`allow_classical`), and other platforms than Telegram and `webhook` | They are refused |
 | Second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
 | Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
@@ -1073,7 +1081,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 ## 16. Open questions
 
 1. **PRF missing on some device** (for example a hardware key): leave it out, or give it a separate ML-DSA key? Proposed: leave it out.
-2. **`run_as` for deployments**: checkouts on the first host belong to the admin user. Run `git pull` as that user, or move deployments to a root-owned checkout?
+2. **Deployments**: checkouts on the first host belong to the admin user. `--as` can run `git pull` as that user, but if it is in the `docker` group, that is root. Or move deployments to a root-owned checkout?
    Proposed: named action `deploy`, only from a merged commit.
 3. **Shared passkeys**: accept keys synced by the platform account, or require a hardware key? Proposed: accept synced keys, and add a hardware key as a backup if it supports PRF.
 4. **Resolved** (2026-12-28): a container that shares the network of its own Tailscale node sees the real tailnet address, and the node's local API identifies the device.

@@ -57,7 +57,7 @@ start() {
     docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
       umask 077; mkdir -p /etc/nedry; cd /etc/nedry
       printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
-      printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
+      printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
       printf "bot:\n  user: bot\n" > requesters.yaml
       echo "{}" > approvers.yaml
       umask 022; exec nedry daemon' >/dev/null

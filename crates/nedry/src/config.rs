@@ -7,7 +7,7 @@ use std::path::Path;
 
 use nedry_approval::PinnedKey;
 use nedry_core::unb64;
-use nedry_policy::{Policy, parse_requesters};
+use nedry_policy::{Account, Policy, parse_requesters};
 use serde::Deserialize;
 
 const MAX_CONFIG: u64 = 1024 * 1024;
@@ -107,6 +107,11 @@ pub fn host_code(config: &Config, dir: &Path) -> Result<String, String> {
 
 pub fn policy(dir: &Path) -> Result<Policy, String> {
     Policy::parse(&read_private(&dir.join("policy.yaml"))?).map_err(|e| format!("policy.yaml: {e}"))
+}
+
+/// Read each time, because users change while the daemon runs.
+pub fn account(name: &str) -> Result<Account, String> {
+    nedry_policy::account(name, &std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?)
 }
 
 pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {

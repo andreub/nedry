@@ -82,6 +82,9 @@ pub struct Ask {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub reason: String,
+    /// Name of the user that runs it. Without it, root.
+    #[serde(default)]
+    pub run_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +309,12 @@ pub fn host_code(name: &str, token_hash: &str) -> String {
 fn groups(hash: &[u8]) -> String {
     let all: Vec<char> = hex(hash).chars().take(20).collect();
     all.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// Names of Linux users, as `useradd` accepts them.
+pub fn valid_user(word: &str) -> bool {
+    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
+    word.len() <= 32 && word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && word.chars().all(ok)
 }
 
 /// Names of hosts, approvers and devices.
