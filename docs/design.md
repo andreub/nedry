@@ -462,7 +462,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 - **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
 - **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
 - **Denying** needs no signature, only the link: at worst, someone blocks a request.
-- **Page order**: **host** (large, with its own colour) and user, commands, files, warnings, the requester's reason, then the buttons. Control and bidirectional characters are shown escaped. The page
+- **Page order**: one block in the colour of the host with its name, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
   computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
 - **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
   `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub.

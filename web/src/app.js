@@ -12,7 +12,7 @@ function fileCard(file) {
   const bytes = unb64(file.content);
   let content;
   try { content = el('pre', {}, ...safe(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), '\n\t')); } catch { content = el('p', {}, el('strong', {}, T.binary)); }
-  return card('', el('p', { class: 'cmd' }, el('b', {}, ...safe(file.name))), content, small(`SHA-256 ${file.sha256.slice(0, 16)}…, ${bytes.length} bytes`));
+  return card('file', el('p', { class: 'cmd' }, el('b', {}, ...safe(file.name))), content, small(`SHA-256 ${file.sha256.slice(0, 16)}…, ${bytes.length} bytes`));
 }
 
 /** Apps such as Telegram may open links in their own browser, where passkeys do not work. */
@@ -32,24 +32,25 @@ async function approvalPage() {
   const code = hex(await challenge('nedry/v1/approve', bytes)).slice(0, 8);
   document.title = `Nedry: ${r.host}`;
 
-  const commands = r.steps.map((s) => card('', command(s.argv), small(`${T.inDir} `, ...safe(s.cwd))));
-  const env = Object.entries(r.env).map(([k, v]) => small(`${T.env} `, ...safe(`${k}=${quoted(v)}`)));
+  const steps = r.steps.map((s) => [command(s.argv), el('p', { class: 'where' }, `${T.inDir} `, ...safe(s.cwd))]);
+  const env = Object.entries(r.env).map(([k, v]) => el('p', { class: 'cmd' }, ...safe(`${k}=${quoted(v)}`)));
   const files = r.files.map(fileCard);
   const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
   const flags = [...(oddSeen ? ['odd'] : []), ...r.flags];
   const warnings = flags.length
-    ? flags.map((f) => card('warn', el('strong', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f)))))
-    : [small(T.none)];
+    ? el('section', { class: 'warn' }, el('h2', {}, T.warnings), el('ul', {}, flags.map((f) => el('li', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f))))))
+    : el('section', {}, small(T.none));
 
-  const clock = el('span'), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
+  const clock = el('span', { class: 'clock' }), top = el('p', {}, T.title), wants = el('span', {}, T.wants), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
   help.hidden = Boolean(window.PublicKeyCredential);
   const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
-  const header = el('header', { class: 'host' }, el('p', {}, T.title), el('h1', {}, ...safe(r.host)),
-    el('p', {}, el('strong', {}, ...safe(r.requester.name)), ` ${T.wants} `, el('strong', {}, ...safe(r.run_as))),
-    el('div', { class: 'meta' }, el('code', {}, code), clock));
+  const header = el('header', { class: 'ask' }, top, el('h1', {}, ...safe(r.host)),
+    el('p', { class: 'who' }, el('strong', {}, ...safe(r.requester.name)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
+    steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
+    el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
   header.style.setProperty('--host', await hostColour(r.host));
-  app.replaceChildren(bar(), header, section(T.commands, ...commands, ...env), ...(files.length ? [section(T.files, ...files, small(T.filesNote))] : []),
-    section(T.warnings, ...warnings), section([`${T.reason} `, ...safe(r.requester.name)], card('claim', el('p', {}, ...reason))),
+  app.replaceChildren(bar(), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
+    ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
     el('div', { class: 'actions' }, approve, deny), status, help);
 
   let phase = 'pending';
@@ -59,6 +60,10 @@ async function approvalPage() {
     phase = s.phase;
     document.body.dataset.phase = phase;
     if (phase === 'pending') return;
+    // The top says it too: on a finished request it must not look as if an answer were missing.
+    top.textContent = `${T.short[phase]} ${T.inHost}`;
+    clock.textContent = '';
+    if (!['answered', 'running'].includes(phase)) wants.textContent = T.wanted;
     lock(true);
     help.hidden = true;
     approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);

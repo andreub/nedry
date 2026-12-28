@@ -222,7 +222,7 @@ fn the_list_is_live() {
     b.open("/?next");
     b.act(json!({ "op": "waiting", "is": 2 }));
     let seen = b.text("main");
-    for part in ["host-a", "'uno<img src=x>'", "host-b", "U+202E", "+1 pasos más", "Esperan tu respuesta"] {
+    for part in ["host-a", "'uno<img src=x>'", "host-b", "U+202E", "y 1 paso más", "Esperan tu respuesta"] {
         assert!(seen.contains(part), "{part:?} is not in {seen}");
     }
     assert_eq!(b.act(json!({ "op": "elements", "at": ".item img" })), 0);
@@ -232,7 +232,7 @@ fn the_list_is_live() {
     b.phase("denied");
     b.click(".brand");
     b.act(json!({ "op": "waiting", "is": 1 }));
-    assert!(b.text(".recent").contains("Rechazada"));
+    assert!(b.text(".recent").contains("Rechazada") && b.text(".recent").contains("Ya terminadas"));
     w.deny(&two.id);
     b.act(json!({ "op": "waiting", "is": 0 }));
     b.shot("8-list-empty");
