@@ -78,17 +78,35 @@ impl Client {
         Ok(Connection { io: BufReader::new(StreamOwned::new(tls, tcp)) })
     }
 
-    fn head(&self, method: &str, path: &str, version: &str, length: usize) -> String {
+    fn head(&self, method: &str, path: &str, version: &str, extra: &str, length: usize) -> String {
         let auth = self.token.as_ref().map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
         format!(
-            "{method} {path} HTTP/{version}\r\nHost: {}\r\n{auth}Content-Type: application/json\r\nContent-Length: {length}\r\n\r\n",
+            "{method} {path} HTTP/{version}\r\nHost: {}\r\n{auth}Content-Type: application/json\r\n{extra}Content-Length: {length}\r\n\r\n",
             self.name
         )
     }
 
     /// One request on an open connection, which stays open for the next one.
     pub fn send(&self, conn: &mut Connection, method: &str, path: &str, body: &[u8], max: usize) -> Result<Response> {
-        let mut message = self.head(method, path, "1.1", body.len()).into_bytes();
+        self.send_with(conn, method, path, None, body, max)
+    }
+
+    /// Like `send`, with one more header.
+    pub fn send_with(
+        &self,
+        conn: &mut Connection,
+        method: &str,
+        path: &str,
+        extra: Option<(&str, &str)>,
+        body: &[u8],
+        max: usize,
+    ) -> Result<Response> {
+        let extra = match extra {
+            Some((_, value)) if value.contains(['\r', '\n']) => return Err(bad("header not allowed")),
+            Some((name, value)) => format!("{name}: {value}\r\n"),
+            None => String::new(),
+        };
+        let mut message = self.head(method, path, "1.1", &extra, body.len()).into_bytes();
         message.extend_from_slice(body);
         conn.io.get_mut().write_all(&message)?;
         conn.io.get_mut().flush()?;
@@ -104,7 +122,7 @@ impl Client {
 
     /// Opens a stream that never ends. HTTP/1.0 makes the server send plain lines instead of chunks.
     pub fn open_stream(&self, mut conn: Connection, path: &str) -> Result<Connection> {
-        let head = self.head("GET", path, "1.0", 0);
+        let head = self.head("GET", path, "1.0", "", 0);
         conn.io.get_mut().write_all(head.as_bytes())?;
         conn.io.get_mut().flush()?;
         match conn.read_head()? {

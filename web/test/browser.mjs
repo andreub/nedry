@@ -1,0 +1,41 @@
+// A real browser with a virtual passkey, driven by the Rust tests: one JSON command per line, one answer per line.
+import { createInterface } from 'node:readline';
+import puppeteer from 'puppeteer-core';
+
+const [port, language, prf] = process.argv.slice(2);
+const browser = await puppeteer.launch({
+  executablePath: '/usr/bin/chromium', acceptInsecureCerts: true,
+  args: ['--no-sandbox', `--lang=${language}`, `--host-resolver-rules=MAP nedry.example.com:443 127.0.0.1:${port}`],
+  env: { ...process.env, LANGUAGE: language },
+});
+const page = await browser.newPage();
+const problems = [];
+page.on('pageerror', (e) => problems.push(String(e.message)));
+page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
+page.on('dialog', (d) => { problems.push('dialog'); d.dismiss(); });
+await page.setViewport({ width: 393, height: 852, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+await page.setExtraHTTPHeaders({ 'Accept-Language': language });
+await page.evaluateOnNewDocument((l) => Object.defineProperty(navigator, 'language', { get: () => l }), language);
+// Safari does not return the public key here, so neither does this browser.
+await page.evaluateOnNewDocument(() => { AuthenticatorAttestationResponse.prototype.getPublicKey = () => null; });
+const cdp = await page.createCDPSession();
+await cdp.send('WebAuthn.enable');
+await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: prf === 'prf' } });
+
+const operations = {
+  goto: async ({ url }) => { const r = await page.goto(url); await page.waitForSelector('h1'); return { status: r.status(), bytes: (await r.buffer()).length }; },
+  click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
+  text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.innerText); },
+  phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
+  status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
+  elements: async ({ at }) => (await page.$$(at)).length,
+  dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),
+  shot: async ({ path }) => { await page.screenshot({ path, fullPage: true }); },
+  problems: async () => problems,
+};
+console.log('ready');
+for await (const line of createInterface({ input: process.stdin })) {
+  const command = JSON.parse(line);
+  try { console.log(JSON.stringify({ ok: (await operations[command.op](command)) ?? null })); } catch (e) { console.log(JSON.stringify({ error: `${line}: ${e.message}; ${problems.join('; ')}` })); }
+}
+await browser.close();

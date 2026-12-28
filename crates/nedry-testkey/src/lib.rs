@@ -2,7 +2,7 @@
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
-use nedry_core::{APPROVE_CONTEXT, Assertion, b64, challenge, random_id, sha256};
+use nedry_core::{APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, EnrollmentAnswer, b64, challenge, random_id, sha256};
 
 pub struct SoftKey {
     pub id: String,
@@ -38,10 +38,20 @@ impl SoftKey {
         self.mldsa65.public_key().as_ref().to_vec()
     }
 
+    pub fn enroll(&self, invitation: &[u8], origin: &str, rp_id: &str) -> EnrollmentAnswer {
+        let forge =
+            Forge { challenge: Some(challenge(ENROLL_CONTEXT, invitation)), context: Some(ENROLL_CONTEXT), ..Forge::default() };
+        EnrollmentAnswer {
+            es256: b64(&self.es256_public()),
+            mldsa65: b64(&self.mldsa65_public()),
+            assertion: self.sign(invitation, origin, rp_id, &forge),
+        }
+    }
+
     pub fn sign(&self, request: &[u8], origin: &str, rp_id: &str, forge: &Forge) -> Assertion {
         let client_data = serde_json::json!({
             "type": forge.kind.unwrap_or("webauthn.get"),
-            "challenge": b64(&forge.challenge.clone().unwrap_or_else(|| challenge(request))),
+            "challenge": b64(&forge.challenge.clone().unwrap_or_else(|| challenge(APPROVE_CONTEXT, request))),
             "origin": forge.origin.unwrap_or(origin),
             "crossOrigin": forge.cross_origin,
         })

@@ -448,7 +448,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `GET /r/{id}` | phone | Approval page |
 | `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
 | `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |
-| `GET /enroll` | phone | Create a passkey ([section 11](#11-policy-and-enrollment)) |
+| `GET /enroll/{id}` | phone | Create a passkey ([section 11](#11-policy-and-enrollment)) |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
   proxy it would only see internal addresses, and could not tell who connects. The certificate comes from a DNS challenge and is mounted read-only; the hub reloads it when it changes.
@@ -1038,13 +1038,22 @@ Automatic approval has no phase yet. It needs named actions (phase 3), some mont
 **Phase 0 so far.** Works: the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
+The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (pending). What they settled:
+
+- The page is one response of about 45 KB. Its Content-Security-Policy only allows the hash of its own script and style.
+- Invisible, direction-changing and unusual space characters are shown as red codes such as `U+202E`, and add a warning.
+- The host sends the credential ids of the approvers with each request (header `X-Nedry-Credentials`), so the phone offers the right passkey. They are public, and the host never trusts them back.
+- Enrollment signs the exact bytes of the invitation with its own context, `nedry/v1/enroll`, so that signature is worthless as an approval. The host verifies both signatures before showing the fingerprint: a passkey without PRF never gets there.
+- The fingerprint is 80 bits of SHA-256 over the credential id and both public keys.
+- For now the keys are read again from `approvers.yaml` for each request, so adding or removing a passkey takes effect at once.
+
 Not yet in the prototype, on purpose:
 
 | Missing | Today instead |
 |---|---|
-| Approval page in the browser | A software passkey in the tests. The signing code was already tried on a real phone ([section 10](#hybrid-signature)) |
 | Transient systemd units | A child process with a clean environment, its own process group and a time limit |
 | Accepting a host on the hub, Tailscale identity, history on disk | A file with the hash of each host's token; everything in memory |
+| The live list, history and installing the page as an app | One page for each request |
 | `nedry-notify`, second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
 | Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
 

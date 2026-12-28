@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="t">
+  <title id="t">Nedry</title>
+  <rect width="64" height="64" rx="14" fill="#f4b73f"/>
+  <path d="M17 16C16 26 15 32 15 40C14.500 51 18 58.500 26 58.500H38C46 58.500 49.500 51 49 40C49 32 48 26 47 16z" fill="#f3bd94"/>
+  <path d="M15 28C12 18 14 11 19 9Q21 5 26 6Q32 3 38 6Q43 5 45 9C50 11 52 18 49 28L46.500 27Q47 22 45 18Q42 20 38.500 18Q35 20 32 18Q29 20 25.500 18Q22 20 19 18Q17 22 17.500 27z" fill="#33231b"/>
+  <g fill="#f4fdff" stroke="#aab1bf" stroke-width="1.500"><path d="M19 31L30.500 30.500C31 37 29 40.500 25 40.500S18.500 37 19 31z"/><path d="M45 31L33.500 30.500C33 37 35 40.500 39 40.500S45.500 37 45 31z"/></g>
+  <circle cx="26" cy="35.500" r="2.300" fill="#33231b"/><circle cx="40" cy="35.500" r="2.300" fill="#33231b"/>
+  <path d="M16.500 27.500Q25 26.500 31.300 29V32Q25 30.500 20 32L19 34.500Q17 32 16.500 27.500zM47.500 27.500Q39 26.500 32.700 29V32Q39 30.500 44 32L45 34.500Q47 32 47.500 27.500z" fill="#1f2735"/>
+  <path d="M28 48.500q6 2 10.500-2.500" fill="none" stroke="#7a2f22" stroke-width="2.800" stroke-linecap="round"/>
+  <path d="M13 30C9 -4 55 -4 51 30" fill="none" stroke="#1b1f27" stroke-width="3" stroke-linecap="round"/>
+  <g fill="#1b1f27"><rect x="9" y="26" width="7.500" height="14" rx="3.700"/><rect x="47.500" y="26" width="7.500" height="14" rx="3.700"/></g>
+  <path d="M12.500 38c0 9 3 12.500 9 13" fill="none" stroke="#1b1f27" stroke-width="2.300" stroke-linecap="round"/><circle cx="22.500" cy="51" r="2.800" fill="#1b1f27"/>
+</svg>

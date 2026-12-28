@@ -64,13 +64,7 @@ fn start(dir: &Path) -> Result<(), String> {
     config::approvers(dir)?;
     let requesters = config::requesters(dir)?;
 
-    let ca = std::fs::read(&config.hub_ca).map_err(|e| format!("{}: {e}", config.hub_ca))?;
-    let hub = Hub::new(nedry_http::Client {
-        tls: nedry_http::client_config(&ca).map_err(|e| e.to_string())?,
-        name: config.hub_name.clone(),
-        address: config.hub_address.clone(),
-        token: Some(config::token(dir)?),
-    });
+    let hub = Hub::new(config::hub_client(&config, dir)?);
     let run_dir = PathBuf::from(&config.run_dir);
     let make =
         |name: &str, mode| DirBuilder::new().recursive(true).mode(mode).create(run_dir.join(name)).map_err(|e| e.to_string());
@@ -158,12 +152,18 @@ impl Daemon {
 
         // Policy first: what it does not allow never reaches the hub or the phone.
         let policy = config::policy(&self.dir).map_err(refuse)?;
-        let Decision::Required { rule, .. } = policy.decide(&who.name) else {
+        let Decision::Required { rule, approvers } = policy.decide(&who.name) else {
             return Err(refuse("the policy does not allow it".into()));
         };
         let ask = check(ask).map_err(refuse)?;
         if let Some(why) = ask.steps.iter().find_map(refused_program) {
             return Err(refuse(why));
+        }
+        let pinned = config::approvers(&self.dir).map_err(refuse)?;
+        let credentials: Vec<String> =
+            pinned.into_iter().filter(|k| approvers.contains(&k.approver)).map(|k| k.credential_id).collect();
+        if credentials.is_empty() {
+            return Err(refuse("no approver has a passkey on this host yet".into()));
         }
         let limits = self.config.limits;
         let slot = self.limiter.begin(&who.name, &limits, Instant::now()).map_err(refuse)?;
@@ -173,7 +173,7 @@ impl Daemon {
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
 
-        let answer = self.wait_answer(stream, cli, &pending);
+        let answer = self.wait_answer(stream, cli, &pending, &credentials);
         self.hub.forget(&id);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
         drop(slot);
@@ -185,27 +185,34 @@ impl Daemon {
                     EXIT_EXPIRED => "expired",
                     _ => "rejected",
                 };
-                self.hub.close(&id, state, None);
+                self.hub.report(&id, state, None);
                 return Err((exit, why));
             }
         };
 
         // Written before the command starts.
         audit("run", &self.config.host, who, serde_json::json!({ "id": id, "by": job.by(), "steps": job.request().steps }));
+        self.hub.report(&id, "running", None);
         let jobs = Path::new(&self.config.run_dir).join("jobs");
         let exit = runner::run(&job, &jobs, Duration::from_secs(limits.command_seconds), |err, bytes| {
             cli.send(&CliEvent::Output { err, data: b64(bytes) });
         });
         audit("done", &self.config.host, who, serde_json::json!({ "id": id, "exit": exit }));
-        self.hub.close(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
+        self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
         Ok(exit)
     }
 
-    fn wait_answer(&self, stream: &UnixStream, cli: &Cli, pending: &PendingRequest) -> Result<Answer, Stop> {
+    fn wait_answer(
+        &self,
+        stream: &UnixStream,
+        cli: &Cli,
+        pending: &PendingRequest,
+        credentials: &[String],
+    ) -> Result<Answer, Stop> {
         let request = pending.request();
         let (tx, rx) = channel();
         self.hub
-            .publish(&request.id, pending.bytes(), tx.clone())
+            .publish(&request.id, pending.bytes(), credentials, tx.clone())
             .map_err(|e| (EXIT_UNAVAILABLE, format!("hub not available: {e}")))?;
         let url = format!("{}/r/{}", self.config.origin, request.id);
         cli.send(&CliEvent::Pending { id: request.id.clone(), code: code(pending.bytes()), url });

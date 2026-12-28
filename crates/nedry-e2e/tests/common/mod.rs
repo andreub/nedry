@@ -67,7 +67,7 @@ pub struct Setup {
     pub other_key_on_b: bool,
 }
 
-fn binary(name: &str) -> PathBuf {
+pub fn binary(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     exe.ancestors().skip(1).map(|d| d.join(name)).find(|p| p.is_file()).expect("run `cargo build` first, with the same profile")
 }

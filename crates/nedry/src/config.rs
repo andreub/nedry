@@ -1,8 +1,8 @@
 //! Files in `/etc/nedry`. They are read again for each request, so a change applies at once.
 
 use std::collections::BTreeMap;
-use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use nedry_approval::PinnedKey;
@@ -58,7 +58,18 @@ pub fn load(dir: &Path) -> Result<Config, String> {
     serde_saphyr::from_str(&read_private(&dir.join("nedryd.yaml"))?).map_err(|e| format!("nedryd.yaml: {e}"))
 }
 
-pub fn token(dir: &Path) -> Result<String, String> {
+/// Connects as this host.
+pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, String> {
+    let ca = std::fs::read(&config.hub_ca).map_err(|e| format!("{}: {e}", config.hub_ca))?;
+    Ok(nedry_http::Client {
+        tls: nedry_http::client_config(&ca).map_err(|e| e.to_string())?,
+        name: config.hub_name.clone(),
+        address: config.hub_address.clone(),
+        token: Some(token(dir)?),
+    })
+}
+
+fn token(dir: &Path) -> Result<String, String> {
     Ok(read_private(&dir.join("hub-token"))?.trim().to_owned())
 }
 
@@ -71,21 +82,50 @@ pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {
     parse_requesters(&read_private(&dir.join("requesters.yaml"))?, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct KeyEntry {
-    #[serde(rename = "name")]
-    _name: String,
-    credential_id: String,
-    es256_public_key: String,
-    mldsa65_public_key: String,
+pub struct KeyEntry {
+    pub name: String,
+    pub credential_id: String,
+    pub es256_public_key: String,
+    pub mldsa65_public_key: String,
+}
+
+pub type KeyFile = BTreeMap<String, Vec<KeyEntry>>;
+
+pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
+    serde_saphyr::from_str(&read_private(&dir.join("approvers.yaml"))?).map_err(|e| format!("approvers.yaml: {e}"))
+}
+
+/// Replaces the file in one step, so nobody reads half of it. JSON is valid YAML, and quotes every value.
+pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
+    let mut text = String::from("# Passkeys accepted on this host. Managed by `nedry approver`.\n");
+    for (approver, list) in keys {
+        text.push_str(&format!("{approver}:\n"));
+        for k in list {
+            text.push_str(&format!(
+                "  - name: {}\n    credential_id: {:?}\n    es256_public_key: {:?}\n    mldsa65_public_key: {:?}\n",
+                k.name, k.credential_id, k.es256_public_key, k.mldsa65_public_key
+            ));
+        }
+        if list.is_empty() {
+            text.pop();
+            text.push_str(" []\n");
+        }
+    }
+    if keys.is_empty() {
+        text.push_str("{}\n");
+    }
+    let (path, new) = (dir.join("approvers.yaml"), dir.join("approvers.yaml.new"));
+    let fail = |e: std::io::Error| format!("{}: {e}", new.display());
+    let _ = std::fs::remove_file(&new);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(fail)?;
+    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, path)).map_err(fail)
 }
 
 pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
-    let text = read_private(&dir.join("approvers.yaml"))?;
-    let entries: BTreeMap<String, Vec<KeyEntry>> = serde_saphyr::from_str(&text).map_err(|e| format!("approvers.yaml: {e}"))?;
     let mut keys = Vec::new();
-    for (approver, list) in entries {
+    for (approver, list) in key_file(dir)? {
         for entry in list {
             let decode = |s: &str| unb64(s).ok_or_else(|| format!("approvers.yaml: {approver}: key is not base64url"));
             keys.push(PinnedKey {

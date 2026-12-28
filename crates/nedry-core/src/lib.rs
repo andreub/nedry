@@ -10,12 +10,15 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
+pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const REQUEST_SECONDS: u64 = 300;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
+/// Header with the ids of the passkeys that may answer, separated by commas.
+pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
@@ -50,14 +53,15 @@ pub fn random_id() -> Option<String> {
     Some(b64(&bytes))
 }
 
-/// The WebAuthn challenge, computed from the exact bytes of the request.
-pub fn challenge(request_bytes: &[u8]) -> Vec<u8> {
-    sha256(&[APPROVE_CONTEXT, &[0], request_bytes])
+/// The WebAuthn challenge, computed from the exact bytes that are signed. The context keeps uses apart: what was
+/// signed to enroll a passkey is worthless as an approval.
+pub fn challenge(context: &[u8], bytes: &[u8]) -> Vec<u8> {
+    sha256(&[context, &[0], bytes])
 }
 
 /// Short code to tell requests apart. Not a security check.
 pub fn code(request_bytes: &[u8]) -> String {
-    hex(&challenge(request_bytes)).chars().take(8).collect()
+    hex(&challenge(APPROVE_CONTEXT, request_bytes)).chars().take(8).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +269,33 @@ pub struct Assertion {
     pub authenticator_data: String,
     pub es256: String,
     pub mldsa65: String,
+}
+
+/// Invitation to add a passkey to a host. Its exact bytes are signed, like a request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrollment {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    pub approver: String,
+    pub device: String,
+    pub expires_at: u64,
+}
+
+/// The new public keys, and a signature made with them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentAnswer {
+    pub es256: String,
+    pub mldsa65: String,
+    pub assertion: Assertion,
+}
+
+/// Short text to compare on the phone and on the terminal. It covers both keys and the credential.
+pub fn fingerprint(credential_id: &str, es256: &[u8], mldsa65: &[u8]) -> String {
+    let all: Vec<char> = hex(&sha256(&[credential_id.as_bytes(), es256, mldsa65])).chars().take(20).collect();
+    all.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
 }
 
 /// What the hub sends to a host through its stream.

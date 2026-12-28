@@ -1,0 +1,69 @@
+//! The approval page. Style, script and request travel in one response, and nothing else may load or run.
+
+use axum::http::{HeaderValue, header};
+use axum::response::{Html, IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use nedry_core::sha256;
+use serde::Serialize;
+
+const PAGE: &str = include_str!("../../../web/dist/page.html");
+const STYLE: &str = include_str!("../../../web/dist/style.css");
+const SCRIPT: &str = include_str!("../../../web/dist/app.js");
+const ICON: &str = include_str!("../../../web/dist/icon.svg");
+
+pub struct Page {
+    before: String,
+    after: String,
+    policy: String,
+}
+
+fn source(code: &str) -> String {
+    format!("'sha256-{}'", STANDARD.encode(sha256(&[code.as_bytes()])))
+}
+
+impl Page {
+    pub fn new() -> Self {
+        let (before, after) = PAGE.split_once("{{DATA}}").unwrap_or((PAGE, ""));
+        Page {
+            before: before.replace("{{STYLE}}", STYLE),
+            after: after.replace("{{SCRIPT}}", SCRIPT),
+            policy: format!(
+                "default-src 'none'; script-src {}; style-src {}; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                source(SCRIPT),
+                source(STYLE)
+            ),
+        }
+    }
+
+    /// `None` shows that the request does not exist.
+    pub fn render(&self, view: Option<&impl Serialize>) -> Response {
+        let data = view.and_then(|v| serde_json::to_string(v).ok()).unwrap_or_else(|| "{}".into());
+        // The values are base64url and fixed words, but nothing should be able to close the script element.
+        let data = data.replace('<', "\\u003c");
+        let mut response = Html(format!("{}{data}{}", self.before, self.after)).into_response();
+        if let Ok(value) = HeaderValue::from_str(&self.policy) {
+            response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
+        }
+        response
+    }
+}
+
+pub async fn icon() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/svg+xml")], ICON)
+}
+
+/// Headers for every response.
+pub async fn secure(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static("default-src 'none'"));
+    response
+}

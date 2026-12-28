@@ -2,7 +2,9 @@
 //! accepts nothing else, so running an unapproved request does not compile.
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
-use nedry_core::{APPROVE_CONTEXT, Assertion, PendingRequest, Request, challenge, sha256, unb64};
+use nedry_core::{
+    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, EnrollmentAnswer, PendingRequest, Request, challenge, sha256, unb64,
+};
 use serde::Deserialize;
 
 const USER_PRESENT: u8 = 0x01;
@@ -78,9 +80,16 @@ pub fn authorize(
         return Err(Reject::ApproverNotAllowed);
     }
 
+    verify(APPROVE_CONTEXT, pending.bytes(), answer, site, key)?;
+    let by = format!("signature:{}:{}", key.approver, key.credential_id);
+    Ok(AuthorizedRequest { request: pending.into_request(), by })
+}
+
+/// Checks both signatures over `bytes`, made by the same passkey.
+fn verify(context: &[u8], bytes: &[u8], answer: &Assertion, site: &Site, key: &PinnedKey) -> Result<(), Reject> {
     let client_data = unb64(&answer.client_data).ok_or(Reject::ClientData)?;
     let parsed: ClientData = serde_json::from_slice(&client_data).map_err(|_| Reject::ClientData)?;
-    let same_challenge = unb64(&parsed.challenge).is_some_and(|c| c == challenge(pending.bytes()));
+    let same_challenge = unb64(&parsed.challenge).is_some_and(|c| c == challenge(context, bytes));
     if parsed.kind != "webauthn.get" || parsed.origin != site.origin || parsed.cross_origin || !same_challenge {
         return Err(Reject::ClientData);
     }
@@ -102,11 +111,25 @@ pub fn authorize(
     ParsedPublicKey::new(&ML_DSA_65, &key.mldsa65)
         .and_then(|k| PqdsaVerifier::new(&k))
         .map_err(|_| Reject::MlDsa65)?
-        .verify_with_context(pending.bytes(), APPROVE_CONTEXT, &mldsa)
+        .verify_with_context(bytes, context, &mldsa)
         .map_err(|_| Reject::MlDsa65)?;
+    Ok(())
+}
 
-    let by = format!("signature:{}:{}", key.approver, key.credential_id);
-    Ok(AuthorizedRequest { request: pending.into_request(), by })
+/// Checks a new passkey before it is pinned: it must have made both signatures over this invitation. A passkey that
+/// cannot derive the post-quantum key fails here, and not on the first request.
+pub fn check_enrollment(bytes: &[u8], answer: &EnrollmentAnswer, approver: &str, site: &Site) -> Result<PinnedKey, Reject> {
+    let key = PinnedKey {
+        approver: approver.to_owned(),
+        credential_id: answer.assertion.credential_id.clone(),
+        es256: unb64(&answer.es256).ok_or(Reject::Es256)?,
+        mldsa65: unb64(&answer.mldsa65).ok_or(Reject::MlDsa65)?,
+    };
+    if unb64(&key.credential_id).is_none_or(|id| id.len() < 16 || id.len() > 1023) {
+        return Err(Reject::UnknownCredential);
+    }
+    verify(ENROLL_CONTEXT, bytes, &answer.assertion, site, &key)?;
+    Ok(key)
 }
 
 #[cfg(test)]
@@ -225,5 +248,26 @@ mod tests {
         let key = SoftKey::new();
         let old = key.sign(pending().bytes(), ORIGIN, RP, &Forge::default());
         assert_eq!(altered(|a, _| *a = old.clone(), &[pin(&key, "admin")], &key, &["admin".into()]), Reject::ClientData);
+    }
+
+    #[test]
+    fn a_passkey_is_only_enrolled_with_its_own_two_signatures() {
+        let (key, other) = (SoftKey::new(), SoftKey::new());
+        let site = Site { origin: ORIGIN, rp_id: RP };
+        let good = key.enroll(b"invitation", ORIGIN, RP);
+        let pinned = check_enrollment(b"invitation", &good, "admin", &site).unwrap();
+        assert_eq!((pinned.credential_id, pinned.approver), (key.id.clone(), "admin".to_string()));
+        assert!(check_enrollment(b"another", &good, "admin", &site).is_err());
+        let swapped = EnrollmentAnswer { es256: nedry_core::b64(&other.es256_public()), ..good.clone() };
+        assert_eq!(check_enrollment(b"invitation", &swapped, "admin", &site).unwrap_err(), Reject::Es256);
+        let swapped = EnrollmentAnswer { mldsa65: nedry_core::b64(&other.mldsa65_public()), ..good };
+        assert_eq!(check_enrollment(b"invitation", &swapped, "admin", &site).unwrap_err(), Reject::MlDsa65);
+    }
+
+    #[test]
+    fn an_enrollment_signature_is_not_an_approval() {
+        let key = SoftKey::new();
+        let as_enrollment = |a: &mut Assertion, p: &PendingRequest| *a = key.enroll(p.bytes(), ORIGIN, RP).assertion;
+        assert_eq!(altered(as_enrollment, &[pin(&key, "admin")], &key, &["admin".into()]), Reject::ClientData);
     }
 }

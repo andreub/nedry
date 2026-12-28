@@ -5,7 +5,7 @@
 **Approve root commands from your phone.** A program without privileges, such as an AI assistant, asks to run something as root. You see exactly what will run, approve it with Face ID, and
 only then does the machine run it.
 
-> Status: prototype. The path from the command to the signed approval works in tests, with a software passkey. There is no approval page yet, and it is not ready to install.
+> Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). It is not ready to install on a real machine.
 
 ```
 assistant ──► nedry run -- apt-get install -y jq
@@ -26,6 +26,17 @@ What makes it different from an "Approve" button in a chat:
 
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
 
+## Try it with your phone
+
+Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificates enabled, and Tailscale on the phone. Everything runs in containers on your computer.
+
+```bash
+demo/demo.sh tour    # about 5 minutes: it guides you step by step
+demo/demo.sh down    # removes everything
+```
+
+Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
+
 ## Try the tests
 
 You only need Docker: nothing is installed on your machine.
@@ -33,6 +44,10 @@ You only need Docker: nothing is installed on your machine.
 ```bash
 docker build -t nedry-dev -f dev.Dockerfile .
 ./dev.sh sh -c 'cargo build && cargo test --workspace'
+
+# The page, in a real browser
+docker build -t nedry-browser -f browser.Dockerfile .
+./dev.sh --browser sh -c 'cargo build && cargo test -p nedry-e2e --test browser -- --ignored'
 ```
 
 `crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
@@ -44,4 +59,5 @@ docker build -t nedry-dev -f dev.Dockerfile .
 | `crates/nedry-approval` | Verifies the two signatures. The only code that can authorize a request |
 | `crates/nedry-policy` | Who may ask for what, and warnings |
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
+| `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
