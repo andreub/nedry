@@ -4,6 +4,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY web/dist web/dist
+COPY systemd systemd
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
     cargo build --release --locked -p nedry -p nedry-hub -p nedry-notify && cp target/release/nedry target/release/nedry-hub target/release/nedry-notify /usr/local/bin/
 

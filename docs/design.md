@@ -916,19 +916,23 @@ This step **trusts the hub once**: a hub that is already compromised could swap 
 
 ### Releases
 
-`git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries the
-two programs and the systemd units for the host to copy. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
+`git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
+`nedry` and `nedry-notify`; the systemd units are inside `nedry`. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
 
 ### Adding a host
 
 The approver does not need a new passkey: the same one works for every host, because it belongs to the hub's domain. Each new host only has to be told to trust it.
 
 1. Add the host to the tailnet, with a grant to reach the hub on `tcp:443` and nothing else.
-2. Install `nedryd` with a unique `host` name, and `nedry-view` with its own host name.
+2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds the only two files that differ, the
+   policy and the requesters. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
 3. Accept the host on the hub, after comparing the short code ([section 9](#identity-and-access)). The hub rejects requests that claim another name.
 4. Copy the approver's public keys from a host that already trusts them, over SSH and as admin. Not through the hub: this way the hub is trusted only in the first enrollment.
 5. Add its requesters and write their rules. A new host starts with **none**, so it refuses everything.
-6. Approve a test request, and check that ML-KEM is negotiated.
+6. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
+   the host. Then approve a test request.
+
+`sudo nedry uninstall` removes everything from the host; the hub forgets it with `nedry-hub host remove HOST`.
 
 Removing an approver, for example after losing a phone, **has to be done on every host**. The admin tool runs over SSH against a list of hosts and reports the ones it could not reach; the
 hub also stops offering that credential at once, but that is not the security boundary.

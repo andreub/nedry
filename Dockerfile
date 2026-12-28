@@ -10,6 +10,7 @@ RUN case "$TARGETARCH" in amd64) gcc=x86-64 rust=x86_64 ;; arm64) gcc=aarch64 ru
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY web/dist web/dist
+COPY systemd systemd
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target,id=nedry-release-$TARGETARCH \
@@ -18,7 +19,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 
 FROM scratch AS host
 COPY --from=build /out/nedry /out/nedry-notify /
-COPY systemd /systemd
 
 # Distroless: no shell. It has the certificate authorities that push notifications need.
 FROM gcr.io/distroless/cc-debian13:nonroot AS hub

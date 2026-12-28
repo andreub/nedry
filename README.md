@@ -55,7 +55,7 @@ docker build -t nedry-browser -f browser.Dockerfile .
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd cargo test -p nedry-e2e --test systemd -- --ignored
+./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
 ```
 
 `crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
@@ -71,6 +71,20 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 | `systemd` | Service files for a host, with their sandbox |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
+
+## Install on a host
+
+It needs systemd, a C library as new as the one of Debian 13, and the hub running. The program comes from the private image, so log in to ghcr.io first. Do it in a folder that no other user can write to, because root is going to run that file:
+
+```bash
+id=$(docker create ghcr.io/andreub/nedry-host:0.1.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
+sudo nedry verify
+```
+
+`my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+
+For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
 
 ## Publish a version
 

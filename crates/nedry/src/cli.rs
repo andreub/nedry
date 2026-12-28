@@ -16,7 +16,9 @@ Ask to run a command as root, or as another user. A person approves it on their 
 Without --as it runs as root. The policy of the host says which users are allowed.
 It runs in the current folder, or in the one of --dir.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
-Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
+Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.
+
+For the admin of the host: nedry install | verify | uninstall | approver | host | notify";
 
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
 

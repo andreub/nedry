@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs a command in the pinned Rust image, with this checkout mounted. Nothing is installed on the machine.
 #   ./dev.sh cargo test
-#   ./dev.sh --systemd cargo test -p nedry-e2e --test systemd -- --ignored
+#   ./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
 #   ./dev.sh --browser cargo test -p nedry-e2e --test browser -- --ignored
 set -eu
 cd "$(dirname "$0")"

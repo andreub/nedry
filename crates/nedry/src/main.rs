@@ -5,6 +5,7 @@ mod cli;
 mod config;
 mod daemon;
 mod hub;
+mod install;
 mod limiter;
 mod notifier;
 mod runner;
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(order @ ("install" | "verify" | "uninstall")) => install::main(order, args.get(1..).unwrap_or_default()),
         Some("run") => cli::run(args.get(1..).unwrap_or_default()),
         _ => {
             eprintln!("{}", cli::USAGE);
