@@ -94,7 +94,6 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
-/// Everything that the requester sent is untrusted, so each value goes through `text` or `quoted`.
 const CSS: &str = "\
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
 body { max-width: 52rem; margin: 1rem auto; padding: 0 1rem; }
@@ -108,7 +107,8 @@ pre { margin: .3rem 0 .8rem; padding: .5rem; border: 1px solid; border-radius: 4
 .small { font-size: .85em; opacity: .75; }
 ";
 
-/// The page of a request, complete: nothing is cut, and nothing links or runs.
+/// The page of a request, complete: nothing is cut, and nothing links or runs. Everything that the requester sent is
+/// untrusted, so each value goes through `text`.
 fn page(r: &Request, code: &str) -> String {
     let title = format!("{}: compare with Nedry / compara con Nedry", text(&r.host, ""));
     let mut html = String::from(
@@ -139,10 +139,11 @@ fn page(r: &Request, code: &str) -> String {
         .files
         .iter()
         .map(|f| {
-            let content = unb64(&f.content)
-                .map_or("(not readable / no se puede leer)".to_owned(), |b| String::from_utf8_lossy(&b).into_owned());
+            let bytes = unb64(&f.content).unwrap_or_default();
+            let content = String::from_utf8_lossy(&bytes);
+            let binary = if std::str::from_utf8(&bytes).is_ok() { "" } else { " <b>not only text / no es solo texto</b>" };
             format!(
-                "<p><b>{}</b> <span class=\"small\">sha256 {}</span></p>\n<pre>{}</pre>\n",
+                "<p><b>{}</b> <span class=\"small\">sha256 {}</span>{binary}</p>\n<pre>{}</pre>\n",
                 text(&f.name, ""),
                 text(&f.sha256, ""),
                 text(&content, "\n\t")
@@ -208,6 +209,8 @@ fn odd(c: char) -> bool {
                 | 0x061C
                 | 0x06DD
                 | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
                 | 0x115F..=0x1160
                 | 0x1680
                 | 0x180E
@@ -217,13 +220,18 @@ fn odd(c: char) -> bool {
                 | 0x2800
                 | 0x3000
                 | 0x3164
-                | 0xD800..=0xF8FF
+                | 0xE000..=0xF8FF
                 | 0xFE00..=0xFE0F
                 | 0xFEFF
                 | 0xFFA0
                 | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
                 | 0x1D173..=0x1D17A
                 | 0xE0000..=0xE007F
+                | 0xF0000..=0x10FFFF
         )
 }
 
@@ -328,6 +336,15 @@ mod tests {
         assert!(html.contains("color-scheme: light dark") && html.contains("noindex"));
         assert!(!html.contains("<script") && !html.contains("<a ") && !html.contains("<button") && !html.contains("<form"));
         assert!(html.contains("<title>host-a: compare with Nedry / compara con Nedry</title>"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_says_so() {
+        let file = |bytes: &[u8]| AskFile { name: "f".into(), content: b64(bytes) };
+        let of = |bytes: &[u8]| page(pending(Ask { files: vec![file(bytes)], ..simple() }).request(), "x");
+        assert!(of(b"a\xff\0").contains("not only text") && of(b"a\xff\0").contains("U+0000"));
+        assert!(!of("ñ\n".as_bytes()).contains("not only text"));
+        assert!(text("\u{10fffd}\u{f0000}\u{8e2}", "").matches("odd").count() == 3);
     }
 
     #[test]

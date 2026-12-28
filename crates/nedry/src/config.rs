@@ -30,7 +30,7 @@ pub struct Config {
     #[serde(default)]
     pub runner: Runner,
     /// Folder where each pending request is written as a plain HTML page, for comparison with the hub's page.
-    /// Created if missing; it must belong to root and not be writable by group or others. Without it, no pages.
+    /// It has to be under `run_dir`: the systemd unit cannot write elsewhere. Created if missing; it must belong to root and not be writable by group or others. Without it, no pages.
     #[serde(default)]
     pub view_dir: Option<String>,
 }
