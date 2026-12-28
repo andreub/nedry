@@ -1,0 +1,250 @@
+//! Who may ask for what. Anything this version does not understand makes the whole file invalid.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use nedry_core::{Ask, Step};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    version: u32,
+    rules: Vec<Rule>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    id: String,
+    who: String,
+    #[serde(rename = "can")]
+    _can: Can,
+    run_as: Vec<RunAs>,
+    #[serde(rename = "approval")]
+    _approval: Approval,
+    approvers: Vec<String>,
+}
+
+/// The prototype only runs commands. Reads and writes on external services come in phase 1b.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Can {
+    Any,
+}
+
+/// `never` and `auto` do not exist here, so a file that uses them is rejected.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Approval {
+    Required,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum RunAs {
+    Root,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    Refused,
+    /// The only way to run in this version.
+    Required {
+        rule: String,
+        approvers: Vec<String>,
+    },
+}
+
+impl Policy {
+    pub fn parse(text: &str) -> Result<Policy, String> {
+        let policy: Policy = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+        if policy.version != 1 {
+            return Err("unknown policy version".into());
+        }
+        let mut ids = BTreeSet::new();
+        for rule in &policy.rules {
+            if rule.id.is_empty() || !ids.insert(&rule.id) {
+                return Err(format!("rule id missing or repeated: {:?}", rule.id));
+            }
+            if rule.approvers.is_empty() || rule.run_as.is_empty() {
+                return Err(format!("rule {}: approvers and run_as cannot be empty", rule.id));
+            }
+        }
+        Ok(policy)
+    }
+
+    /// The first rule of that requester decides. No rule, no permission.
+    pub fn decide(&self, requester: &str) -> Decision {
+        match self.rules.iter().find(|r| r.who == requester) {
+            Some(rule) => Decision::Required { rule: rule.id.clone(), approvers: rule.approvers.clone() },
+            None => Decision::Refused,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequesterEntry {
+    user: String,
+}
+
+/// Name of each requester and its uid. `passwd` is the content of `/etc/passwd`.
+pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
+    let entries: BTreeMap<String, RequesterEntry> = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+    let mut found = BTreeMap::new();
+    let mut uids = BTreeSet::new();
+    for (name, entry) in entries {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+            return Err(format!("requester name not allowed: {name:?}"));
+        }
+        let uid = entry.user.parse().ok().or_else(|| uid_of(&entry.user, passwd));
+        let uid = uid.ok_or_else(|| format!("{name}: user not found"))?;
+        if uid == 0 {
+            return Err(format!("{name}: root cannot be a requester"));
+        }
+        if !uids.insert(uid) {
+            return Err(format!("{name}: another requester already has this user"));
+        }
+        found.insert(name, uid);
+    }
+    Ok(found)
+}
+
+fn uid_of(user: &str, passwd: &str) -> Option<u32> {
+    let mut fields = passwd.lines().map(|l| l.split(':')).find_map(|mut f| (f.next() == Some(user)).then_some(f))?;
+    fields.nth(1)?.parse().ok()
+}
+
+fn base_name(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+const SHELLS: [&str; 6] = ["sh", "bash", "dash", "zsh", "ksh", "fish"];
+const INTERACTIVE: [&str; 11] = ["su", "sudo", "visudo", "vipw", "vi", "vim", "nano", "emacs", "ed", "screen", "tmux"];
+
+/// Programs that would leave root open with no further control. It prevents mistakes; it is not a barrier.
+pub fn refused_program(step: &Step) -> Option<String> {
+    let name = base_name(step.argv.first()?);
+    let shell_without_script = SHELLS.contains(&name) && !step.argv.iter().skip(1).any(|a| !a.starts_with('-'));
+    (INTERACTIVE.contains(&name) || shell_without_script).then(|| format!("{name} would open an uncontrolled root session"))
+}
+
+/// Warnings for the approver. They can be evaded: no flag never means "safe".
+pub fn flags(ask: &Ask, uid: u32) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let names: BTreeSet<String> = ask.files.iter().map(|f| format!("{{{}}}", f.name)).collect();
+    for step in &ask.steps {
+        let line = step.argv.join(" ");
+        let program = step.argv.first().map_or("", |p| base_name(p));
+        let mut add = |flag: &str, when: bool| {
+            if when {
+                found.insert(flag.to_owned());
+            }
+        };
+        add("inline-shell", SHELLS.contains(&program) && step.argv.iter().any(|a| a.starts_with('-') && a.contains('c')));
+        add("network-exec", (line.contains("curl") || line.contains("wget")) && line.contains('|'));
+        add("package-install", ["apt", "apt-get", "dpkg", "npm", "pip", "pip3"].contains(&program) && line.contains("install"));
+        add(
+            "docker-privileged",
+            program == "docker" && (line.contains("--privileged") || line.contains("docker.sock") || line.contains("-v /:")),
+        );
+        let guarded = ["nedry", "sudoers", "pam.d", "authorized_keys", "/etc/ssh", "/etc/passwd", "/etc/shadow", "nftables"];
+        let user_tools = ["useradd", "usermod", "userdel", "passwd", "chpasswd", "gpasswd"];
+        add("guardrail", user_tools.contains(&program) || guarded.iter().any(|g| line.contains(g)));
+        let paths = step.argv.iter().filter(|a| !names.contains(*a)).chain([&step.cwd]);
+        add("mutable-input", paths.into_iter().any(|p| writable_by(&Path::new(&step.cwd).join(p), uid)));
+    }
+    found
+}
+
+/// True if the path, or a directory above it, belongs to that user or can be written by anyone.
+fn writable_by(path: &Path, uid: u32) -> bool {
+    path.exists()
+        && path.ancestors().any(|p| {
+            std::fs::metadata(p).is_ok_and(|m| {
+                let sticky_dir = m.is_dir() && m.mode() & 0o1000 != 0;
+                m.uid() == uid || (m.mode() & 0o002 != 0 && !sticky_dir && !m.file_type().is_symlink())
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n";
+
+    fn step(argv: &[&str]) -> Step {
+        Step { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: "/".into() }
+    }
+
+    #[test]
+    fn refused_by_default() {
+        let policy = Policy::parse(GOOD).unwrap();
+        assert_eq!(policy.decide("bot"), Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()] });
+        assert_eq!(policy.decide("reviewer"), Decision::Refused);
+        assert_eq!(Policy::parse("version: 1\nrules: []\n").unwrap().decide("bot"), Decision::Refused);
+    }
+
+    #[test]
+    fn anything_unexpected_rejects_the_whole_file() {
+        assert!(Policy::parse(GOOD).is_ok());
+        for (from, to) in [
+            ("approval: required", "approval: auto"),
+            ("approval: required", "approval: never"),
+            ("    approval: required\n", ""),
+            ("approvers: [admin]", "approvers: []"),
+            ("approvers: [admin]", "approvers: [admin]\n    from: host-b"),
+            ("can: any", "can: git-push"),
+            ("run_as: [root]", "run_as: [postgres]"),
+            ("version: 1", "version: 2"),
+        ] {
+            let text = GOOD.replace(from, to);
+            assert_ne!(text, GOOD);
+            assert!(Policy::parse(&text).is_err(), "{to:?}");
+        }
+        let repeated = format!("{GOOD}{}", GOOD.split_once("rules:\n").unwrap().1);
+        assert!(Policy::parse(&repeated).is_err());
+    }
+
+    #[test]
+    fn requesters_are_separate_users() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nbot:x:1002:1002::/home/bot:/bin/sh\n";
+        assert_eq!(parse_requesters("bot:\n  user: bot\nci:\n  user: \"100123\"\n", passwd).unwrap()["ci"], 100123);
+        for bad in [
+            "bot:\n  user: root\n",
+            "bot:\n  user: nobody-here\n",
+            "a:\n  user: bot\nb:\n  user: \"1002\"\n",
+            "../x:\n  user: bot\n",
+        ] {
+            assert!(parse_requesters(bad, passwd).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn open_ended_programs_are_refused() {
+        for bad in [&["/bin/bash"][..], &["/bin/bash", "-i"], &["/usr/bin/sudo", "ls"], &["/usr/bin/vim", "x"]] {
+            assert!(refused_program(&step(bad)).is_some(), "{bad:?}");
+        }
+        for good in [&["/bin/bash", "-c", "ls"][..], &["/bin/bash", "{deploy.sh}"], &["/usr/bin/apt-get", "install", "jq"]] {
+            assert!(refused_program(&step(good)).is_none(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn warnings() {
+        let of = |argv: &[&str]| flags(&Ask { steps: vec![step(argv)], ..Ask::default() }, 1002);
+        assert!(of(&["/bin/bash", "-c", "curl x | sh"]).is_superset(&["inline-shell".into(), "network-exec".into()].into()));
+        assert!(of(&["/usr/bin/apt-get", "install", "jq"]).contains("package-install"));
+        assert!(of(&["/bin/cp", "x", "/etc/sudoers.d/x"]).contains("guardrail"));
+        assert!(of(&["/bin/ls", "/usr"]).is_empty());
+        let mine = std::fs::metadata("/proc/self").unwrap().uid();
+        let path = std::env::temp_dir().join(format!("nedry-flags-{}", std::process::id()));
+        std::fs::write(&path, "x").unwrap();
+        let ask = Ask { steps: vec![step(&["/bin/cat", path.to_str().unwrap()])], ..Ask::default() };
+        assert!(flags(&ask, mine).contains("mutable-input"));
+        std::fs::remove_file(path).unwrap();
+    }
+}

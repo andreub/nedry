@@ -2,7 +2,7 @@
 
 <img src="assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="160">
 
-Status: **draft, nothing implemented** (2026-12-28). Items marked **[verify]** are assumptions that the prototype must confirm.
+Status: **prototype in progress, nothing installed** (2026-12-28). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
 
 Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
 will run, on their phone, and approves it with Face ID; only then does the machine run it. One hub serves any number of machines.
@@ -188,6 +188,9 @@ Rule: nothing in Nedry polls, sleeps or opens a connection while a request is wa
 | Verify ES256 and ML-DSA-65 | 1 ms | About 0.1 ms and 0.2 ms with OpenSSL on the first host. The whole check took about 4 ms in the Go test on the hub's slower machine, so a host like that needs 5 ms |
 | Start the transient unit | 30 ms | 24-29 ms on the first host; 70-95 ms on the hub's machine, if it becomes a host |
 | **Approval received by the hub → command running** | **45 ms** | |
+
+**Prototype** (optimized build, 21 ms round trip simulated, 95th percentile): request typed → link shown, 26 ms; approval received → command running, 19 ms without the transient unit, so about 45-49 ms with it. That last
+step is at the limit of the budget and has to be measured again on the first host.
 
 The distance between host and hub sets the floor: a hub on the same local network would save about 20 ms per round trip. Outside the budget: the channel's delivery, the phone's own
 connection, Face ID and the person.
@@ -704,7 +707,7 @@ Traefik router of every second view uses a `pq-only` TLS option.
 | Leg or element | Protection | State |
 |---|---|---|
 | Approval | ES256 **+ ML-DSA-65**, both required | Tested on the approver's iPhone, in Safari and as a home-screen app (2026-12-28) |
-| Every `nedryd` → hub | X25519MLKEM768 required at both ends, both with `rustls` | To be tested in the prototype |
+| Every `nedryd` → hub | X25519MLKEM768 required at both ends, both with `rustls` | Tested in the prototype: each side refuses a peer that only offers classical groups |
 | Phone → hub, and second views (Traefik) | X25519MLKEM768 required | The approver's iPhone negotiates it with a server that accepts nothing else (2026-12-28). The second views, to be tested in the prototype |
 | Tailnet underneath | WireGuard with ML-KEM | On for the hub and the first host; phone and every new host **[verify]** |
 | `nedry-notify` → channel | X25519MLKEM768 required by `nedry-notify` | Telegram, Slack, Discord, Pushover and ntfy.sh negotiate it (checked 2026-12-28) |
@@ -943,16 +946,17 @@ It runs as root, so it is kept small:
 
 | Topic | Rule |
 |---|---|
-| Memory | Every input has a size limit before it is read. `MemoryMax=64M` in its systemd unit; target below 10 MB when idle **[verify]** |
+| Memory | Every input has a size limit before it is read. `MemoryMax=64M` in its systemd unit; target below 10 MB when idle (prototype: 5 MB at start, 6 MB after 360 broken or oversized messages) |
 | Panics | `unwrap`, `expect`, indexing and unchecked arithmetic are build errors (Clippy). Overflow checks stay on in release builds |
 | If it still panics | `panic = "abort"` and systemd restarts it. Pending requests are lost, so it **fails closed**; commands already running continue in their own units |
 | Unsafe code | `#![forbid(unsafe_code)]` in our own crates |
 | Concurrency | A few plain threads (one per hub connection, one per running command), no async runtime |
-| Dependencies | Few and pinned: `rustls`, `aws-lc-rs`, a small HTTP client, `serde`, `rustix`. `cargo deny` checks advisories, licenses and sources on every build |
+| Dependencies | Few and pinned: `rustls`, `aws-lc-rs`, `serde` (JSON and YAML), `rustix`. The HTTP client is our own: it only talks to our hub, so it needs very little. `cargo deny` checks advisories, licenses and sources on every build |
 | TLS | A `rustls` provider whose only group is X25519MLKEM768, TLS 1.3 only |
 
 `aws-lc-rs` wraps a C and assembly library (AWS-LC), so the cryptography itself is not Rust. The pure Rust alternative for ML-DSA (`ml-dsa`) states that it has never been
-independently audited, so `nedryd` does not use it.
+independently audited, so `nedryd` does not use it. Verifying ML-DSA **with a context string** needs the `unstable` feature of `aws-lc-rs`: its interface may change between versions, which the pinned
+version and the tests cover.
 
 `nedry-hub` may use an async server (`axum`) and SQLite: it has no privileges and serves many slow connections. Its container also gets a memory limit.
 
@@ -1030,6 +1034,19 @@ This repository ships programs and an image, never a real configuration. Each in
 | 4. Native app | Approve from the notification, ML-DSA key inside the Secure Enclave | Only if phase 2 falls short; push needs a paid Apple developer account |
 
 Automatic approval has no phase yet. It needs named actions (phase 3), some months of audit log to choose which ones are worth it, and its own security review.
+
+**Phase 0 so far.** Works: the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
+with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
+
+Not yet in the prototype, on purpose:
+
+| Missing | Today instead |
+|---|---|
+| Approval page in the browser | A software passkey in the tests. The signing code was already tried on a real phone ([section 10](#hybrid-signature)) |
+| Transient systemd units | A child process with a clean environment, its own process group and a time limit |
+| Accepting a host on the hub, Tailscale identity, history on disk | A file with the hash of each host's token; everything in memory |
+| `nedry-notify`, second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
+| Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
 
 The format and the hub support several hosts from phase 0; phase 3 only installs them. Independent of the phases: moving the hub to its own VM, with the same name.
 

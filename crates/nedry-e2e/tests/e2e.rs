@@ -1,0 +1,402 @@
+//! One hub, two hosts and a software passkey. Most tests are attacks: nothing may run without a valid approval.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::*;
+use nedry_testkey::Forge;
+
+fn text(w: &World, name: &str) -> String {
+    w.dir.join(name).to_str().unwrap().to_owned()
+}
+
+fn write_private(w: &World, path: &str, content: &str) {
+    let path = w.dir.join(path);
+    std::fs::write(&path, content).unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+}
+
+/// Time for something that must not happen.
+fn settle() {
+    std::thread::sleep(Duration::from_millis(300));
+}
+
+#[test]
+fn an_approved_command_runs_as_root_with_a_clean_environment() {
+    let w = World::new();
+    let asked = w.ask("host-a", &["--reason", "check", "--", "sh", "-c", "id -u; env | sort; echo oops >&2; exit 7"]);
+    let shown: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    assert_eq!(shown["host"], "host-a");
+    assert_eq!(shown["requester"], serde_json::json!({ "name": "bot", "uid": 1002 }));
+    assert_eq!(shown["reason"], "check");
+    assert_eq!(shown["flags"], serde_json::json!(["inline-shell", "mutable-input"]));
+    w.approve(&asked.id);
+    let id = asked.id.clone();
+    let end = asked.end();
+    assert_eq!((end.code, end.stderr.as_str()), (7, "oops\n"));
+    let lines: Vec<&str> =
+        end.stdout.lines().filter(|l| !l.starts_with("PWD=") && !l.starts_with("SHLVL=") && !l.starts_with("_=")).collect();
+    let path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    assert_eq!(lines, ["0", "HOME=/root", "LANG=C.UTF-8", path]);
+    settle();
+    assert_eq!(w.look(&id).0, "failed");
+}
+
+#[test]
+fn steps_stop_at_the_first_failure() {
+    let w = World::new();
+    let asked = w.ask("host-a", &["--step", "echo one", "--step", "false", "--step", "echo two"]);
+    w.approve(&asked.id);
+    let end = asked.end();
+    assert_eq!((end.code, end.stdout.as_str()), (1, "one\n"));
+}
+
+#[test]
+fn a_denied_command_does_not_run() {
+    let w = World::new();
+    let mark = text(&w, "mark");
+    let asked = w.ask("host-a", &["--", "touch", &mark]);
+    w.deny(&asked.id);
+    assert_eq!(asked.end().code, 120);
+    assert!(!w.dir.join("mark").exists());
+}
+
+/// The hub (or whoever controls it) can send any answer to the host.
+#[test]
+fn a_lying_hub_cannot_approve() {
+    let w = World::new();
+    let mark = text(&w, "mark");
+    let f = Forge::default;
+    let old = {
+        let asked = w.ask("host-a", &["--", "true"]);
+        let answer = w.sign(&asked.id);
+        assert_eq!(w.answer(&asked.id, &answer), 200);
+        assert_eq!(asked.end().code, 0);
+        answer
+    };
+    let forged = |bytes: &[u8], forge: Forge| w.key.sign(bytes, ORIGIN, NAME, &forge);
+    type Attack<'a> = (&'a str, Box<dyn Fn(&[u8]) -> nedry_core::Assertion + 'a>);
+    let attacks: Vec<Attack> = vec![
+        ("replays an old approval", Box::new(|_| old.clone())),
+        ("no ML-DSA signature", Box::new(|b| nedry_core::Assertion { mldsa65: String::new(), ..forged(b, f()) })),
+        ("no passkey signature", Box::new(|b| nedry_core::Assertion { es256: String::new(), ..forged(b, f()) })),
+        ("another passkey", Box::new(|b| nedry_testkey::SoftKey::new().sign(b, ORIGIN, NAME, &f()))),
+        (
+            "another passkey with the pinned id",
+            Box::new(|b| nedry_core::Assertion {
+                credential_id: w.key.id.clone(),
+                ..nedry_testkey::SoftKey::new().sign(b, ORIGIN, NAME, &f())
+            }),
+        ),
+        ("no user verification", Box::new(|b| forged(b, Forge { flags: Some(1), ..f() }))),
+        ("another site", Box::new(|b| forged(b, Forge { origin: Some("https://evil.example"), ..f() }))),
+        ("changed request", Box::new(|b| forged(&[b, b" "].concat(), f()))),
+    ];
+    for (name, attack) in attacks {
+        let asked = w.ask("host-a", &["--", "touch", &mark]);
+        let bytes = w.look(&asked.id).1;
+        assert_eq!(w.answer(&asked.id, &attack(&bytes)), 200, "{name}");
+        assert_eq!(asked.end().code, 123, "{name}");
+        assert!(!w.dir.join("mark").exists(), "{name}");
+    }
+}
+
+#[test]
+fn approvals_do_not_move_between_hosts() {
+    let w = World::new();
+    let (mark_a, mark_b) = (text(&w, "a"), text(&w, "b"));
+    let a = w.ask("host-a", &["--", "touch", &mark_a]);
+    let b = w.ask("host-b", &["--", "touch", &mark_b]);
+    // The hub swaps the answers of two real approvals.
+    let (for_a, for_b) = (w.sign(&a.id), w.sign(&b.id));
+    w.answer(&a.id, &for_b);
+    w.answer(&b.id, &for_a);
+    assert_eq!((a.end().code, b.end().code), (123, 123));
+    assert!(!w.dir.join("a").exists() && !w.dir.join("b").exists());
+}
+
+#[test]
+fn a_host_only_accepts_the_approvers_pinned_on_it() {
+    let w = World::with(Setup { other_key_on_b: true, ..Setup::default() });
+    for (host, code) in [("host-a", 0), ("host-b", 123)] {
+        let asked = w.ask(host, &["--", "true"]);
+        w.approve(&asked.id);
+        assert_eq!(asked.end().code, code, "{host}");
+    }
+}
+
+#[test]
+fn a_host_cannot_speak_for_another() {
+    let w = World::new();
+    let asked = w.ask("host-b", &["--", "true"]);
+    let bytes = w.look(&asked.id).1;
+    let path = "/api/v1/requests";
+    assert_eq!(w.call(Some(w.token("host-a")), "POST", path, &bytes).0, 403);
+    assert_eq!(w.call(Some("wrong".into()), "POST", path, &bytes).0, 401);
+    assert_eq!(w.call(None, "POST", path, &bytes).0, 401);
+    let end = br#"{"state":"denied","exit":null}"#;
+    assert_eq!(w.call(Some(w.token("host-a")), "POST", &format!("{path}/{}/result", asked.id), end).0, 404);
+    assert_eq!(w.look(&asked.id).0, "pending");
+}
+
+#[test]
+fn the_approved_copy_of_a_script_is_what_runs() {
+    let w = World::new();
+    let script = w.home(BOT).join("deploy.sh");
+    std::fs::write(&script, "echo approved $1\n").unwrap();
+    let asked = w.ask("host-a", &["--", "bash", "deploy.sh", "x"]);
+    let shown: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    assert_eq!(shown["steps"][0]["argv"], serde_json::json!(["/usr/bin/bash", "{deploy.sh}", "x"]));
+    std::fs::write(&script, "echo changed\n").unwrap();
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "approved x\n");
+    assert_eq!(std::fs::read_dir(w.dir.join("run-host-a/jobs")).unwrap().count(), 0, "the copy is removed");
+}
+
+#[test]
+fn a_requester_cannot_attach_a_file_it_cannot_read() {
+    let w = World::new();
+    write_private(&w, "secret", "top secret");
+    let end = w.nedry("host-a", "bot", BOT, &["--file", &text(&w, "secret"), "--", "true"]).output().unwrap();
+    assert_eq!(end.status.code(), Some(122));
+    assert!(String::from_utf8_lossy(&end.stderr).contains("Permission denied"));
+}
+
+#[test]
+fn requesters_are_separate() {
+    let w = World::new();
+    // Another user's socket cannot be opened.
+    let end = w.nedry("host-a", "bot", REVIEWER, &["--", "true"]).output().unwrap();
+    assert_eq!(end.status.code(), Some(123));
+    // Not in the policy: refused at once, and there is no link because it never reached the hub.
+    let end = w.nedry("host-a", "stranger", STRANGER, &["--", "true"]).output().unwrap();
+    assert_eq!(end.status.code(), Some(122));
+    assert!(!String::from_utf8_lossy(&end.stderr).contains("/r/"));
+    // Two requesters wait at the same time; the same one cannot.
+    let first = w.ask("host-a", &["--", "true"]);
+    assert_eq!(w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap().status.code(), Some(122));
+    let other = Asked::wait(w.nedry("host-a", "reviewer", REVIEWER, &["--", "true"]).spawn().unwrap());
+    w.approve(&first.id);
+    w.approve(&other.id);
+    assert_eq!((first.end().code, other.end().code), (0, 0));
+}
+
+#[test]
+fn root_even_with_the_socket_is_not_the_requester() {
+    let w = World::new();
+    assert_eq!(w.nedry("host-a", "bot", 0, &["--", "true"]).output().unwrap().status.code(), Some(123));
+}
+
+#[test]
+fn if_the_requester_leaves_a_late_approval_does_nothing() {
+    let w = World::new();
+    let mut asked = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let answer = w.sign(&asked.id);
+    asked.child.kill().unwrap();
+    asked.child.wait().unwrap();
+    settle();
+    assert_eq!(w.look(&asked.id).0, "denied");
+    assert_eq!(w.answer(&asked.id, &answer), 409);
+    settle();
+    assert!(!w.dir.join("mark").exists());
+}
+
+#[test]
+fn the_policy_in_force_when_approving_is_what_counts() {
+    let w = World::new();
+    let asked = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    write_private(&w, "host-a/policy.yaml", "version: 1\nrules: []\n");
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 122);
+    // A file with something unknown stops everything.
+    write_private(&w, "host-a/policy.yaml", &POLICY.replace("approval: required", "approval: auto"));
+    assert_eq!(w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap().status.code(), Some(122));
+    // The same if others can read or change it.
+    write_private(&w, "host-a/policy.yaml", POLICY);
+    std::fs::set_permissions(w.dir.join("host-a/policy.yaml"), PermissionsExt::from_mode(0o666)).unwrap();
+    assert_eq!(w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap().status.code(), Some(122));
+    assert!(!w.dir.join("mark").exists());
+}
+
+#[test]
+fn a_removed_approver_stops_at_once() {
+    let w = World::new();
+    let asked = w.ask("host-a", &["--", "true"]);
+    write_private(&w, "host-a/approvers.yaml", "admin: []\n");
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 123);
+}
+
+#[test]
+fn the_hub_can_restart_while_a_request_waits() {
+    let mut w = World::new();
+    let asked = w.ask("host-a", &["--", "echo", "still here"]);
+    w.stop_hub();
+    w.start_hub();
+    let path = format!("/api/v1/requests/{}", asked.id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while w.call(None, "GET", &path, b"").0 != 200 {
+        assert!(Instant::now() < deadline, "the host did not publish it again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "still here\n");
+}
+
+#[test]
+fn without_a_hub_nothing_runs() {
+    let mut w = World::new();
+    w.stop_hub();
+    let end = w.nedry("host-a", "bot", BOT, &["--", "touch", &text(&w, "mark")]).output().unwrap();
+    assert_eq!(end.status.code(), Some(123));
+    assert!(!w.dir.join("mark").exists());
+}
+
+#[test]
+fn denials_in_a_row_pause_the_requester() {
+    let w = World::with(Setup { limits: Some("{denials: 2, pause_seconds: 60}"), ..Setup::default() });
+    for _ in 0..2 {
+        let asked = w.ask("host-a", &["--", "true"]);
+        w.deny(&asked.id);
+        assert_eq!(asked.end().code, 120);
+    }
+    let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
+    assert_eq!(end.status.code(), Some(122));
+    assert!(String::from_utf8_lossy(&end.stderr).contains("paused"));
+}
+
+#[test]
+fn a_command_over_its_time_ends_with_its_children() {
+    let w = World::with(Setup { limits: Some("{command_seconds: 1}"), ..Setup::default() });
+    let start = Instant::now();
+    let asked = w.ask("host-a", &["--", "sh", "-c", "sleep 4321 & sleep 4321"]);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 137);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let left = std::fs::read_dir("/proc").unwrap().flatten().any(|p| {
+        std::fs::read(p.path().join("cmdline")).is_ok_and(|c| c == b"sleep\x004321\x00")
+            && std::fs::read_to_string(p.path().join("stat")).is_ok_and(|s| !s.contains(") Z "))
+    });
+    assert!(!left);
+}
+
+/// A peer that only offers classical key exchange cannot connect, in either direction.
+#[test]
+fn classical_tls_is_refused() {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    let w = World::new();
+    let classical = || {
+        let mut p = default_provider();
+        p.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1];
+        std::sync::Arc::new(p)
+    };
+    let pem = std::fs::read(w.dir.join("cert.pem")).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_slice(&pem).unwrap()).unwrap();
+    let mut client = w.client(None);
+    let config = rustls::ClientConfig::builder_with_provider(classical()).with_safe_default_protocol_versions().unwrap();
+    client.tls = std::sync::Arc::new(config.with_root_certificates(roots).with_no_client_auth());
+    let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+    let error = client.send(&mut conn, "GET", "/api/v1/requests/x", b"", 1000).err().expect("hub must refuse");
+    assert!(error.to_string().contains("HandshakeFailure"), "{error}");
+
+    let key = PrivateKeyDer::from_pem_slice(&std::fs::read(w.dir.join("key.pem")).unwrap()).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(classical()).with_safe_default_protocol_versions().unwrap();
+    let config = config.with_no_client_auth().with_single_cert(vec![CertificateDer::from_pem_slice(&pem).unwrap()], key).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = w.client(None);
+    client.address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let mut tls = rustls::ServerConnection::new(std::sync::Arc::new(config)).unwrap();
+        let (mut tcp, _) = listener.accept().unwrap();
+        tls.complete_io(&mut tcp).err().map(|e| e.to_string())
+    });
+    let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+    assert!(client.send(&mut conn, "GET", "/", b"", 1000).is_err());
+    assert!(server.join().unwrap().expect("no common group").contains("NoKxGroupsInCommon"));
+}
+
+/// Sent by the right user, but not by our CLI.
+#[test]
+fn broken_and_oversized_messages_are_refused_and_memory_stays_low() {
+    let w = World::new();
+    let sender = r#"
+        use Socket;
+        my @bad = ("\n", "{}\n", "[" x 200000 . "\n", "x" x 3000000 . "\n", '{"steps":[],"uid":0}' . "\n", "\xff\n",
+                   '{"steps":[{"argv":["/bin/ls","' . "x" x 40000 . '"],"cwd":"/"}]}' . "\n",
+                   '{"steps":[{"argv":["/bin/ls"],"cwd":"/"}],"env":{"LD_PRELOAD":"x"}}' . "\n",
+                   '{"steps":[{"argv":["/bin/ls"],"cwd":"/"}],"files":[{"name":"../x","content":""}]}' . "\n");
+        $SIG{PIPE} = "IGNORE";
+        for my $round (1..40) { for my $bad (@bad) {
+            socket(my $s, PF_UNIX, SOCK_STREAM, 0) or die; connect($s, sockaddr_un($ARGV[0])) or die "connect: $!";
+            syswrite($s, $bad); my $answer = ""; while (sysread($s, my $part, 4096)) { $answer .= $part }
+            die "accepted: $answer" if $answer =~ /pending|done/; $refused++ if $answer =~ /refused/;
+        } }
+        print $refused;
+    "#;
+    let before = w.memory("host-a");
+    let mut command = Command::new("perl");
+    let end = command.args(["-e", sender]).arg(w.socket("host-a", "bot")).uid(BOT).gid(BOT).current_dir("/").output().unwrap();
+    assert!(end.status.success(), "{}", String::from_utf8_lossy(&end.stderr));
+    let refused: u32 = String::from_utf8_lossy(&end.stdout).parse().unwrap();
+    assert!(refused >= 280, "answered with a reason: {refused}");
+    let after = w.memory("host-a");
+    println!("memory of nedryd: {before} KiB at start, {after} KiB after 360 broken messages");
+    assert!(after < 64 * 1024);
+    let asked = w.ask("host-a", &["--", "true"]);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0, "it still works");
+}
+
+/// Budget of the design, with 21 ms of round trip between hosts and hub. Only strict on an optimized build.
+#[test]
+fn speed() {
+    let w = World::with(Setup { delay: Duration::from_micros(10_500), ..Setup::default() });
+    let stamp = |out: &str| out.trim().parse::<f64>().unwrap();
+    let (mut asked_ms, mut run_ms) = (Vec::new(), Vec::new());
+    for _ in 0..30 {
+        let start = Instant::now();
+        let asked = w.ask("host-a", &["--", "date", "+%s.%N"]);
+        asked_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        let answer = w.sign(&asked.id);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        assert_eq!(w.answer(&asked.id, &answer), 200);
+        run_ms.push((stamp(&asked.end().stdout) - now) * 1000.0);
+    }
+    let p95 = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        (v[v.len() / 2], v[v.len() * 95 / 100])
+    };
+    let (asked, run) = (p95(&mut asked_ms), p95(&mut run_ms));
+    println!("typed -> link shown:   median {:.1} ms, p95 {:.1} ms (target 33)", asked.0, asked.1);
+    println!(
+        "approved -> running:   median {:.1} ms, p95 {:.1} ms (target 45, of which 30 for systemd, not used yet)",
+        run.0, run.1
+    );
+    if !cfg!(debug_assertions) {
+        assert!(asked.1 < 33.0 && run.1 < 45.0);
+    }
+}
+
+#[test]
+fn the_log_says_who_what_and_why() {
+    let w = World::new();
+    let good = w.ask("host-a", &["--", "echo", "hi"]);
+    w.approve(&good.id);
+    assert_eq!(good.end().code, 0);
+    let bad = w.ask("host-a", &["--", "echo", "hi"]);
+    let signed_elsewhere = nedry_testkey::SoftKey::new().sign(&w.look(&bad.id).1, ORIGIN, NAME, &Forge::default());
+    w.answer(&bad.id, &signed_elsewhere);
+    assert_eq!(bad.end().code, 123);
+    let log = w.log("host-a");
+    let run: serde_json::Value = serde_json::from_str(log.lines().find(|l| l.contains(r#""audit":"run""#)).unwrap()).unwrap();
+    assert_eq!((run["requester"].as_str(), run["uid"].as_u64()), (Some("bot"), Some(1002)));
+    assert_eq!(run["detail"]["by"], format!("signature:admin:{}", w.key.id));
+    assert_eq!(run["detail"]["steps"][0]["argv"], serde_json::json!(["/usr/bin/echo", "hi"]));
+    assert!(log.contains("ALERT bad approval") && log.contains("UnknownCredential"));
+}

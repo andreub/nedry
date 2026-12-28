@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+nedry-core = { path = "crates/nedry-core" }
+nedry-approval = { path = "crates/nedry-approval" }
+nedry-policy = { path = "crates/nedry-policy" }
+nedry-http = { path = "crates/nedry-http" }
+nedry-testkey = { path = "crates/nedry-testkey" }
+# "unstable" is needed to verify ML-DSA with a context string.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "alloc", "unstable"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-saphyr = "3.2"
+rustix = { version = "1.1", features = ["fs", "net", "process"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+
+[profile.release]
+panic = "abort"
+overflow-checks = true
+lto = true
+strip = true

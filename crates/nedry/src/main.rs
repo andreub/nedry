@@ -1,0 +1,23 @@
+//! `nedry`: the command line of the requester, and with `nedry daemon` the root broker of a host.
+
+mod cli;
+mod config;
+mod daemon;
+mod hub;
+mod limiter;
+mod runner;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match args.first().map(String::as_str) {
+        Some("daemon") => daemon::main(args.get(1).map_or("/etc/nedry", String::as_str)),
+        Some("run") => cli::run(args.get(1..).unwrap_or_default()),
+        _ => {
+            eprintln!("{}", cli::USAGE);
+            2
+        }
+    };
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}

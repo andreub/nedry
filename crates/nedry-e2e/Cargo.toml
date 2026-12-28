@@ -1,0 +1,17 @@
+[package]
+name = "nedry-e2e"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "End-to-end tests: one hub, two hosts and a software passkey"
+
+[dev-dependencies]
+nedry-core.workspace = true
+nedry-http.workspace = true
+nedry-testkey.workspace = true
+serde_json.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

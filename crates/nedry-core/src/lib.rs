@@ -1,0 +1,351 @@
+//! The request: what the requester asks, what the host builds from it, and the exact bytes that get signed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+
+use aws_lc_rs::{digest, rand};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+
+pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
+pub const REQUEST_SECONDS: u64 = 300;
+pub const MAX_ARGV_BYTES: usize = 32 * 1024;
+pub const MAX_FILE_BYTES: usize = 256 * 1024;
+pub const MAX_STEPS: usize = 20;
+pub const MAX_FILES: usize = 20;
+pub const MAX_REASON_CHARS: usize = 1000;
+/// Largest JSON message accepted anywhere: the files in base64, plus everything else.
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// Where programs without a path are looked up. The requester's own PATH is never used.
+pub const PATH_DIRS: [&str; 6] = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+const ENV_ALLOWED: [&str; 4] = ["DEBIAN_FRONTEND", "LANG", "LC_ALL", "TZ"];
+
+pub fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn unb64(text: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(text).ok()
+}
+
+pub fn sha256(parts: &[&[u8]]) -> Vec<u8> {
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    for part in parts {
+        ctx.update(part);
+    }
+    ctx.finish().as_ref().to_vec()
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 32 random bytes in base64url. `None` only if the system has no randomness: the caller must stop.
+pub fn random_id() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    rand::fill(&mut bytes).ok()?;
+    Some(b64(&bytes))
+}
+
+/// The WebAuthn challenge, computed from the exact bytes of the request.
+pub fn challenge(request_bytes: &[u8]) -> Vec<u8> {
+    sha256(&[APPROVE_CONTEXT, &[0], request_bytes])
+}
+
+/// Short code to tell requests apart. Not a security check.
+pub fn code(request_bytes: &[u8]) -> String {
+    hex(&challenge(request_bytes)).chars().take(8).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub argv: Vec<String>,
+    pub cwd: String,
+}
+
+/// What the CLI sends. Everything here is a claim made by the requester.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ask {
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub files: Vec<AskFile>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskFile {
+    pub name: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Requester {
+    pub uid: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileCopy {
+    pub name: String,
+    pub sha256: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    pub requester: Requester,
+    pub run_as: String,
+    pub steps: Vec<Step>,
+    pub files: Vec<FileCopy>,
+    pub env: BTreeMap<String, String>,
+    pub reason: String,
+    pub flags: BTreeSet<String>,
+    pub rule: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// Facts that only the host knows.
+pub struct HostFacts {
+    pub host: String,
+    pub requester: Requester,
+    pub run_as: String,
+    pub rule: String,
+    pub flags: BTreeSet<String>,
+    pub now: u64,
+}
+
+/// A request waiting for an answer, with the bytes that get signed. It is not `Clone`: approving consumes it,
+/// so one approval cannot run twice.
+#[derive(Debug)]
+pub struct PendingRequest {
+    request: Request,
+    bytes: Vec<u8>,
+}
+
+impl PendingRequest {
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_request(self) -> Request {
+        self.request
+    }
+}
+
+/// Checks limits and resolves programs. Run it before deciding flags or policy.
+pub fn check(mut ask: Ask) -> Result<Ask, String> {
+    if ask.steps.is_empty() || ask.steps.len() > MAX_STEPS {
+        return Err(format!("a request needs between 1 and {MAX_STEPS} steps"));
+    }
+    let argv_bytes = ask.steps.iter().flat_map(|s| &s.argv).fold(0usize, |n, a| n.saturating_add(a.len()));
+    if argv_bytes > MAX_ARGV_BYTES {
+        return Err("the command is too long to be reviewed".into());
+    }
+    if ask.reason.chars().count() > MAX_REASON_CHARS {
+        return Err("the reason is too long".into());
+    }
+    if let Some(name) = ask.env.keys().find(|k| !ENV_ALLOWED.contains(&k.as_str())) {
+        return Err(format!("environment variable not allowed: {name}"));
+    }
+    if ask.env.values().any(|v| v.len() > 200 || v.contains('\0')) {
+        return Err("environment value not allowed".into());
+    }
+    check_files(&ask.files)?;
+    for step in &mut ask.steps {
+        if step.argv.iter().any(|a| a.contains('\0')) || step.cwd.contains('\0') {
+            return Err("NUL characters are not allowed".into());
+        }
+        if !clean_absolute(&step.cwd) {
+            return Err("the working directory must be an absolute path without '..'".into());
+        }
+        let Some(program) = step.argv.first_mut() else {
+            return Err("empty command".into());
+        };
+        *program = resolve(program, &step.cwd)?;
+    }
+    Ok(ask)
+}
+
+fn clean_absolute(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn check_files(files: &[AskFile]) -> Result<(), String> {
+    if files.len() > MAX_FILES {
+        return Err("too many files".into());
+    }
+    let mut total = 0usize;
+    let mut names = BTreeSet::new();
+    for file in files {
+        let ok = !file.name.is_empty()
+            && file.name.len() <= 100
+            && !file.name.starts_with('.')
+            && file.name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+        if !ok || !names.insert(&file.name) {
+            return Err(format!("file name not allowed: {:?}", file.name));
+        }
+        total = total.saturating_add(unb64(&file.content).ok_or("file content is not base64url")?.len());
+    }
+    if total > MAX_FILE_BYTES {
+        return Err("the files are too long to be reviewed".into());
+    }
+    Ok(())
+}
+
+fn resolve(program: &str, cwd: &str) -> Result<String, String> {
+    let candidates: Vec<PathBuf> = if program.contains('/') {
+        vec![Path::new(cwd).join(program)]
+    } else {
+        PATH_DIRS.iter().map(|d| Path::new(d).join(program)).collect()
+    };
+    for path in candidates {
+        let runnable = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        if runnable && let Some(text) = path.to_str() {
+            return Ok(text.to_owned());
+        }
+    }
+    Err(format!("program not found: {program}"))
+}
+
+/// Turns a checked ask into the request. This is the only place where it is serialized.
+pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
+    let id = random_id().ok_or("no randomness available")?;
+    let mut files = Vec::new();
+    for file in ask.files {
+        let bytes = unb64(&file.content).ok_or("file content is not base64url")?;
+        files.push(FileCopy { name: file.name, sha256: hex(&sha256(&[&bytes])), content: file.content });
+    }
+    let request = Request {
+        v: 1,
+        id,
+        host: facts.host,
+        requester: facts.requester,
+        run_as: facts.run_as,
+        steps: ask.steps,
+        files,
+        env: ask.env,
+        reason: ask.reason,
+        flags: facts.flags,
+        rule: facts.rule,
+        created_at: facts.now,
+        expires_at: facts.now.saturating_add(REQUEST_SECONDS),
+    };
+    let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MESSAGE_BYTES {
+        return Err("the request is too long".into());
+    }
+    Ok(PendingRequest { request, bytes })
+}
+
+/// The approver's answer. All fields are base64url.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assertion {
+    pub credential_id: String,
+    pub client_data: String,
+    pub authenticator_data: String,
+    pub es256: String,
+    pub mldsa65: String,
+}
+
+/// What the hub sends to a host through its stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HubMessage {
+    Assertion { id: String, assertion: Assertion },
+    Denied { id: String },
+}
+
+/// What the daemon sends to the CLI, one JSON object per line.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum CliEvent {
+    Pending { id: String, code: String, url: String },
+    Output { err: bool, data: String },
+    Done { exit: i32 },
+    Refused { exit: i32, why: String },
+}
+
+pub const EXIT_DENIED: i32 = 120;
+pub const EXIT_EXPIRED: i32 = 121;
+pub const EXIT_REFUSED: i32 = 122;
+pub const EXIT_UNAVAILABLE: i32 = 123;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(argv: &[&str]) -> Ask {
+        Ask { steps: vec![Step { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: "/".into() }], ..Ask::default() }
+    }
+    fn file(name: &str, bytes: &[u8]) -> AskFile {
+        AskFile { name: name.into(), content: b64(bytes) }
+    }
+
+    #[test]
+    fn programs_resolve_to_absolute_paths() {
+        let checked = check(ask(&["ls", "-l"])).unwrap();
+        assert!(checked.steps[0].argv[0].ends_with("bin/ls"));
+        assert!(check(ask(&["no-such-program"])).is_err());
+        assert!(check(ask(&["/etc/passwd"])).is_err(), "not executable");
+    }
+
+    #[test]
+    fn limits_refuse() {
+        assert!(check(Ask::default()).is_err());
+        assert!(check(ask(&[])).is_err());
+        assert!(check(ask(&["ls", &"x".repeat(MAX_ARGV_BYTES)])).is_err());
+        assert!(check(ask(&["ls", "a\0b"])).is_err());
+        let mut many = ask(&["ls"]);
+        many.steps = vec![many.steps[0].clone(); MAX_STEPS + 1];
+        assert!(check(many).is_err());
+        let mut long = ask(&["ls"]);
+        long.reason = "x".repeat(MAX_REASON_CHARS + 1);
+        assert!(check(long).is_err());
+        let mut cwd = ask(&["ls"]);
+        cwd.steps[0].cwd = "/tmp/../root".into();
+        assert!(check(cwd).is_err());
+        let mut env = ask(&["ls"]);
+        env.env.insert("LD_PRELOAD".into(), "/tmp/x.so".into());
+        assert!(check(env).unwrap_err().contains("LD_PRELOAD"));
+    }
+
+    #[test]
+    fn file_names_cannot_leave_the_job_directory() {
+        for bad in ["", "..", "../x", "a/b", ".hidden", "a b"] {
+            let mut a = ask(&["ls"]);
+            a.files = vec![file(bad, b"x")];
+            assert!(check(a).is_err(), "{bad:?}");
+        }
+        let mut twice = ask(&["ls"]);
+        twice.files = vec![file("a", b"1"), file("a", b"2")];
+        assert!(check(twice).is_err());
+        let mut big = ask(&["ls"]);
+        big.files = vec![file("a", &vec![0; MAX_FILE_BYTES + 1])];
+        assert!(check(big).is_err());
+    }
+
+    #[test]
+    fn unknown_fields_are_refused() {
+        assert!(serde_json::from_str::<Ask>(r#"{"steps":[],"uid":0}"#).is_err());
+    }
+}

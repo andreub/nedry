@@ -1,0 +1,123 @@
+//! `nedry run`. It has no privileges: everything it sends is only a claim.
+
+use std::collections::BTreeMap;
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+use nedry_core::{Ask, AskFile, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Step, b64, unb64};
+
+pub const USAGE: &str = "\
+Ask to run a command as root. A person approves it on their phone.
+
+  nedry run [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
+  nedry run [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
+
+Files given with --file are shown to the approver; use {name} in the command for the approved copy.
+Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
+
+const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
+
+pub fn run(args: &[String]) -> i32 {
+    let result = parse(args).map(|ask| {
+        let default = || format!("/run/nedry/r/{}.sock", std::env::var("USER").unwrap_or_default());
+        (ask, std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| default()))
+    });
+    match result {
+        Ok((ask, socket)) => talk(&ask, &socket).unwrap_or_else(|e| {
+            eprintln!("nedry: not available: {e}");
+            EXIT_UNAVAILABLE
+        }),
+        Err(e) => {
+            eprintln!("nedry: {e}\n\n{USAGE}");
+            EXIT_REFUSED
+        }
+    }
+}
+
+fn parse(args: &[String]) -> Result<Ask, String> {
+    let cwd = std::env::current_dir().ok().and_then(|d| d.to_str().map(str::to_owned)).ok_or("no working directory")?;
+    let mut ask = Ask { env: BTreeMap::new(), ..Ask::default() };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--reason" => ask.reason = value()?,
+            "--file" => {
+                let path = value()?;
+                ask.files.push(attach(Path::new(&path))?);
+            }
+            "--env" => {
+                let pair = value()?;
+                let (name, text) = pair.split_once('=').ok_or("--env needs NAME=VALUE")?;
+                ask.env.insert(name.to_owned(), text.to_owned());
+            }
+            "--step" => {
+                let argv = shlex::split(&value()?).filter(|a| !a.is_empty()).ok_or("--step: quotes not closed, or empty")?;
+                ask.steps.push(Step { argv, cwd: cwd.clone() });
+            }
+            "--" => {
+                ask.steps.push(Step { argv: args.by_ref().cloned().collect(), cwd: cwd.clone() });
+            }
+            other => return Err(format!("unknown option {other} (put -- before the command)")),
+        }
+    }
+    if ask.steps.is_empty() {
+        return Err("no command".into());
+    }
+    let mut steps = std::mem::take(&mut ask.steps);
+    for step in &mut steps {
+        attach_script(step, &mut ask.files)?;
+    }
+    ask.steps = steps;
+    Ok(ask)
+}
+
+fn attach(path: &Path) -> Result<AskFile, String> {
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| format!("{}: not a file", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(format!("{}: too long to be reviewed", path.display()));
+    }
+    Ok(AskFile { name: name.to_owned(), content: b64(&bytes) })
+}
+
+/// `bash deploy.sh` becomes `bash {deploy.sh}` with the script attached, so that what is approved is what runs.
+fn attach_script(step: &mut Step, files: &mut Vec<AskFile>) -> Result<(), String> {
+    let [program, script, ..] = step.argv.as_mut_slice() else { return Ok(()) };
+    let name = program.rsplit('/').next().unwrap_or(program);
+    if INTERPRETERS.contains(&name) && Path::new(script).is_file() {
+        let file = attach(Path::new(script))?;
+        *script = format!("{{{}}}", file.name);
+        files.push(file);
+    }
+    Ok(())
+}
+
+fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
+    let mut stream = UnixStream::connect(socket)?;
+    let mut line = serde_json::to_vec(ask)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    let mut reader = BufReader::new(stream);
+    loop {
+        match serde_json::from_str(&nedry_http::read_line(&mut reader, MAX_MESSAGE_BYTES)?)? {
+            CliEvent::Pending { code, url, .. } => eprintln!("nedry: waiting for approval, code {code}\nnedry: {url}"),
+            CliEvent::Output { err, data } => {
+                let bytes = unb64(&data).unwrap_or_default();
+                if err {
+                    std::io::stderr().write_all(&bytes)?;
+                } else {
+                    let mut out = std::io::stdout();
+                    out.write_all(&bytes)?;
+                    out.flush()?;
+                }
+            }
+            CliEvent::Done { exit } => return Ok(exit),
+            CliEvent::Refused { exit, why } => {
+                eprintln!("nedry: {why}");
+                return Ok(exit);
+            }
+        }
+    }
+}
