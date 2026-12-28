@@ -91,7 +91,6 @@ pub fn add(dir: &Path, name: &str) -> Result<(), String> {
             return Err("nobody used the link in time. Nothing was added".into());
         }
         std::thread::sleep(Duration::from_secs(1));
-        // The hub may restart meanwhile. The link is still good, because the secret is here.
         let answer = match call("GET", &format!("/api/v1/pairings/{}/answer", pairing.id), b"") {
             Ok(answer) => answer,
             Err(e) => {
@@ -104,14 +103,14 @@ pub fn add(dir: &Path, name: &str) -> Result<(), String> {
         match answer.status {
             200 => break serde_json::from_slice(&answer.body).map_err(|e| format!("answer not understood: {e}"))?,
             202 => {}
-            // It forgot it when it restarted, or another `approver add` of this host took its place.
-            404 if told => {
+            // It has restarted, maybe too fast to notice. The link is still good, because the secret is here.
+            404 => {
                 if call("POST", "/api/v1/pairings", &body).is_ok_and(|a| a.status == 202) {
                     println!("The hub is back.");
                     told = false;
                 }
             }
-            404 => return Err("the hub forgot this link. Nothing was added: try again".into()),
+            410 => return Err("a newer code of this host took its place. Nothing was added with this one".into()),
             status => return Err(format!("the hub answered {status}")),
         }
     };

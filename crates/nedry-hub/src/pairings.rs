@@ -205,7 +205,8 @@ pub async fn answer(
     work.await.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
-/// 202 means "not yet, ask again". Only for the host that started it.
+/// 202 means "not yet, ask again"; 410, that a newer link of the same host took its place; 404, that this hub does not
+/// know it, for example because it has just started. Only for the host that started it.
 pub async fn result(
     State(hub): Shared,
     Path(id): Path<String>,
@@ -213,8 +214,12 @@ pub async fn result(
 ) -> Result<(StatusCode, Json<Option<Paired>>), StatusCode> {
     let token = token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let mut open = lock(&hub.pairings.open);
-    let found = open.iter_mut().find(|o| o.pairing.id == id && o.known.token() == token && o.since.elapsed() < LASTS);
+    // Each host has one at most.
+    let found = open.iter_mut().find(|o| o.known.token() == token && o.since.elapsed() < LASTS);
     let found = found.ok_or(StatusCode::NOT_FOUND)?;
+    if found.pairing.id != id {
+        return Err(StatusCode::GONE);
+    }
     found.seen = Instant::now();
     let answer = found.answer.clone();
     if answer.is_some() {

@@ -265,19 +265,36 @@ fn nothing_is_added_if_nobody_waits_at_the_terminal() {
 fn a_qr_code_survives_a_restart_of_the_hub() {
     let mut w = world();
     assert_eq!(w.register(&w.key), 200);
-    let terminal = Terminal::add(&w, "host-a");
-    w.stop_hub();
-    std::thread::sleep(Duration::from_millis(2500));
-    w.start_hub();
-    let start = std::time::Instant::now();
-    while !screen(&w, "/api/v1/joining").contains("host-a") {
-        assert!(start.elapsed() < Duration::from_secs(8), "the terminal did not come back");
-        std::thread::sleep(Duration::from_millis(50));
+    // So fast that the terminal does not notice, and slow enough to see that there is no hub.
+    for (host, pause) in [("host-a", 0), ("host-b", 2500)] {
+        let terminal = Terminal::add(&w, host);
+        w.stop_hub();
+        std::thread::sleep(Duration::from_millis(pause));
+        w.start_hub();
+        let start = std::time::Instant::now();
+        while !screen(&w, "/api/v1/joining").contains(host) {
+            assert!(start.elapsed() < Duration::from_secs(8), "the terminal did not come back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+        let (good, text) = terminal.end();
+        assert!(good && text.contains("The hub is back"), "{text}");
+        assert!(runs(&w, host));
     }
-    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
-    let (good, text) = terminal.end();
-    assert!(good && text.contains("The hub is back"), "{text}");
-    assert!(runs(&w, "host-a"));
+}
+
+#[test]
+fn a_newer_code_of_the_same_host_ends_the_old_one() {
+    let w = world();
+    assert_eq!(w.register(&w.key), 200);
+    let old = Terminal::add(&w, "host-a");
+    let old_secret = old.secret.clone();
+    let new = Terminal::add(&w, "host-a");
+    let (good, text) = old.end();
+    assert!(!good && text.contains("took its place"), "{text}");
+    assert_eq!(w.pair(&old_secret, &w.key), 404);
+    assert_eq!(w.pair(&new.secret, &w.key), 200);
+    assert!(new.end().0 && runs(&w, "host-a"));
 }
 
 /// What a camera reads from the terminal, and not only that there is something that looks like a QR code.
