@@ -228,6 +228,7 @@ impl Daemon {
             who,
             serde_json::json!({ "id": id, "by": job.by(), "as": job.request().run_as, "steps": job.request().steps }),
         );
+        cli.send(&CliEvent::Started);
         self.hub.report(&id, "running", None);
         tell(EventKind::Running);
         let jobs = Path::new(&self.config.run_dir).join("jobs");

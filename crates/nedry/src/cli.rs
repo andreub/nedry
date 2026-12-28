@@ -145,6 +145,7 @@ fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
             CliEvent::Notified { channel, ok: false } => {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
+            CliEvent::Started => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

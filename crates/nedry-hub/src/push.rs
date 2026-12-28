@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,11 +21,11 @@ use crate::lock;
 
 const MAX_SUBSCRIPTIONS: usize = 50;
 /// How long the push service keeps it for a phone that is off: as long as a request lasts.
-const REQUEST_LASTS: &str = "300";
+const REQUEST_LASTS: u32 = 300;
 /// As long as its QR code works.
-const JOINING_LASTS: &str = "900";
+const JOINING_LASTS: u32 = 900;
 /// Somebody has to know that a host or a passkey came in, also after a night without the phone.
-const NEWS_LASTS: &str = "86400";
+const NEWS_LASTS: u32 = 86_400;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,13 +64,11 @@ pub struct Push {
     services: Vec<String>,
     file: PathBuf,
     subscriptions: Arc<Mutex<Subscriptions>>,
-    bell: SyncSender<Ring>,
-}
-
-struct Ring {
-    /// Only this address, or every device.
-    only: Option<String>,
-    lasts: &'static str,
+    /// How long the next push to every device has to last, in seconds. Zero if there is none to send. Several at once are
+    /// one push, with the longest time.
+    owed: Arc<AtomicU32>,
+    /// Wakes the sender: to look at `owed`, or to send a test to one address.
+    bell: SyncSender<Option<String>>,
 }
 
 type Failure = Box<dyn std::error::Error>;
@@ -100,16 +99,18 @@ impl Push {
         known.retain(|_, device| viewers.contains(device));
         let subscriptions = Arc::new(Mutex::new(known));
         let (bell, rings) = sync_channel(4);
+        let owed = Arc::new(AtomicU32::new(0));
         let push = Push {
             public_key: b64(key.public_key().as_ref()),
             services: config.services,
             file: file.clone(),
             subscriptions: subscriptions.clone(),
+            owed: owed.clone(),
             bell,
         };
         let tls = nedry_http::client_config(&std::fs::read(&config.ca)?)?;
         let sender = Sender { key, public_key: push.public_key.clone(), contact: config.contact, tls, open: BTreeMap::new() };
-        std::thread::spawn(move || sender.work(&rings, &subscriptions, &file));
+        std::thread::spawn(move || sender.work(&rings, &owed, &subscriptions, &file));
         Ok(push)
     }
 
@@ -117,19 +118,25 @@ impl Push {
         &self.public_key
     }
 
+    fn tell_all(&self, lasts: u32) {
+        self.owed.fetch_max(lasts, Ordering::SeqCst);
+        // If it is full, the sender is awake and looks at `owed` after each one.
+        let _ = self.bell.try_send(None);
+    }
+
     /// A request is waiting. Does not wait. Several at once may become one notification.
     pub fn wake(&self) {
-        let _ = self.bell.try_send(Ring { only: None, lasts: REQUEST_LASTS });
+        self.tell_all(REQUEST_LASTS);
     }
 
     /// A host shows its QR code.
     pub fn joining(&self) {
-        let _ = self.bell.try_send(Ring { only: None, lasts: JOINING_LASTS });
+        self.tell_all(JOINING_LASTS);
     }
 
     /// A host or a passkey came in or left.
     pub fn news(&self) {
-        let _ = self.bell.try_send(Ring { only: None, lasts: NEWS_LASTS });
+        self.tell_all(NEWS_LASTS);
     }
 
     /// Only an address that this device turned on before.
@@ -137,8 +144,7 @@ impl Push {
         if lock(&self.subscriptions).get(&wanted.endpoint).is_none_or(|d| d != device) {
             return StatusCode::NOT_FOUND;
         }
-        let ring = Ring { only: Some(wanted.endpoint), lasts: REQUEST_LASTS };
-        self.bell.try_send(ring).map_or(StatusCode::TOO_MANY_REQUESTS, |()| StatusCode::OK)
+        self.bell.try_send(Some(wanted.endpoint)).map_or(StatusCode::TOO_MANY_REQUESTS, |()| StatusCode::OK)
     }
 
     pub fn unsubscribe(&self, device: &str, wanted: &Wanted) -> StatusCode {
@@ -184,22 +190,36 @@ struct Sender {
 }
 
 impl Sender {
-    fn work(mut self, rings: &Receiver<Ring>, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
-        while let Ok(Ring { only, lasts }) = rings.recv() {
-            let endpoints: Vec<String> = only.map_or_else(|| lock(subscriptions).keys().cloned().collect(), |one| vec![one]);
-            for endpoint in endpoints {
-                match self.send(&endpoint, lasts) {
-                    Ok(200..=299) => {}
-                    // The person removed the page, or the permission.
-                    Ok(404 | 410) => {
-                        let mut all = lock(subscriptions);
-                        all.remove(&endpoint);
-                        save(file, &all);
-                    }
-                    Ok(status) => eprintln!("nedry-hub: the push service answered {status}"),
-                    Err(e) => eprintln!("nedry-hub: push not sent: {e}"),
-                }
+    fn work(
+        mut self,
+        rings: &Receiver<Option<String>>,
+        owed: &AtomicU32,
+        subscriptions: &Mutex<Subscriptions>,
+        file: &std::path::Path,
+    ) {
+        while let Ok(only) = rings.recv() {
+            if let Some(endpoint) = only {
+                self.push(&endpoint, REQUEST_LASTS, subscriptions, file);
             }
+            let lasts = owed.swap(0, Ordering::SeqCst);
+            if lasts > 0 {
+                let endpoints: Vec<String> = lock(subscriptions).keys().cloned().collect();
+                endpoints.iter().for_each(|e| self.push(e, lasts, subscriptions, file));
+            }
+        }
+    }
+
+    fn push(&mut self, endpoint: &str, lasts: u32, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
+        match self.send(endpoint, &lasts.to_string()) {
+            Ok(200..=299) => {}
+            // The person removed the page, or the permission.
+            Ok(404 | 410) => {
+                let mut all = lock(subscriptions);
+                all.remove(endpoint);
+                save(file, &all);
+            }
+            Ok(status) => eprintln!("nedry-hub: the push service answered {status}"),
+            Err(e) => eprintln!("nedry-hub: push not sent: {e}"),
         }
     }
 

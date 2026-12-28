@@ -71,6 +71,14 @@ impl Drop for Browser {
     }
 }
 
+#[test]
+#[ignore = "needs node"]
+fn a_notification_that_failed_is_told_later() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/sw.mjs");
+    let out = Command::new("node").arg(script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// From the link of a host to a passkey that the host trusts.
 fn enroll(w: &World, b: &mut Browser) {
     let terminal = Terminal::another(w, "host-a");

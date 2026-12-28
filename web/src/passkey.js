@@ -134,6 +134,7 @@ export async function pairPage(app, { passkeys }) {
     const mac = b64(await hmac(secret, text.encode([assertion.credential_id, passkey.es256, passkey.mldsa65].join('\n'))));
     const sent = await post(`/api/v1/pairings/${p.id}`, { passkey, mac });
     if (sent.status === 504 || sent.status === 404) { say(T.nobodyThere, 'bad'); button.hidden = true; return; }
+    if (sent.status === 202) { say(T.lookThere, 'bad'); button.hidden = true; return; }
     if (sent.status === 409) { say(T.nameTaken, 'bad'); return; }
     if (sent.status === 422) { say(T.hostRefused, 'bad'); button.hidden = true; return; }
     await checked(sent);

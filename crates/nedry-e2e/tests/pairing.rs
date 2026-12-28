@@ -214,9 +214,11 @@ fn a_host_does_not_believe_the_hub_about_the_passkey() {
             sent.mac = Paired::mac_of(secret, &sent.passkey);
         }),
     ];
+    let secrets = std::cell::RefCell::new(Vec::new());
     let answer = |spoil: Spoil| {
         hub.answers.lock().unwrap().push_back((202, String::new()));
         let terminal = Terminal::add(&w, "host-a");
+        secrets.borrow_mut().push(terminal.secret.clone());
         let secret = unb64(&terminal.secret).unwrap();
         let pairing = Pairing { id: Pairing::id_of(&secret), host: "host-a".into(), approver: "admin".into() };
         let mut sent = answer_pairing(&good, &secret, &pairing, "localhost", &origin, &token);
@@ -229,14 +231,16 @@ fn a_host_does_not_believe_the_hub_about_the_passkey() {
         assert!(!added && text.contains(why), "{name}: {text}");
         assert_eq!(pinned(&w, "host-a"), "{}\n", "{name}");
     }
-    // What the hub got never had the secret.
-    let calls = format!("{:?}", hub.calls.lock().unwrap());
-    let (added, text) = answer(&|secret, _, sent| {
-        assert!(!calls.contains(&b64(secret)));
+    let (added, text) = answer(&|_, _, sent| {
         sent.device = "evil\n\u{1b}[2Jadmin: []".into();
     });
     assert!(added && !text.contains('\u{1b}'), "{text}");
     assert_eq!(pinned(&w, "host-a").matches("admin:").count(), 1);
+    // The hub got the id of each link, and never its secret.
+    let calls = format!("{:?}", hub.calls.lock().unwrap());
+    for secret in secrets.borrow().iter() {
+        assert!(calls.contains(&Pairing::id_of(&unb64(secret).unwrap())) && !calls.contains(secret.as_str()), "{calls}");
+    }
 }
 
 fn screen(w: &World, path: &str) -> String {
@@ -460,6 +464,92 @@ fn a_removed_passkey_stops_working_on_every_host() {
     }
     assert!(pinned(&w, "host-b").contains(&second.id));
     assert!(runs_with(&w, "host-b", &second));
+}
+
+/// More orders than fit in the stream of a host at once. The hub sends again the ones that did not get there.
+#[test]
+fn a_host_that_was_off_gets_every_removal() {
+    let mut w = world();
+    let others: Vec<SoftKey> = (0..19).map(|_| SoftKey::new()).collect();
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0);
+    for key in &others {
+        assert_eq!((w.register(key), w.endorse(key, &w.key).0), (200, 200));
+    }
+    assert_eq!(w.passkeys_on("host-a").lines().count(), 20);
+    w.stop_host("host-a");
+    for key in &others {
+        assert_eq!(w.forget(&key.id, key), 200);
+    }
+    w.start_host("host-a");
+    wait_until("host-a forgets them all", || w.passkeys_on("host-a").lines().count() == 1);
+    assert!(pinned(&w, "host-a").contains(&w.key.id));
+}
+
+/// Two people, or two taps, remove the two passkeys of a host at once. One of them has to stay, also on the hub.
+#[test]
+fn two_removals_at_once_do_not_take_the_last_two() {
+    let mut w = world();
+    let mut keys = vec![SoftKey::new()];
+    assert_eq!(w.register(&keys[0]), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &keys[0]), 200);
+    assert!(terminal.end().0);
+    for round in 0..4 {
+        let new = SoftKey::new();
+        assert_eq!((w.register(&new), w.endorse(&new, &keys[0]).1.len()), (200, 1), "round {round}");
+        keys.push(new);
+        w.stop_host("host-a");
+        let codes: Vec<u16> = std::thread::scope(|s| {
+            let all: Vec<_> = keys.iter().map(|k| s.spawn(|| w.forget(&k.id, k))).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let left = keys.remove(if codes[0] == 409 { 0 } else { 1 });
+        assert_eq!(codes.iter().filter(|c| **c == 200).count(), 1, "round {round}: {codes:?}");
+        w.start_host("host-a");
+        wait_until("the other one goes", || w.passkeys_on("host-a").lines().count() == 1);
+        assert!(pinned(&w, "host-a").contains(&left.id));
+        wait_until("the hub knows", || screen(&w, "/settings").contains(r#""removals":[]"#));
+        keys = vec![left];
+    }
+}
+
+/// If the order for the hosts cannot be saved, the passkey stays, and removing it again works.
+#[test]
+fn a_removal_that_cannot_be_saved_changes_nothing() {
+    let (w, key) = (world(), SoftKey::new());
+    assert_eq!(w.register(&key), 200);
+    // A folder in the place of the file: it cannot be replaced.
+    let file = w.dir.join("data/removals.json");
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    assert_eq!(w.forget(&key.id, &key), 500);
+    assert_eq!(screen(&w, "/settings").matches("\"fingerprint\"").count(), 1);
+    std::fs::remove_dir_all(&file).unwrap();
+    assert_eq!(w.forget(&key.id, &key), 200);
+}
+
+/// The host took the answer and is slow to say what it did. The phone stops waiting, and the host gets in all the same.
+#[test]
+fn a_host_that_answers_late_gets_in() {
+    let w = world();
+    assert_eq!(w.register(&w.key), 200);
+    let secret = [7u8; 32];
+    let pairing = Pairing { id: Pairing::id_of(&secret), host: "slow".into(), approver: "admin".into() };
+    let path = format!("/api/v1/pairings/{}", pairing.id);
+    let host = |method: &str, path: &str, body: &[u8]| w.call(Some("s".repeat(43)), method, path, body).0;
+    assert_eq!(host("POST", "/api/v1/pairings", &serde_json::to_vec(&pairing).unwrap()), 202);
+    std::thread::scope(|s| {
+        let phone = s.spawn(|| w.pair(&b64(&secret), &w.key));
+        wait_until("the answer", || host("GET", &format!("{path}/answer"), b"") == 200);
+        assert_eq!(phone.join().unwrap(), 202, "the phone does not say that nothing was added");
+    });
+    assert!(!screen(&w, "/settings").contains(r#""name":"slow""#));
+    let outcome = format!("{path}/outcome");
+    assert_eq!(host("POST", &outcome, br#"{"outcome":"added"}"#), 200);
+    assert_eq!(host("POST", &outcome, br#"{"outcome":"added"}"#), 409, "only once");
+    assert!(screen(&w, "/settings").contains(r#""name":"slow""#));
 }
 
 /// Nobody is left out: the last passkey of a host only goes after another one is there. The terminal can always do it.

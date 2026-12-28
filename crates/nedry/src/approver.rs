@@ -167,6 +167,7 @@ fn pin(
     let key = check_pairing(&text, &paired.passkey, name, &site)
         .map_err(|e| format!("the passkey did not verify ({e:?}). Nothing was added"))?;
 
+    let _lock = config::lock_keys(dir)?;
     let mut keys = config::key_file(dir)?;
     if let Some((owner, k)) =
         keys.iter().flat_map(|(n, l)| l.iter().map(move |k| (n, k))).find(|(_, k)| k.credential_id == key.credential_id)
@@ -221,6 +222,7 @@ impl Trusted {
     /// Removes a passkey, if that one signed it, or an older one of the same person. Never the last one: then nobody could
     /// approve anything here. That is only for root, on the terminal. `None` if it was not here.
     pub fn forget(&self, removal: &Removal) -> Result<Option<String>, String> {
+        let _lock = config::lock_keys(&self.dir)?;
         let mut keys = config::key_file(&self.dir)?;
         let Some((owner, target)) = Self::place(&keys, &removal.id) else { return Ok(None) };
         let (person, signer) = Self::signer(&keys, &removal.by)?;
@@ -239,6 +241,7 @@ impl Trusted {
 
     /// Accepts one more passkey for the same person that signed it. `None` if it was here.
     pub fn accept(&self, order: &Endorsement) -> Result<Option<String>, String> {
+        let _lock = config::lock_keys(&self.dir)?;
         let mut keys = config::key_file(&self.dir)?;
         let (owner, _) = Self::signer(&keys, &order.by)?;
         let new = check_endorsement(order, &self.site()).map_err(|e| format!("the signature is not good ({e:?})"))?;
@@ -269,6 +272,7 @@ fn list(dir: &Path) -> Result<(), String> {
 }
 
 fn remove(dir: &Path, name: &str, device: &str) -> Result<(), String> {
+    let _lock = config::lock_keys(dir)?;
     let mut keys = config::key_file(dir)?;
     let list = keys.get_mut(name).ok_or("no such approver")?;
     let before = list.len();
@@ -365,6 +369,19 @@ mod tests {
         assert_eq!(trusted.accept(&order(&thief, &key, now)).unwrap().as_deref(), Some("admin, tablet"));
         assert_eq!(trusted.accept(&order(&thief, &key, now)).unwrap(), None);
         assert_eq!(trusted.ids().unwrap(), [key.id.clone(), thief.id.clone()]);
+
+        // Somebody removes the first one on the terminal just when an order arrives: it must not come back.
+        let (new, held) = (order(&SoftKey::new(), &thief, now), config::lock_keys(&dir).unwrap());
+        std::thread::scope(|s| {
+            let accepted = s.spawn(|| trusted.accept(&new));
+            std::thread::sleep(Duration::from_millis(300));
+            let mut keys = config::key_file(&dir).unwrap();
+            keys.get_mut("admin").unwrap().remove(0);
+            config::write_key_file(&dir, &keys).unwrap();
+            drop(held);
+            assert!(accepted.join().unwrap().unwrap().is_some());
+        });
+        assert_eq!(trusted.ids().unwrap(), [thief.id.clone(), new.passkey.assertion.credential_id]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

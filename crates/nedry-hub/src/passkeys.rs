@@ -77,6 +77,27 @@ impl Passkeys {
         all.iter().find(|s| s.passkey.assertion.credential_id == id).map(|s| (s.device.clone(), s.passkey.clone()))
     }
 
+    /// The device of the passkey to remove, if the signature is of that one or of an older one.
+    fn may_remove(&self, removal: &Removal, site: &Site) -> Result<String, StatusCode> {
+        let (all, by) = (lock(&self.all), &removal.by);
+        let place = |id: &str| all.iter().position(|s| s.passkey.assertion.credential_id == id);
+        let target = place(&removal.id).ok_or(StatusCode::NOT_FOUND)?;
+        let signer = place(&by.assertion.credential_id).filter(|s| *s <= target).ok_or(StatusCode::FORBIDDEN)?;
+        let (Some(target), Some(signer)) = (all.get(target), all.get(signer)) else { return Err(StatusCode::NOT_FOUND) };
+        let same_keys = (&signer.passkey.es256, &signer.passkey.mldsa65) == (&by.es256, &by.mldsa65);
+        if !same_keys || target.created_at != removal.created_at || check_removal(removal, site).is_err() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(target.device.clone())
+    }
+
+    fn drop(&self, id: &str) -> StatusCode {
+        self.change(|all| {
+            all.retain(|s| s.passkey.assertion.credential_id != id);
+            Ok(())
+        })
+    }
+
     /// Saves the list as `change` leaves it, or keeps the old one if it says no.
     fn change(&self, change: impl FnOnce(&mut Vec<Stored>) -> Result<(), StatusCode>) -> StatusCode {
         let Some(file) = &self.file else { return StatusCode::NOT_FOUND };
@@ -147,33 +168,27 @@ pub async fn remove(
     }
     let Ok(here) = hub.viewer(peer).await else { return Err(StatusCode::FORBIDDEN) };
     let (origin, rp_id) = seen_by_the_browser(&headers);
-    let (id, by) = (&removal.id, &removal.by);
-    let mut name = String::new();
-    // The hosts say no too. This is to say it before anything changes.
-    let last = !hub.only_on(id).is_empty();
-    let status = hub.passkeys.change(|all| {
-        let place = |id: &str| all.iter().position(|s| s.passkey.assertion.credential_id == id);
-        let target = place(id).ok_or(StatusCode::NOT_FOUND)?;
-        let signer = place(&by.assertion.credential_id).filter(|s| *s <= target).ok_or(StatusCode::FORBIDDEN)?;
-        let (Some(target), Some(signer)) = (all.get(target), all.get(signer)) else { return Err(StatusCode::NOT_FOUND) };
-        let same_keys = (&signer.passkey.es256, &signer.passkey.mldsa65) == (&by.es256, &by.mldsa65);
-        let site = Site { origin: &origin, rp_id: &rp_id };
-        if !same_keys || target.created_at != removal.created_at || check_removal(&removal, &site).is_err() {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        if last {
+    let name = {
+        let _turn = lock(&hub.removals.turn);
+        let name = hub.passkeys.may_remove(&removal, &Site { origin: &origin, rp_id: &rp_id })?;
+        // The hosts say no too. This is to say it before anything changes.
+        if !hub.only_on(&removal.id).is_empty() {
             return Err(StatusCode::CONFLICT);
         }
-        name.clone_from(&target.device);
-        all.retain(|s| s.passkey.assertion.credential_id != *id);
-        Ok(())
-    });
-    if status != StatusCode::OK {
-        return Err(status);
-    }
+        // First the order for the hosts: if this stops in the middle, the passkey is still here to try again.
+        if !hub.order(removal.clone(), name.clone()) {
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        let status = hub.passkeys.drop(&removal.id);
+        if status != StatusCode::OK {
+            hub.removals.undo(&removal.id);
+            return Err(status);
+        }
+        name
+    };
     hub.note(What::PasskeyRemoved, &name, &here.name);
     // In its own task, so that it goes on if the phone leaves.
-    let work = tokio::spawn(async move { hub.forget_everywhere(removal, name).await });
+    let work = tokio::spawn(async move { hub.forget_everywhere(removal.id).await });
     work.await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
@@ -187,10 +202,7 @@ impl Hub {
     /// A lost one, when nobody can sign any more. Whoever has this terminal can change the hub anyway.
     pub fn drop_passkey(&self, id: &str) -> Result<String, String> {
         let (name, _) = self.passkeys.find(id).ok_or("no passkey with that ID: see nedry-hub passkey list")?;
-        let status = self.passkeys.change(|all| {
-            all.retain(|s| s.passkey.assertion.credential_id != id);
-            Ok(())
-        });
+        let status = self.passkeys.drop(id);
         if status != StatusCode::OK {
             return Err("it could not be saved: see the log of the hub".into());
         }

@@ -448,6 +448,8 @@ pub enum CliEvent {
         channel: String,
         ok: bool,
     },
+    /// It was approved, and from now on it runs.
+    Started,
     Output {
         err: bool,
         data: String,

@@ -132,6 +132,8 @@ impl Hosts {
         next.insert(name.to_owned(), new.clone());
         self.save(&next)?;
         *known = next;
+        // `accept` takes them in the other order, so never both at once here.
+        drop(known);
         lock(&self.waiting).retain(|w| w.name != name);
         Ok(true)
     }

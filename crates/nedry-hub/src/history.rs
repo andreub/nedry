@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nedry_core::random_id;
 use serde::{Deserialize, Serialize};
 
 use crate::push::write_private;
@@ -26,6 +27,9 @@ pub enum What {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
+    /// Two events may be equal in everything else, and a notification must know which ones are new.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    id: String,
     at: u64,
     what: What,
     /// The host, or the device that created the passkey.
@@ -73,7 +77,10 @@ impl Hub {
     /// Writes it down, refreshes the open lists and tells every device, also the one where somebody did it.
     pub fn note(&self, what: What, name: &str, from: &str) {
         let mut all = lock(&self.history.all);
-        all.insert(0, Event { at: now(), what, name: name.to_owned(), from: from.to_owned() });
+        all.insert(
+            0,
+            Event { id: random_id().unwrap_or_default(), at: now(), what, name: name.to_owned(), from: from.to_owned() },
+        );
         all.truncate(MAX_KEPT);
         if let Some(file) = &self.history.file {
             let saved = serde_json::to_vec(&*all).map_err(std::io::Error::other).and_then(|bytes| write_private(file, &bytes));

@@ -36,6 +36,8 @@ struct Open {
     /// Last time that the terminal asked.
     seen: Instant,
     answer: Option<Paired>,
+    /// The terminal has the answer, so from now on only the host knows how it ends.
+    taken: bool,
     /// What the host did with the answer, for the phone that waits.
     decided: Option<oneshot::Sender<Outcome>>,
     /// The device where somebody said yes.
@@ -125,6 +127,7 @@ pub async fn start(
         since: Instant::now(),
         seen: Instant::now(),
         answer: None,
+        taken: false,
         decided: None,
         from: String::new(),
     });
@@ -211,7 +214,13 @@ pub async fn answer(
         Ok(Ok(Outcome::Refused)) => StatusCode::UNPROCESSABLE_ENTITY,
         // Nobody at the terminal any more: nothing was added anywhere.
         _ => {
-            lock(&hub.pairings.open).retain(|o| o.pairing.id != id);
+            let mut open = lock(&hub.pairings.open);
+            if open.iter().any(|o| o.pairing.id == id && o.taken) {
+                // The host may say it later, and then it still counts.
+                return StatusCode::ACCEPTED;
+            }
+            open.retain(|o| o.pairing.id != id);
+            drop(open);
             hub.refresh();
             StatusCode::GATEWAY_TIMEOUT
         }
@@ -270,5 +279,6 @@ pub async fn result(
     }
     found.seen = Instant::now();
     let answer = found.answer.clone();
+    found.taken = answer.is_some();
     Ok((if answer.is_some() { StatusCode::OK } else { StatusCode::ACCEPTED }, Json(answer)))
 }

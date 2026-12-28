@@ -183,7 +183,8 @@ impl Hub {
         let left = expires_at.saturating_sub(now).min(MAX_LIFE).saturating_add(GRACE);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(left)).await;
-            if let Some(entry) = lock(&hub.requests).get(&id) {
+            // Another one may have taken its place.
+            if let Some(entry) = lock(&hub.requests).get(&id).filter(|e| e.expires_at == expires_at) {
                 match entry.phase() {
                     Phase::Pending => hub.set(entry, Phase::Expired, None),
                     Phase::Answered => hub.set(entry, Phase::Lost, None),
@@ -218,8 +219,11 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     let credentials: Vec<String> =
         credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
     let summary = list::Summary::new(&request, &bytes);
-    hub.close_in_time(request.id.clone(), request.expires_at);
-    hub.store(request.id, Entry::new(host, bytes, request.expires_at, credentials, summary))
+    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials, summary));
+    if status == StatusCode::OK {
+        hub.close_in_time(request.id, request.expires_at);
+    }
+    status
 }
 
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
@@ -291,10 +295,15 @@ async fn stream(
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     lock(&hub.streams).insert(host.clone(), tx.clone());
-    hub.removals.send(&host, &tx);
     tokio::spawn(async move {
         // A host that was removed loses its stream too.
         while hub.hosts.is(&host, &known) && tx.send(Bytes::from_static(b"\n")).await.is_ok() {
+            // Again until the host says that it is done, so none is lost if there are many.
+            for line in hub.removals.lines(&host) {
+                if tx.send(line).await.is_err() {
+                    return;
+                }
+            }
             tokio::select! {
                 () = tokio::time::sleep(HEARTBEAT) => {}
                 () = hub.hosts.removed.notified() => {}

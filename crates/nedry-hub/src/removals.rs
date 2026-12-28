@@ -7,11 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use nedry_core::{HubMessage, Removal};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::Sender;
 
 use crate::identity::Peer;
 use crate::push::write_private;
@@ -43,6 +43,8 @@ pub struct Shown {
 pub struct Removals {
     file: Option<PathBuf>,
     all: Mutex<Vec<Pending>>,
+    /// Taken from the first check to the end, or two removals at once could take the last two passkeys of a host.
+    pub turn: Mutex<()>,
 }
 
 impl Removals {
@@ -53,19 +55,29 @@ impl Removals {
             Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("removals.json: {e}")),
             _ => Vec::new(),
         };
-        Ok(Removals { file, all: Mutex::new(all) })
+        Ok(Removals { file, all: Mutex::new(all), turn: Mutex::default() })
     }
 
-    /// Changes the list and saves it. What has nothing left goes away.
-    fn change(&self, change: impl FnOnce(&mut Vec<Pending>)) {
+    /// Changes the list and saves it, or leaves it as it was. What has nothing left goes away.
+    fn change(&self, change: impl FnOnce(&mut Vec<Pending>)) -> bool {
         let mut all = lock(&self.all);
-        change(&mut all);
-        all.retain(|p| !p.hosts.is_empty());
-        let Some(file) = &self.file else { return };
-        let saved = serde_json::to_vec(&*all).map_err(std::io::Error::other).and_then(|bytes| write_private(file, &bytes));
-        if let Err(e) = saved {
-            eprintln!("nedry-hub: {}: {e}", file.display());
+        let mut next = all.clone();
+        change(&mut next);
+        next.retain(|p| !p.hosts.is_empty());
+        if let Some(file) = &self.file {
+            let saved = serde_json::to_vec(&next).map_err(std::io::Error::other).and_then(|bytes| write_private(file, &bytes));
+            if let Err(e) = saved {
+                eprintln!("nedry-hub: {}: {e}", file.display());
+                return false;
+            }
         }
+        *all = next;
+        true
+    }
+
+    /// The passkey stayed here after all.
+    pub fn undo(&self, id: &str) {
+        self.change(|all| all.retain(|p| p.removal.id != id));
     }
 
     pub fn shown(&self) -> Vec<Shown> {
@@ -86,29 +98,36 @@ impl Removals {
         self.change(|all| all.iter_mut().for_each(|p| p.hosts.retain(|h, _| h != host)));
     }
 
-    /// Sends to a host what it has not done yet.
-    pub fn send(&self, host: &str, stream: &Sender<axum::body::Bytes>) {
-        for p in lock(&self.all).iter().filter(|p| p.hosts.get(host) == Some(&false)) {
-            if let Ok(mut line) = serde_json::to_vec(&HubMessage::Forget { removal: Box::new(p.removal.clone()) }) {
-                line.push(b'\n');
-                let _ = stream.try_send(line.into());
-            }
-        }
+    /// What a host has not done yet, as it goes in its stream.
+    pub fn lines(&self, host: &str) -> Vec<Bytes> {
+        let line = |p: &Pending| {
+            let mut line = serde_json::to_vec(&HubMessage::Forget { removal: Box::new(p.removal.clone()) }).ok()?;
+            line.push(b'\n');
+            Some(line.into())
+        };
+        lock(&self.all).iter().filter(|p| p.hosts.get(host) == Some(&false)).filter_map(line).collect()
     }
 }
 
 impl Hub {
-    /// Sends the order to every host, and waits a little for the ones that are connected.
-    pub async fn forget_everywhere(self: &Arc<Self>, removal: Removal, device: String) -> Vec<Shown> {
+    /// Writes down that every host has to forget it. False if it could not be saved.
+    pub fn order(&self, removal: Removal, device: String) -> bool {
         let id = removal.id.clone();
         let hosts: BTreeMap<String, bool> = self.known_hosts().into_iter().map(|h| (h.name, false)).collect();
         self.removals.change(|all| {
             all.retain(|p| p.removal.id != id);
             all.push(Pending { removal, device, hosts });
-        });
+        })
+    }
+
+    /// Sends the order to the hosts that are connected, and waits a little for them. The others get it when they connect.
+    pub async fn forget_everywhere(self: &Arc<Self>, id: String) -> Vec<Shown> {
         let streams: Vec<_> = lock(&self.streams).iter().map(|(h, s)| (h.clone(), s.clone())).collect();
         for (host, stream) in &streams {
-            self.removals.send(host, stream);
+            for line in self.removals.lines(host) {
+                // If it does not fit now, it goes with the next heartbeat.
+                let _ = stream.try_send(line);
+            }
         }
         let connected = |p: &Pending| p.hosts.iter().any(|(h, r)| !r && streams.iter().any(|(s, tx)| s == h && !tx.is_closed()));
         let start = tokio::time::Instant::now();
@@ -137,7 +156,7 @@ pub async fn report(
         Ok((host, _)) => host,
         Err(status) => return status,
     };
-    hub.removals.change(|all| {
+    let saved = hub.removals.change(|all| {
         for p in all.iter_mut().filter(|p| p.removal.id == id) {
             if done {
                 p.hosts.remove(&host);
@@ -146,5 +165,5 @@ pub async fn report(
             }
         }
     });
-    StatusCode::OK
+    if saved { StatusCode::OK } else { StatusCode::INTERNAL_SERVER_ERROR }
 }

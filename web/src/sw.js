@@ -6,6 +6,7 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 const WHAT = es
   ? { 'host-added': ' añadido', 'host-trusts': ': passkey añadida', 'host-removed': ' quitado', 'passkey-created': ': passkey creada', 'passkey-removed': ': passkey quitada' }
   : { 'host-added': ' added', 'host-trusts': ': passkey added', 'host-removed': ' removed', 'passkey-created': ': passkey created', 'passkey-removed': ': passkey removed' };
+// `done` of the two below writes down that it was told. Call it only after showing it, or a failure would lose it.
 /** Asks the hub, and not the push service, what it is about. */
 async function ask(path) {
   const answer = await fetch(path, { signal: AbortSignal.timeout(2500) });
@@ -16,9 +17,9 @@ async function ask(path) {
 async function joining() {
   const hosts = await ask('/api/v1/joining'), box = await caches.open('news');
   const told = JSON.parse((await (await box.match('/joining'))?.text()) ?? '[]');
-  await box.put('/joining', new Response(JSON.stringify(hosts.map((h) => h.id))));
   const names = (list) => list.map((h) => h.host);
-  return { all: names(hosts), fresh: names(hosts.filter((h) => !told.includes(h.id))) };
+  const remember = () => box.put('/joining', new Response(JSON.stringify(hosts.map((h) => h.id))));
+  return { all: names(hosts), fresh: names(hosts.filter((h) => !told.includes(h.id))), done: remember };
 }
 const joinText = (hosts) => (es ? [`¿Añadir ${hosts.join(', ')}?`, 'Escanea el QR de su terminal. Hasta entonces no se añade.'] : [`Add ${hosts.join(', ')}?`, 'Scan the QR code in its terminal. It is not added until then.']);
 /** Hosts and passkeys that came in or left and were not notified yet. The settings write the first mark; without one,
@@ -26,9 +27,9 @@ const joinText = (hosts) => (es ? [`¿Añadir ${hosts.join(', ')}?`, 'Escanea el
 async function unseen() {
   const news = await ask('/api/v1/news'), box = await caches.open('news');
   const mark = await (await box.match('/seen'))?.text(), known = news.findIndex((e) => JSON.stringify(e) === mark);
-  await box.put('/seen', new Response(news.length ? JSON.stringify(news[0]) : 'none'));
-  if (mark === undefined) return [];
-  return known < 0 ? news : news.slice(0, known);
+  const done = () => box.put('/seen', new Response(news.length ? JSON.stringify(news[0]) : 'none'));
+  if (mark === undefined) { await done(); return { news: [], done }; }
+  return { news: known < 0 ? news : news.slice(0, known), done };
 }
 // Each text is the title and the body.
 function newsText([one, ...more]) {
@@ -46,13 +47,16 @@ const show = (tag, [title, body], renotify) => self.registration.showNotificatio
 /** Always shows something, because iOS takes the permission away from a page that does not. */
 async function notify() {
   try {
-    const [news, joins, hosts] = await Promise.all([unseen().catch(() => []), joining().catch(() => ({ all: [], fresh: [] })), ask('/api/v1/pending')]);
+    const none = () => {};
+    const [{ news, done }, joins, hosts] = await Promise.all([unseen().catch(() => ({ news: [], done: none })), joining().catch(() => ({ all: [], fresh: [], done: none })), ask('/api/v1/pending')]);
     const quiet = !news.length && !hosts.length && joins.all.length;
     if (joins.fresh.length || quiet) await show('join', joinText(joins.all), joins.fresh.length > 0);
+    await joins.done();
     if (news.length) {
       for (const old of joins.all.length ? [] : await self.registration.getNotifications({ tag: 'join' })) old.close();
       await show('news', newsText(news), true);
     }
+    await done();
     const other = news.length || joins.fresh.length || quiet;
     // One push may be about everything.
     if (hosts.length || !other) await show('pending', pendingText(hosts), !other);

@@ -1034,7 +1034,7 @@ Being on the hub gives nothing: any device in `viewers` can create a passkey the
 
 - It is signed by **that passkey, or by an older one** of the same person (context `nedry/v1/forget`), so an unlocked phone in other hands is not enough. With any passkey, somebody could create theirs and remove the good one with it.
 - The hub only carries the order. **Each host checks it with the keys that it has**, removes the passkey and says so; a hub that lies cannot take a passkey away.
-- A host that is off does it when it connects. The page says which ones are left, and which ones refused and need it by hand.
+- The hub writes the order down before it removes anything, and repeats it until each host says that it is done. A host that is off does it when it connects. The page says which ones are left, and which ones refused and need it by hand.
 - **The last passkey of a host never goes this way**, so nobody is left out: first another one has to be there. The host itself refuses, and the hub says it before anything changes, also when the host is off.
 - Root can always do it on the terminal: `sudo nedry approver remove NAME DEVICE` on the host, and `nedry-hub passkey remove ID` on the hub, with immediate effect.
 
@@ -1075,8 +1075,8 @@ fingerprint of `sudo nedry approver list` between hosts. Somebody who sees the t
 
 `sudo nedry uninstall` removes everything from the host; the hub forgets it from the settings, or with `nedry-hub host remove HOST`.
 
-Removing an approver, for example after losing a phone, **has to be done on every host**. The admin tool runs over SSH against a list of hosts and reports the ones it could not reach; the
-hub also stops offering that credential at once, but that is not the security boundary.
+After losing a phone, remove its passkey from the settings on another device that has it, or an older one: it [reaches every host](#enrollment). With no such device left, root removes it on each host with
+`sudo nedry approver remove NAME DEVICE`, and on the hub with `nedry-hub passkey remove ID`.
 
 The RP ID is the hub's full name, `nedry.example.com`. **Changing that name invalidates every passkey on every host**, so the hub must keep it if it moves to another machine.
 
@@ -1089,7 +1089,7 @@ The RP ID is the hub's full name, `nedry.example.com`. **Changing that name inva
 | A device or browser without ML-KEM or PRF | The page does not load, or it cannot approve | Use an up-to-date device; there is no classical fallback |
 | A channel or `nedry-notify` down | No notification through it; other channels keep working | Open the link printed in the requester's terminal |
 | `nedryd` down | Requesters of that host cannot ask; other hosts keep working | `systemctl restart nedryd`; the admin user is unaffected |
-| Phone lost | No approvals from it | Use another synced device, and [remove the passkey](#adding-a-host) from it |
+| Phone lost | No approvals from it | Use another synced device, and [remove the passkey](#enrollment) from it |
 | Clock wrong by minutes | Requests expire too soon | Expiry only uses the host's clock, so the phone's does not matter |
 | A host reboots during a command | It is interrupted, never retried | Check its state by hand |
 

@@ -289,6 +289,18 @@ fn it_is_cancelled_too_if_only_the_output_closes() {
     assert!(!w.dir.join("mark").exists());
 }
 
+/// Once it runs, a closed output does not hide how it ended, also if it has not written anything.
+#[test]
+fn a_silent_command_keeps_its_exit_code_if_the_output_closes() {
+    let w = World::new();
+    let mut asked = w.ask("host-a", &["--", "sh", "-c", "sleep 2; exit 7"]);
+    w.approve(&asked.id);
+    becomes(&w, &asked.id, "running", 5);
+    settle();
+    drop(asked.child.stdout.take().unwrap());
+    assert_eq!(asked.child.wait().unwrap().code(), Some(7));
+}
+
 #[test]
 fn the_policy_in_force_when_approving_is_what_counts() {
     let w = World::new();
@@ -609,7 +621,15 @@ fn a_request_without_a_host_expires_on_the_phone() {
     let body = serde_json::to_vec(&request).unwrap();
     assert_eq!(w.call(Some(w.token("host-a")), "POST", "/api/v1/requests", &body).0, 200);
     assert_eq!(w.look(&id).0, "pending");
+    // With the id of a good one it is refused, and its short time does not count for the good one.
+    let good = w.ask("host-b", &["--", "true"]);
+    let mut fake: serde_json::Value = serde_json::from_slice(&w.look(&good.id).1).unwrap();
+    fake["expires_at"] = fake["created_at"].clone();
+    let body = serde_json::to_vec(&fake).unwrap();
+    assert_eq!(w.call(Some(w.token("host-b")), "POST", "/api/v1/requests", &body).0, 409);
     becomes(&w, &id, "expired", 15);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(w.look(&good.id).0, "pending");
 }
 
 /// Two devices, or two taps: only the first answer counts.

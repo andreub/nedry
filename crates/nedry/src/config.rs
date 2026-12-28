@@ -141,7 +141,16 @@ pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
     serde_saphyr::from_str(&read_private(&dir.join("approvers.yaml"))?).map_err(|e| format!("approvers.yaml: {e}"))
 }
 
-/// Replaces the file in one step, so nobody reads half of it. JSON is valid YAML, and quotes every value.
+/// Only one at a time changes the keys, here or in another process, until the answer goes away. Take it before reading, or
+/// a passkey that somebody has just removed could come back.
+pub fn lock_keys(dir: &Path) -> Result<std::fs::File, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let folder = std::fs::File::open(dir).map_err(fail)?;
+    rustix::fs::flock(&folder, rustix::fs::FlockOperation::LockExclusive).map_err(|e| fail(e.into()))?;
+    Ok(folder)
+}
+
+/// Replaces the file in one step, so nobody reads half of it. The caller has `lock_keys`. JSON is valid YAML, and quotes every value.
 pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
     let mut text = String::from("# Passkeys accepted on this host. Managed by `nedry approver`.\n");
     for (approver, list) in keys {
