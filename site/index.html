@@ -53,9 +53,10 @@
       <p>You need Docker, a Tailscale account with HTTPS certificates, and Tailscale on the phone. It all runs in containers on your computer.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copy" data-done="copied">copy</button></div>
-        <pre><code id="code-try">git clone https://github.com/andreub/nedry &amp;&amp; cd nedry
-demo/demo.sh tour  # guided, about 5 minutes
-demo/demo.sh down  # removes everything</code></pre>
+        <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guided, about 5 minutes</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># removes everything</span>
+</span></code></pre>
       </div>
     </div>
 
@@ -64,11 +65,14 @@ demo/demo.sh down  # removes everything</code></pre>
       <p>For a Linux host with systemd, and a hub that is already running. There are no public images yet, so you build the program. Use a folder that no other user can write to, because root runs that file.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copy" data-done="copied">copy</button></div>
-        <pre><code id="code-install">git clone https://github.com/andreub/nedry &amp;&amp; cd nedry
-docker build --target host -t nedry-host .
-id=$(docker create nedry-host /nedry) &amp;&amp; docker cp "$id":/nedry . &amp;&amp; docker rm "$id"
-sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
-sudo nedry verify</code></pre>
+        <pre tabindex="0"><code id="code-install"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
+</span><span class="ln"><span class="c">docker</span> build <span class="o">--target</span> host <span class="o">-t</span> nedry-host .
+</span><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create nedry-host /nedry<span class="s">)</span>
+</span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> rm <span class="s">"$id"</span>
+</span><span class="ln"><span class="c">sudo</span> ./nedry install <span class="o">--name</span> my-host <span class="o">\</span>
+    <span class="o">--hub</span> nedry.example.com <span class="o">--config</span> my-host/
+</span><span class="ln"><span class="c">sudo</span> nedry verify
+</span></code></pre>
       </div>
       <p><code>my-host/</code> has <code>policy.yaml</code> and <code>requesters.yaml</code>. Without them the host refuses everything. The <a href="https://github.com/andreub/nedry#readme">README</a> explains the rest.</p>
     </div>
@@ -226,16 +230,16 @@ sudo nedry verify</code></pre>
     <p>The policy says what each requester may ask for. Without a matching rule, the request is refused and nobody is asked.</p>
   </aside>
   <div class="main">
-    <pre class="policy"><code># /etc/nedry/policy.yaml
-version: 1
-rules:
-  # "bot": full use, always asking for what matters
-  - id: bot-any
-    who: bot
-    can: any                  # any command
-    run_as: [root]
-    approval: required
-    approvers: [admin]</code></pre>
+    <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
+<span class="c">version</span><span class="o">:</span> 1
+<span class="c">rules</span><span class="o">:</span>
+  <span class="k"># "bot": full use, always asking for what matters</span>
+  - <span class="c">id</span><span class="o">:</span> bot-any
+    <span class="c">who</span><span class="o">:</span> bot
+    <span class="c">can</span><span class="o">:</span> any                  <span class="k"># any command</span>
+    <span class="c">run_as</span><span class="o">:</span> [root]
+    <span class="c">approval</span><span class="o">:</span> required
+    <span class="c">approvers</span><span class="o">:</span> [admin]</code></pre>
     <p>What it means:</p>
     <ul class="list">
       <li>The requester <code>bot</code> may ask for any command, but only to run as <code>root</code>.</li>

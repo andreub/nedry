@@ -39,6 +39,11 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
   await p.click('#btn-replay'); ok(await state() === 'pending', 'replay');
   for (const w of ['hub', 'phone']) { await p.click('#t-' + w); ok(await p.$eval('.is-taken', (e) => e.dataset.node) === w && await p.$eval('#p-' + w, (e) => !e.hidden) && await p.$eval('#p-agent', (e) => e.hidden), 'attack ' + w); }
   await p.click('#tab-install'); ok(await p.$eval('#panel-install', (e) => !e.hidden), 'install'); ok(await wide() <= 0, 'install scrolls');
+  ok(await p.evaluate(() => { const r = (q) => document.querySelector('#panel-install ' + q).getBoundingClientRect(); const [c, k, x] = [r('[data-copy]'), r('#code-install'), r('.codebox')]; return c.top < k.top + 20 && x.right - c.right < 20; }), 'the copy button is not at the top right');
+  // On a wide screen each command is whole, and what is copied has no prompts.
+  if (width === 1280) ok(await p.$eval('#panel-install pre', (e) => e.scrollWidth <= e.clientWidth), 'a command does not fit');
+  const copied = await p.$eval('#code-install', (e) => e.textContent);
+  ok(!/^\$ /m.test(copied) && copied.trim().split('\n').length === 7 && copied.includes('my-host \\\n'), 'what is copied: ' + copied);
   await p.click('#panel-install [data-copy]'); await new Promise((r) => setTimeout(r, 200)); ok(/copied|copiado/.test(await p.$eval('#panel-install [data-copy]', (e) => e.textContent)), 'copy');
   ok(await p.evaluate(() => new Set([...document.querySelectorAll('[id]')].map((e) => e.id)).size === document.querySelectorAll('[id]').length), 'repeated id');
   await p.close();
