@@ -25,8 +25,6 @@ const TTL: &str = "300";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Folder for the key of the hub and the subscriptions.
-    data: PathBuf,
     /// Only these services, or the hub could be told to call any address. A dot at the start means "ends with".
     #[serde(default = "known_services")]
     services: Vec<String>,
@@ -67,7 +65,7 @@ pub struct Push {
 
 type Failure = Box<dyn std::error::Error>;
 
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let new = path.with_extension("new");
     let _ = std::fs::remove_file(&new);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
@@ -77,14 +75,14 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 impl Push {
-    pub fn start(config: Config, viewers: Vec<String>) -> Result<Self, Failure> {
-        let key_file = config.data.join("push-key.pk8");
+    pub fn start(config: Config, data: &std::path::Path, viewers: &[String]) -> Result<Self, Failure> {
+        let key_file = data.join("push-key.pk8");
         if !key_file.exists() {
             let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())?;
             write_private(&key_file, key.as_ref())?;
         }
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &std::fs::read(&key_file)?)?;
-        let file = config.data.join("push-subscriptions.json");
+        let file = data.join("push-subscriptions.json");
         let mut known: Subscriptions = match std::fs::read(&file) {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(_) => BTreeMap::new(),

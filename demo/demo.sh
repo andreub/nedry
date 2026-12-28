@@ -42,33 +42,36 @@ start() {
 
   # A passkey added earlier is kept.
   keys=$(docker exec nedry-demo-host-a cat /etc/nedry/approvers.yaml 2>/dev/null || true)
-  a=$(openssl rand -hex 32); b=$(openssl rand -hex 32)
-  hash() { printf %s "$1" | openssl dgst -sha256 -r | cut -d' ' -f1; }
   docker rm -f nedry-demo-hub nedry-demo-host-a nedry-demo-host-b >/dev/null 2>&1 || true
   # Every device of the person who allowed this node may see the list of requests.
   viewers=$(ts status --json | awk -F'"' '/^ *"(ID|UserID)":/ {
     if ($2 == "ID" && $4 != "") id = $4
     else if ($2 == "UserID") { gsub(/[^0-9]/, "", $3); if (me == "") me = $3; else if ($3 == me && id != "") printf "%s\"%s\"", (n++ ? ", " : ""), id }
   }')
-  printf 'listen: 0.0.0.0:443\ncertificate: /cert/cert.pem\nprivate_key: /cert/key.pem\nhosts:\n  host-a: %s\n  host-b: %s\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {data: /data}\n' "$(hash "$a")" "$(hash "$b")" "$viewers" |
-    docker run --rm -i -v nedry-demo-cert:/cert -v nedry-demo-data:/data nedry-demo sh -c 'cat > /cert/hub.yaml && chown 65532 /data && chown 65532 /cert/hub.yaml && chmod 400 /cert/hub.yaml'
+  printf 'listen: 0.0.0.0:443\ncertificate: /cert/cert.pem\nprivate_key: /cert/key.pem\ndata: /data\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {}\n' "$viewers" |
+    docker run --rm -i -v nedry-demo-cert:/cert -v nedry-demo-data:/data nedry-demo sh -c 'cat > /cert/hub.yaml && rm -f /data/hosts.json && chown 65532 /data && chown 65532 /cert/hub.yaml && chmod 400 /cert/hub.yaml'
   docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
     --security-opt no-new-privileges --memory 64m -v nedry-demo-cert:/cert:ro \
-    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro nedry-demo nedry-hub /cert/hub.yaml >/dev/null
+    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/cert/hub.yaml nedry-demo nedry-hub >/dev/null
   for host in host-a host-b; do
-    [ "$host" = host-a ] && token=$a || token=$b
-    docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e TOKEN="$token" -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
+    docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
       umask 077; mkdir -p /etc/nedry; cd /etc/nedry
-      printf %s "$TOKEN" > hub-token
-      printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
+      printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
       printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
       printf "bot:\n  user: bot\n" > requesters.yaml
       echo "{}" > approvers.yaml
-      umask 022; unset TOKEN; exec nedry daemon' >/dev/null
+      umask 022; exec nedry daemon' >/dev/null
   done
   for host in host-a host-b; do
     tries=0
     until docker logs "nedry-demo-$host" 2>&1 | grep -q ready; do
+      tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$host"; exit 1; }
+      sleep 0.5
+    done
+    # A real installation compares the two codes by eye; here the same machine runs both sides.
+    code=$(docker exec "nedry-demo-$host" nedry host)
+    tries=0
+    until docker exec nedry-demo-hub nedry-hub host accept "$host" "$code" 2>/dev/null; do
       tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$host"; exit 1; }
       sleep 0.5
     done

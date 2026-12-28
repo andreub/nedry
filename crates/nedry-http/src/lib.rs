@@ -182,6 +182,7 @@ impl Client {
         conn.io.get_mut().flush()?;
         match conn.read_head()? {
             (200, _) => Ok(conn),
+            (401, _) => Err(Error::new(ErrorKind::PermissionDenied, "the hub does not know this host")),
             (status, _) => Err(bad(format!("the hub answered {status}"))),
         }
     }

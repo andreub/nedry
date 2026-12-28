@@ -1,5 +1,6 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
+mod hosts;
 mod identity;
 mod list;
 mod page;
@@ -8,19 +9,18 @@ mod push;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{
-    Assertion, CREDENTIALS_HEADER, Enrollment, EnrollmentAnswer, HubMessage, MAX_MESSAGE_BYTES, Request, b64, hex, sha256,
-};
+use nedry_core::{Assertion, CREDENTIALS_HEADER, Enrollment, EnrollmentAnswer, HubMessage, MAX_MESSAGE_BYTES, Request, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -38,8 +38,12 @@ struct Config {
     listen: SocketAddr,
     certificate: String,
     private_key: String,
-    /// Name of each host and the SHA-256 (hex) of its token.
+    /// Hosts that need no acceptance: name, and SHA-256 (hex) of the token.
+    #[serde(default)]
     hosts: BTreeMap<String, String>,
+    /// Folder of the hub: accepted hosts, and the key and addresses for push.
+    #[serde(default)]
+    data: Option<PathBuf>,
     /// Who connects. Without it nobody can see the list, and request links work as always.
     #[serde(default)]
     identity: identity::Provider,
@@ -117,7 +121,7 @@ impl Entry {
 
 struct Hub {
     page: page::Page,
-    hosts: BTreeMap<String, String>,
+    hosts: hosts::Hosts,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -127,6 +131,7 @@ struct Hub {
     push: Option<push::Push>,
 }
 
+type From = ConnectInfo<identity::Peer>;
 type Shared = State<Arc<Hub>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -137,13 +142,6 @@ impl Hub {
     fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
         entry.status.send_replace(Status { phase, exit });
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
-    }
-
-    /// The host that owns the token.
-    fn host(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
-        let token = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-        let hash = hex(&sha256(&[token.ok_or(StatusCode::UNAUTHORIZED)?.as_bytes()]));
-        self.hosts.iter().find(|(_, h)| **h == hash).map(|(name, _)| name.clone()).ok_or(StatusCode::UNAUTHORIZED)
     }
 
     /// Hands an answer to the host. The request stays pending if the host is not connected.
@@ -167,9 +165,9 @@ impl Hub {
     }
 }
 
-async fn publish(State(hub): Shared, headers: HeaderMap, bytes: Bytes) -> StatusCode {
-    let host = match hub.host(&headers) {
-        Ok(host) => host,
+async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
         Err(status) => return status,
     };
     let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return StatusCode::BAD_REQUEST };
@@ -210,9 +208,9 @@ impl Hub {
 }
 
 /// Invites a phone to create a passkey for that host.
-async fn invite(State(hub): Shared, headers: HeaderMap, bytes: Bytes) -> StatusCode {
-    let host = match hub.host(&headers) {
-        Ok(host) => host,
+async fn invite(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
         Err(status) => return status,
     };
     let Ok(invitation) = serde_json::from_slice::<Enrollment>(&bytes) else { return StatusCode::BAD_REQUEST };
@@ -236,8 +234,13 @@ async fn enroll(State(hub): Shared, Path(id): Path<String>, Json(answer): Json<E
 }
 
 /// Waits for the phone's answer for a while. 204 means "not yet, ask again".
-async fn enrolled(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap) -> Result<Response, StatusCode> {
-    let host = hub.host(&headers)?;
+async fn enrolled(
+    State(hub): Shared,
+    ConnectInfo(peer): From,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let (host, _) = hub.host(&headers, peer).await?;
     let mut answer = {
         let requests = lock(&hub.requests);
         let entry = requests.get(&id).filter(|e| e.host == host && e.kind == Kind::Enrollment);
@@ -254,8 +257,8 @@ async fn enrolled(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap
     })
 }
 
-async fn ping(State(hub): Shared, headers: HeaderMap) -> StatusCode {
-    hub.host(&headers).err().unwrap_or(StatusCode::OK)
+async fn ping(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> StatusCode {
+    hub.host(&headers, peer).await.err().unwrap_or(StatusCode::OK)
 }
 
 #[derive(Deserialize)]
@@ -265,9 +268,15 @@ struct Outcome {
     exit: Option<i32>,
 }
 
-async fn result(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap, Json(outcome): Json<Outcome>) -> StatusCode {
-    let host = match hub.host(&headers) {
-        Ok(host) => host,
+async fn result(
+    State(hub): Shared,
+    ConnectInfo(peer): From,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(outcome): Json<Outcome>,
+) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
         Err(status) => return status,
     };
     match lock(&hub.requests).get_mut(&id) {
@@ -280,13 +289,17 @@ async fn result(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap, 
 }
 
 /// One JSON line per answer, and an empty line as heartbeat.
-async fn stream(State(hub): Shared, headers: HeaderMap) -> Result<Response, StatusCode> {
-    let host = hub.host(&headers)?;
+async fn stream(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> Result<Response, StatusCode> {
+    let (host, known) = hub.host(&headers, peer).await?;
     let (tx, rx) = mpsc::channel::<Bytes>(16);
-    lock(&hub.streams).insert(host, tx.clone());
+    lock(&hub.streams).insert(host.clone(), tx.clone());
     tokio::spawn(async move {
-        while tx.send(Bytes::from_static(b"\n")).await.is_ok() {
-            tokio::time::sleep(HEARTBEAT).await;
+        // A host that was removed loses its stream too.
+        while hub.hosts.is(&host, &known) && tx.send(Bytes::from_static(b"\n")).await.is_ok() {
+            tokio::select! {
+                () = tokio::time::sleep(HEARTBEAT) => {}
+                () = hub.hosts.removed.notified() => {}
+            }
         }
     });
     Ok(Body::from_stream(ReceiverStream::new(rx).map(Ok::<_, Infallible>)).into_response())
@@ -385,13 +398,23 @@ impl axum::serve::Listener for Tls {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).unwrap_or_else(|| "/etc/nedry-hub/hub.yaml".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
+    let order = args.first().is_some_and(|a| a == "host");
+    let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };
     let config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
+    if order {
+        let data = config.data.ok_or("hub.yaml has no `data` folder")?;
+        std::process::exit(hosts::command(&data, args.get(1..).unwrap_or_default()));
+    }
     let tls = nedry_http::server_config(&std::fs::read(&config.certificate)?, &std::fs::read(&config.private_key)?)?;
-    let push = config.push.map(|c| push::Push::start(c, config.viewers.clone())).transpose()?;
+    let push = config
+        .push
+        .map(|c| push::Push::start(c, config.data.as_deref().ok_or("push needs a `data` folder")?, &config.viewers))
+        .transpose()?;
     let hub = Arc::new(Hub {
         page: page::Page::new(),
-        hosts: config.hosts,
+        hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -399,7 +422,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         viewers: config.viewers,
         push,
     });
+    if let Some(data) = &config.data {
+        hosts::admin(hub.clone(), data)?;
+    }
     let app = Router::new()
+        .route("/api/v1/hosts/join", post(hosts::join))
         .route("/api/v1/requests", post(publish))
         .route("/api/v1/requests/{id}", get(show))
         .route("/api/v1/requests/{id}/result", post(result))

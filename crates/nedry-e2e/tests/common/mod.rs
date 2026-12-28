@@ -94,6 +94,8 @@ pub struct Setup {
     pub other_key_on_b: bool,
     /// The hub knows devices, `phone-id` may see the list, and there is push.
     pub list: bool,
+    /// Commands run in real systemd units. Only with `./dev.sh --systemd`.
+    pub systemd: bool,
 }
 
 pub fn binary(name: &str) -> PathBuf {
@@ -195,10 +197,11 @@ impl World {
             private(
                 &etc.join("nedryd.yaml"),
                 &format!(
-                    "host: {host}\nrun_dir: {}\nhub_name: {NAME}\nhub_address: 127.0.0.1:{address}\norigin: {ORIGIN}\nhub_ca: {}\nnotify_socket: {}\nlimits: {limits}\n",
+                    "host: {host}\nrun_dir: {}\nhub_name: {NAME}\nhub_address: 127.0.0.1:{address}\norigin: {ORIGIN}\nhub_ca: {}\nnotify_socket: {}\nlimits: {limits}\nrunner: {}\n",
                     dir.join(format!("run-{host}")).display(),
                     dir.join("cert.pem").display(),
-                    dir.join(format!("notify-{host}/notify.sock")).display()
+                    dir.join(format!("notify-{host}/notify.sock")).display(),
+                    if setup.systemd { "systemd" } else { "direct" }
                 ),
             );
             private(&etc.join("hub-token"), &token);
@@ -222,11 +225,11 @@ impl World {
         let push = setup.list.then(Platform::new);
         let mut extra = String::new();
         if let Some(push) = &push {
-            std::fs::create_dir(dir.join("push")).unwrap();
+            std::fs::create_dir(dir.join("data")).unwrap();
             std::fs::write(dir.join("push.pem"), &push.ca).unwrap();
             pretend_tailscale(&dir.join("tailscaled.sock"), device.clone());
             extra = format!(
-                "identity: {{provider: tailscale, socket: {0}/tailscaled.sock}}\nviewers: [phone-id]\npush: {{data: {0}/push, ca: {0}/push.pem, services: [localhost]}}\n",
+                "identity: {{provider: tailscale, socket: {0}/tailscaled.sock}}\nviewers: [phone-id]\ndata: {0}/data\npush: {{ca: {0}/push.pem, services: [localhost]}}\n",
                 dir.display()
             );
         }
@@ -288,6 +291,14 @@ impl World {
     pub fn memory(&self, host: &str) -> u64 {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.hosts[host].0.id())).unwrap();
         status.lines().find_map(|l| l.strip_prefix("VmRSS:")).unwrap().trim().trim_end_matches(" kB").parse().unwrap()
+    }
+
+    pub fn start_host(&mut self, host: &'static str) {
+        let etc = self.dir.join(host);
+        self.hosts.insert(host, start("nedry", &["daemon", etc.to_str().unwrap()], 0));
+    }
+    pub fn stop_host(&mut self, host: &str) {
+        self.hosts.remove(host);
     }
 
     /// What a host's daemon has logged since it started.

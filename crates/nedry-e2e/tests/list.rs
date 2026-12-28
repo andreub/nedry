@@ -82,7 +82,7 @@ fn push_says_nothing_and_goes_only_to_known_services() {
         assert_eq!(subscribe(&w, ORIGIN, bad), 400, "{bad}");
     }
     assert_eq!(subscribe(&w, ORIGIN, &good), 200);
-    let file = std::fs::metadata(w.dir.join("push/push-key.pk8")).unwrap();
+    let file = std::fs::metadata(w.dir.join("data/push-key.pk8")).unwrap();
     assert_eq!(file.mode() & 0o777, 0o600);
 
     let asked = w.ask("host-a", &["--reason", "SECRET", "--", "echo", "SECRET"]);

@@ -294,8 +294,24 @@ pub struct EnrollmentAnswer {
 
 /// Short text to compare on the phone and on the terminal. It covers both keys and the credential.
 pub fn fingerprint(credential_id: &str, es256: &[u8], mldsa65: &[u8]) -> String {
-    let all: Vec<char> = hex(&sha256(&[credential_id.as_bytes(), es256, mldsa65])).chars().take(20).collect();
+    groups(&sha256(&[credential_id.as_bytes(), es256, mldsa65]))
+}
+
+/// Code of a new host, to compare on the host and on the hub. It covers its name and (the hash of) its token.
+pub fn host_code(name: &str, token_hash: &str) -> String {
+    groups(&sha256(&[b"nedry/v1/host\0", name.as_bytes(), b"\0", token_hash.as_bytes()]))
+}
+
+/// The first 80 bits, in five groups.
+fn groups(hash: &[u8]) -> String {
+    let all: Vec<char> = hex(hash).chars().take(20).collect();
     all.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// Names of hosts, approvers and devices.
+pub fn valid_name(word: &str) -> bool {
+    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    word.len() <= 40 && word.starts_with(|c: char| c.is_ascii_lowercase()) && word.chars().all(ok)
 }
 
 /// What the hub sends to a host through its stream.

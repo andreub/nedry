@@ -39,15 +39,18 @@ struct Report {
 #[derive(Clone)]
 pub struct Hub {
     client: Client,
+    /// Name of this host, and its code for the first time.
+    host: String,
+    code: String,
     sending: Arc<Slot>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
 }
 
 impl Hub {
-    pub fn new(client: Client) -> Self {
+    pub fn new(client: Client, host: String, code: String) -> Self {
         let (reports, queue) = channel::<Report>();
-        let hub = Hub { client, sending: Arc::default(), waiting: Arc::default(), reports };
+        let hub = Hub { client, host, code, sending: Arc::default(), waiting: Arc::default(), reports };
         let sender = hub.client.clone();
         // Reports have their own connection and order, so no command waits for them.
         std::thread::spawn(move || {
@@ -88,9 +91,26 @@ impl Hub {
     /// Receives answers for ever.
     pub fn listen(&self) {
         let mut wait = Duration::from_millis(100);
+        let mut told = false;
         loop {
             match self.listen_once() {
                 Ok(()) => wait = Duration::from_millis(100),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    // Not accepted yet, or removed. It asks again, so it starts to work as soon as the admin accepts it.
+                    let body = serde_json::json!({ "host": self.host }).to_string();
+                    let asked = post(&self.client, &self.sending, "/api/v1/hosts/join", &[], body.as_bytes());
+                    if !std::mem::replace(&mut told, true) {
+                        match asked {
+                            Ok(202) => eprintln!(
+                                "waiting for the hub to accept this host: nedry-hub host accept {} {}",
+                                self.host, self.code
+                            ),
+                            Ok(status) => eprintln!("the hub does not take new hosts ({status})"),
+                            Err(e) => eprintln!("hub: {e}"),
+                        }
+                    }
+                    wait = Duration::from_secs(2);
+                }
                 Err(e) => {
                     eprintln!("hub stream: {e}");
                     wait = wait.saturating_mul(2).min(Duration::from_secs(10));

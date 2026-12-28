@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nedry_approval::{Site, check_enrollment};
-use nedry_core::{Enrollment, EnrollmentAnswer, b64, fingerprint, random_id};
+use nedry_core::{Enrollment, EnrollmentAnswer, b64, fingerprint, random_id, valid_name};
 
 use crate::config::{self, KeyEntry};
 
@@ -41,13 +41,8 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-fn valid(word: &str) -> bool {
-    let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-    word.len() <= 40 && word.starts_with(|c: char| c.is_ascii_lowercase()) && word.chars().all(ok)
-}
-
 fn add(dir: &Path, name: &str, device: &str) -> Result<(), String> {
-    if !valid(name) || !valid(device) {
+    if !valid_name(name) || !valid_name(device) {
         return Err("names use lowercase letters, digits and hyphens".into());
     }
     if config::key_file(dir)?.get(name).is_some_and(|l| l.iter().any(|k| k.name == device)) {

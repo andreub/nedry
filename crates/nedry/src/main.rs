@@ -9,6 +9,7 @@ mod limiter;
 mod notifier;
 mod runner;
 
+use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -17,6 +18,19 @@ fn main() -> ExitCode {
         Some("daemon") => daemon::main(args.get(1).map_or("/etc/nedry", String::as_str)),
         Some("approver") => approver::main(args.get(1..).unwrap_or_default()),
         Some("notify") => notifier::main(args.get(1..).unwrap_or_default()),
+        Some("host") => {
+            match (|dir| config::host_code(&config::load(dir)?, dir))(Path::new(args.get(1).map_or("/etc/nedry", String::as_str)))
+            {
+                Ok(code) => {
+                    println!("{code}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
         Some("run") => cli::run(args.get(1..).unwrap_or_default()),
         _ => {
             eprintln!("{}", cli::USAGE);

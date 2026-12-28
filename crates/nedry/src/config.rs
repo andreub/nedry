@@ -27,6 +27,18 @@ pub struct Config {
     pub notify_socket: Option<String>,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub runner: Runner,
+}
+
+/// How commands start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runner {
+    #[default]
+    Systemd,
+    /// Children of the daemon. Only for containers without systemd.
+    Direct,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -72,8 +84,25 @@ pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, Str
     })
 }
 
+/// The first time, it creates it. It is never shown: the admin compares a code made from its hash.
 fn token(dir: &Path) -> Result<String, String> {
-    Ok(read_private(&dir.join("hub-token"))?.trim().to_owned())
+    let path = dir.join("hub-token");
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let token = nedry_core::random_id().ok_or("no randomness available")?;
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+        Ok(mut file) => {
+            file.write_all(token.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| fail(&e))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(fail(&e)),
+    }
+    let token = read_private(&path)?.trim().to_owned();
+    if token.len() < 32 { Err(fail(&"it is too short; delete it to create another")) } else { Ok(token) }
+}
+
+/// Code of this host, to compare when the hub accepts it.
+pub fn host_code(config: &Config, dir: &Path) -> Result<String, String> {
+    Ok(nedry_core::host_code(&config.host, &nedry_core::hex(&nedry_core::sha256(&[token(dir)?.as_bytes()]))))
 }
 
 pub fn policy(dir: &Path) -> Result<Policy, String> {

@@ -18,7 +18,7 @@ use nedry_core::{
 };
 use nedry_policy::{Decision, flags, refused_program};
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, Runner};
 use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
@@ -62,19 +62,24 @@ fn start(dir: &Path) -> Result<(), String> {
         return Err("must run as root".into());
     }
     let config = config::load(dir)?;
+    if config.runner == Runner::Systemd
+        && !(Path::new("/run/systemd/system").is_dir() && Path::new(runner::SYSTEMD_RUN).is_file())
+    {
+        return Err("systemd is not running here; see `runner` in nedryd.yaml".into());
+    }
     // A broken file stops the start, instead of the first request.
     config::policy(dir)?;
     config::approvers(dir)?;
     let requesters = config::requesters(dir)?;
 
-    let hub = Hub::new(config::hub_client(&config, dir)?);
+    let hub = Hub::new(config::hub_client(&config, dir)?, config.host.clone(), config::host_code(&config, dir)?);
     let run_dir = PathBuf::from(&config.run_dir);
     let make =
         |name: &str, mode| DirBuilder::new().recursive(true).mode(mode).create(run_dir.join(name)).map_err(|e| e.to_string());
     make("", 0o711)?;
     make("r", 0o711)?;
-    let _ = std::fs::remove_dir_all(run_dir.join("jobs"));
     make("jobs", 0o700)?;
+    runner::clean(&run_dir.join("jobs"), Duration::from_secs(config.limits.command_seconds));
 
     let notifier = Notifier::new(config.notify_socket.clone());
     let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default() });
@@ -212,7 +217,7 @@ impl Daemon {
         self.hub.report(&id, "running", None);
         tell(EventKind::Running);
         let jobs = Path::new(&self.config.run_dir).join("jobs");
-        let exit = runner::run(&job, &jobs, Duration::from_secs(limits.command_seconds), |err, bytes| {
+        let exit = runner::run(&job, self.config.runner, &jobs, Duration::from_secs(limits.command_seconds), |err, bytes| {
             cli.send(&CliEvent::Output { err, data: b64(bytes) });
         });
         audit("done", &self.config.host, who, serde_json::json!({ "id": id, "exit": exit }));
