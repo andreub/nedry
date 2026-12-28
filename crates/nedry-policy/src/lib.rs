@@ -7,6 +7,9 @@ use std::path::Path;
 use nedry_core::{Ask, Step, valid_user};
 use serde::Deserialize;
 
+mod diff;
+pub use diff::{Change, What, changes};
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
