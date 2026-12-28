@@ -368,7 +368,7 @@ fn one_passkey_for_every_host() {
     b.shot("7-settings");
     b.click(".passkey button");
     b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
-    assert!(b.text(".passkey").contains("every host") && b.text(".passkey").contains("the only one"));
+    assert!(b.text(".passkey").contains("every host") && b.text(".passkey").contains("Works on host-a, host-b"));
     b.shot("7-remove");
     // Without the face or the finger, nothing happens.
     b.act(json!({ "op": "refuseOnce" }));
@@ -380,6 +380,66 @@ fn one_passkey_for_every_host() {
     assert!(b.text(".gone").contains("No host accepts it any more"));
     b.shot("7-removed");
     assert!(!w.passkeys_on("host-a").contains("my-phone") && !w.passkeys_on("host-b").contains("my-phone"));
+}
+
+/// Changing the passkey without the terminals, and never being left out.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_settings_say_where_nobody_can_approve() {
+    let w = with_list();
+    for host in ["host-a", "host-b"] {
+        std::fs::write(w.dir.join(host).join("approvers.yaml"), "{}\n").unwrap();
+    }
+    let mut b = Browser::new(&w, "en-GB", true);
+    enroll(&w, &mut b);
+    let start = std::time::Instant::now();
+    while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[]}"#) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(14));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    b.open("/settings");
+    let nobody = b.text(".host.nobody");
+    assert!(nobody.contains("host-b") && nobody.contains("No passkey"), "{nobody}");
+    assert!(nobody.contains("sudo nedry approver add admin"), "{nobody}");
+    // The only one of host-a has no button to remove it, and says why.
+    assert!(b.text(".passkey").contains("You cannot remove it: it is the only one on host-a"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 0);
+    b.shot("9-nobody");
+
+    // Another one, that the first one accepts.
+    let second = SoftKey::new();
+    assert_eq!(w.register(&second), 200);
+    b.open("/settings");
+    let new = ".passkey:nth-of-type(2)";
+    assert!(b.text(new).contains("No host accepts it yet"));
+    b.click(&format!("{new} button"));
+    b.act(json!({ "op": "has", "at": new, "text": "able to approve on host-a" }));
+    b.shot("9-use-also");
+    b.act(json!({ "op": "refuseOnce" }));
+    b.click(&format!("{new} button"));
+    b.act(json!({ "op": "has", "at": new, "text": "was not used" }));
+    assert!(!w.passkeys_on("host-a").contains("my-phone-2"));
+    b.click(&format!("{new} button"));
+    b.act(json!({ "op": "has", "at": new, "text": "Works on host-a" }));
+    assert!(w.passkeys_on("host-a").contains("my-phone-2"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 2, "now both can go");
+
+    // Without host-b, only host-a is there.
+    b.click(".host.nobody button");
+    b.act(json!({ "op": "has", "at": ".host.nobody", "text": "until you add it again" }));
+    b.click(".host.nobody button");
+    b.act(json!({ "op": "gone", "at": ".host.nobody" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".host" })), 1);
+    b.click(".host summary");
+    b.act(json!({ "op": "has", "at": ".host[open]", "text": "Approved with the passkey of my-phone, my-phone" }));
+    b.shot("9-host");
+
+    b.click(".passkey button");
+    b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
+    b.click(".passkey button");
+    b.act(json!({ "op": "has", "at": ".gone", "text": "No host accepts it any more" }));
+    assert_eq!(w.passkeys_on("host-a").lines().count(), 1);
+    b.no_problems();
 }
 
 /// The hub restarts while the pages are open on the phone.

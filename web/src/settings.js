@@ -1,6 +1,6 @@
 // The settings: notifications of this device, the hosts and the passkeys.
 import { T } from './texts.js';
-import { passkeyList } from './passkey.js';
+import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
 import { bar, card, el, post, safe, section, small, title } from './ui.js';
 
@@ -67,7 +67,6 @@ async function notifications(key) {
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
   app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))),
-    section(T.hosts, ...(data.hosts.length ? data.hosts.map((h) => card('row host', el('span', {}, ...safe(h.name)), el('span', {}, h.connected ? T.connected : T.notConnected))) : [small(T.noHosts)])),
-    passkeyList(data.passkeys, data.removals),
+    hostList(data.hosts, data.passkeys), passkeyList(data.passkeys, data.removals, data.hosts),
     section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))));
 }

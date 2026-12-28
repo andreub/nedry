@@ -6,9 +6,10 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, Removal};
+use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage};
 use nedry_http::{Client, Connection};
 
+use crate::approver::Trusted;
 use crate::limiter::lock;
 
 /// The hub sends an empty line every 10 s, so a longer silence means a dead connection.
@@ -88,15 +89,15 @@ impl Hub {
         let _ = self.reports.send(Report { id: id.to_owned(), state, exit });
     }
 
-    /// Receives answers for ever. `forget` checks and does the removal of a passkey, and says if it is not here any more.
-    pub fn listen(&self, forget: &dyn Fn(&Removal) -> bool) {
+    /// Receives answers for ever, and the signed orders about the passkeys of this host.
+    pub fn listen(&self, trusted: &Trusted) {
         let mut wait = Duration::from_millis(100);
         let mut told = false;
         // The same error is written once, or a hub that is down for a day would fill the log.
         let mut last = String::new();
         let mut started = true;
         loop {
-            match self.listen_once(&mut started, forget) {
+            match self.listen_once(&mut started, trusted) {
                 Ok(()) => {
                     wait = Duration::from_millis(100);
                     last.clear();
@@ -130,9 +131,20 @@ impl Hub {
         }
     }
 
+    /// Which passkeys this host trusts, when it changes: also from the terminal. A hub that is older does not mind.
+    fn tell_held(&self, trusted: &Trusted, told: &mut Option<Vec<String>>) -> Result<()> {
+        let Ok(ids) = trusted.ids() else { return Ok(()) };
+        if told.as_ref() != Some(&ids) {
+            let body = serde_json::to_vec(&ids).map_err(Error::other)?;
+            post(&self.client, &self.sending, "/api/v1/passkeys/held", &[], &body)?;
+            *told = Some(ids);
+        }
+        Ok(())
+    }
+
     /// `Ok` if the stream worked for a while and then ended.
     /// `started` is true until the hub knows that this process is new, and that what it had before is over.
-    fn listen_once(&self, started: &mut bool, forget: &dyn Fn(&Removal) -> bool) -> Result<()> {
+    fn listen_once(&self, started: &mut bool, trusted: &Trusted) -> Result<()> {
         let path = if *started { "/api/v1/stream?started=true" } else { "/api/v1/stream" };
         let mut stream = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
         *started = false;
@@ -141,8 +153,11 @@ impl Hub {
         for (bytes, credentials) in pending {
             self.send_request(&bytes, &credentials)?;
         }
+        let mut told = None;
+        self.tell_held(trusted, &mut told)?;
         while let Ok(line) = stream.read_line() {
             if line.is_empty() {
+                self.tell_held(trusted, &mut told)?;
                 // Keeps the other connection open too, so that a request never waits for a new one.
                 post(&self.client, &self.sending, "/api/v1/ping", &[], b"")?;
                 continue;
@@ -151,8 +166,24 @@ impl Hub {
                 Ok(HubMessage::Assertion { id, assertion }) => (id, Answer::Assertion(Box::new(assertion))),
                 Ok(HubMessage::Denied { id }) => (id, Answer::Denied),
                 Ok(HubMessage::Forget { removal }) => {
-                    let body = serde_json::json!({ "id": removal.id, "done": forget(&removal) }).to_string();
+                    let done = trusted.forget(&removal);
+                    match &done {
+                        Ok(Some(who)) => eprintln!("a passkey was removed, signed on the phone: {who}"),
+                        Ok(None) => {}
+                        Err(e) => eprintln!("a passkey was not removed: {e}"),
+                    }
+                    self.tell_held(trusted, &mut told)?;
+                    let body = serde_json::json!({ "id": removal.id, "done": done.is_ok() }).to_string();
                     post(&self.client, &self.sending, "/api/v1/passkeys/forgotten", &[], body.as_bytes())?;
+                    continue;
+                }
+                Ok(HubMessage::Trust { endorsement }) => {
+                    match trusted.accept(&endorsement) {
+                        Ok(Some(who)) => eprintln!("a passkey was added, signed on the phone: {who}"),
+                        Ok(None) => {}
+                        Err(e) => eprintln!("a passkey was not added: {e}"),
+                    }
+                    self.tell_held(trusted, &mut told)?;
                     continue;
                 }
                 Err(_) => continue,

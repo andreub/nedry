@@ -82,7 +82,7 @@ sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
 
-The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`.
+The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
 
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 

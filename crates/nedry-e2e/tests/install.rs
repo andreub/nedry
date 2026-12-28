@@ -155,8 +155,13 @@ fn a_host_from_nothing_to_nothing() {
     // The service, with everything that systemd forbids it, can forget a passkey that was removed on the phone.
     assert!(ok("nedry approver list").contains("my-phone"));
     let pid = main_pid();
+    assert_eq!(w.forget(&w.key.id, &w.key), 409, "it is the only one");
+    let second = nedry_testkey::SoftKey::new();
+    assert_eq!(w.register(&second), 200);
+    assert!(w.endorse(&second, &w.key).1.contains(&"host-c".to_owned()));
     assert_eq!(w.forget(&w.key.id, &w.key), 200);
-    assert!(!ok("nedry approver list").contains("my-phone"));
+    assert_eq!(ok("nedry approver list").lines().count(), 1);
+    assert!(ok("nedry approver list").contains("my-phone-2"));
     assert_eq!((main_pid(), ok("stat -c '%a %u' /etc/nedry/approvers.yaml").trim()), (pid, "600 0"));
 
     refused("echo no | nedry uninstall", "Nothing was removed");

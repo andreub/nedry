@@ -11,11 +11,14 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use nedry_core::{hex, host_code, sha256, valid_name};
+use nedry_approval::{Site, check_host_removal};
+use nedry_core::{HostRemoval, hex, host_code, sha256, valid_name};
 use serde::{Deserialize, Serialize};
 
 use crate::history::What;
 use crate::identity::Peer;
+use crate::list::from_our_page;
+use crate::passkeys::seen_by_the_browser;
 use crate::push::write_private;
 use crate::{Hub, Shared, lock};
 
@@ -159,13 +162,33 @@ impl Hosts {
 pub struct Shown {
     pub name: String,
     connected: bool,
+    /// The IDs of the passkeys that it trusts, if it has said so.
+    passkeys: Option<Vec<String>>,
 }
 
 impl Hub {
     pub fn known_hosts(&self) -> Vec<Shown> {
         let names: Vec<String> = lock(&self.hosts.known).keys().cloned().collect();
         let streams = lock(&self.streams);
-        names.into_iter().map(|name| Shown { connected: streams.get(&name).is_some_and(|s| !s.is_closed()), name }).collect()
+        names
+            .into_iter()
+            .map(|name| Shown {
+                connected: streams.get(&name).is_some_and(|s| !s.is_closed()),
+                passkeys: self.held.of(&name),
+                name,
+            })
+            .collect()
+    }
+
+    /// `from` is the device where somebody did it, if it was not here.
+    fn remove_host(&self, name: &str, from: &str) -> Result<String, String> {
+        let done = self.hosts.remove(name)?;
+        lock(&self.streams).remove(name);
+        self.removals.without(name);
+        self.held.without(name);
+        self.hosts.removed.notify_waiters();
+        self.note(What::HostRemoved, name, from);
+        Ok(done)
     }
 
     /// The host that owns the token, if it calls from its own device.
@@ -198,6 +221,35 @@ impl Hub {
 #[serde(deny_unknown_fields)]
 pub struct Join {
     host: String,
+}
+
+/// Somebody removes a host from the settings. It needs a passkey that the host trusts. If it trusts none of the ones that
+/// are here, any of them is good: nobody can approve anything there, and this is how it gets in again.
+pub async fn remove(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(removal): Json<HostRemoval>,
+) -> StatusCode {
+    if !from_our_page(&headers) {
+        return StatusCode::FORBIDDEN;
+    }
+    let Ok(here) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
+    let (origin, rp_id) = seen_by_the_browser(&headers);
+    let by = &removal.by;
+    let Some((_, signer)) = hub.passkeys.find(&by.assertion.credential_id) else { return StatusCode::FORBIDDEN };
+    let same_keys = (&signer.es256, &signer.mldsa65) == (&by.es256, &by.mldsa65);
+    if !same_keys || check_host_removal(&removal, &Site { origin: &origin, rp_id: &rp_id }).is_err() {
+        return StatusCode::FORBIDDEN;
+    }
+    let held = hub.held.of(&removal.host).unwrap_or_default();
+    if held.iter().any(|id| hub.passkeys.find(id).is_some()) && !held.contains(&by.assertion.credential_id) {
+        return StatusCode::FORBIDDEN;
+    }
+    match hub.remove_host(&removal.host, &here.name) {
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::NOT_FOUND,
+    }
 }
 
 /// A host that is not known asks to be accepted. It gets nothing until then.
@@ -237,12 +289,7 @@ pub fn admin(hub: Arc<Hub>, data: &Path) -> std::io::Result<()> {
                 ["accept", name, code @ ..] => {
                     hub.hosts.accept(name, &code.concat()).inspect(|_| hub.note(What::HostAdded, name, ""))
                 }
-                ["remove", name] => hub.hosts.remove(name).inspect(|_| {
-                    lock(&hub.streams).remove(*name);
-                    hub.removals.without(name);
-                    hub.hosts.removed.notify_waiters();
-                    hub.note(What::HostRemoved, name, "");
-                }),
+                ["remove", name] => hub.remove_host(name, ""),
                 ["passkey", "list"] => Ok(hub.list_passkeys()),
                 ["passkey", "remove", id] => hub.drop_passkey(id),
                 _ => Err(USAGE.into()),

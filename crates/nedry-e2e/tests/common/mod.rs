@@ -397,6 +397,19 @@ impl World {
         client.send_with(&mut conn, "POST", path, &[("Origin", origin)], &body, 1 << 20).unwrap().status
     }
 
+    /// The hosts that took `new`, accepted by `by`.
+    pub fn endorse(&self, new: &SoftKey, by: &SoftKey) -> (u16, Vec<String>) {
+        let client = self.client(None);
+        let mut conn = client.connect(Duration::from_secs(10)).unwrap();
+        let body = serde_json::to_vec(&endorsement(new, by, now())).unwrap();
+        let path = "/api/v1/passkeys/trust";
+        let answer = client.send_with(&mut conn, "POST", path, &[("Origin", ORIGIN)], &body, 1 << 20).unwrap();
+        (answer.status, serde_json::from_slice(&answer.body).unwrap_or_default())
+    }
+    pub fn remove_host(&self, host: &str, key: &SoftKey) -> u16 {
+        self.post(ORIGIN, "/api/v1/hosts/remove", &host_removal(host, key, now()))
+    }
+
     /// Creates that passkey on the hub.
     pub fn register(&self, key: &SoftKey) -> u16 {
         self.post(ORIGIN, "/api/v1/passkeys", &key.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME))
@@ -589,6 +602,24 @@ impl Platform {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// `by` accepts `new` on its hosts.
+pub fn endorsement(new: &SoftKey, by: &SoftKey, at: u64) -> nedry_core::Endorsement {
+    let passkey = new.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME);
+    let mut order = nedry_core::Endorsement { by: passkey.clone(), passkey, device: "tablet".into(), at };
+    order.by = by.prove(nedry_core::TRUST_CONTEXT, order.text(NAME).as_bytes(), ORIGIN, NAME);
+    order
+}
+
+pub fn host_removal(host: &str, key: &SoftKey, at: u64) -> nedry_core::HostRemoval {
+    let text = format!("{NAME}\n{host}\n{at}");
+    let by = key.prove(nedry_core::REMOVE_HOST_CONTEXT, text.as_bytes(), ORIGIN, NAME);
+    nedry_core::HostRemoval { host: host.into(), at, by }
 }
 
 /// A signed order to remove `id`.

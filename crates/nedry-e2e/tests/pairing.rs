@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::*;
 use nedry_core::{ENROLL_CONTEXT, NewPasskey, Paired, Pairing, b64, hex, sha256, unb64};
-use nedry_testkey::SoftKey;
+use nedry_testkey::{Forge, SoftKey};
 
 fn world() -> World {
     let w = World::with(Setup { list: true, ..Setup::default() });
@@ -99,6 +99,8 @@ fn the_history_says_who_came_in_and_from_where() {
     assert!(!page(&w, "/").contains(r#""what":"host-trusts""#), "one that was refused is not there");
     assert_eq!(w.pair(&terminal.secret, &w.key), 200);
     assert!(terminal.end().0);
+    let second = SoftKey::new();
+    assert_eq!((w.register(&second), w.endorse(&second, &w.key)), (200, (200, vec!["host-a".to_owned()])));
     assert_eq!(w.forget(&w.key.id, &w.key), 200);
     let whole = |w: &World| {
         let text = page(w, "/");
@@ -107,7 +109,7 @@ fn the_history_says_who_came_in_and_from_where() {
         assert!(text.contains(r#""what":"host-trusts","name":"host-a","from":"my-phone""#), "{text}");
     };
     whole(&w);
-    assert!(page(&w, "/settings").contains(r#"{"name":"host-a","connected":true}"#));
+    assert!(page(&w, "/settings").contains(r#"{"name":"host-a","connected":true,"passkeys":["#));
     w.stop_host("host-b");
     // It survives a restart, and a broken file does not stop the hub.
     w.stop_hub();
@@ -457,14 +459,156 @@ fn a_removed_passkey_stops_working_on_every_host() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(pinned(&w, "host-b").contains(&second.id));
-    // The last one too. Then the terminal adds a new one, without asking for "another".
-    assert_eq!(w.forget(&second.id, &second), 200);
-    assert_eq!((pinned(&w, "host-a").matches("name:").count(), pinned(&w, "host-b").matches("name:").count()), (0, 0));
+    assert!(runs_with(&w, "host-b", &second));
+}
+
+/// Nobody is left out: the last passkey of a host only goes after another one is there. The terminal can always do it.
+#[test]
+fn the_last_passkey_of_a_host_cannot_be_removed() {
+    let mut w = world();
+    let second = SoftKey::new();
+    assert_eq!((w.register(&w.key), w.register(&second)), (200, 200));
+    for host in ["host-a", "host-b"] {
+        let terminal = Terminal::add(&w, host);
+        assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+        assert!(terminal.end().0);
+    }
+    assert_eq!(w.forget(&w.key.id, &w.key), 409, "the only one on both");
+    w.stop_host("host-b");
+    assert_eq!(w.endorse(&second, &w.key), (200, vec!["host-a".to_owned()]));
+    assert_eq!(w.forget(&w.key.id, &w.key), 409, "still the only one on the host that is off");
+    w.start_host("host-b");
+    wait_until("host-b is back", || screen(&w, "/settings").matches(r#""connected":true"#).count() == 2);
+    assert_eq!(w.endorse(&second, &w.key), (200, vec!["host-b".to_owned()]));
+    assert_eq!(w.forget(&w.key.id, &w.key), 200);
+    assert!(runs_with(&w, "host-a", &second) && runs_with(&w, "host-b", &second));
+    assert_eq!(w.forget(&second.id, &second), 409);
+
+    // Two orders in a row for a host that is off: the second one would leave it without any.
     let third = SoftKey::new();
-    assert_eq!(w.register(&third), 200);
-    let terminal = Terminal::add(&w, "host-a");
-    assert_eq!(w.pair(&terminal.secret, &third), 200);
+    assert_eq!((w.register(&third), w.endorse(&third, &second).1.len()), (200, 2));
+    // One more on host-a, so that only host-b is in danger.
+    let fourth = SoftKey::new();
+    assert_eq!(w.register(&fourth), 200);
+    let terminal = Terminal::another(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &fourth), 200);
     assert!(terminal.end().0);
+    w.stop_host("host-b");
+    assert_eq!(w.forget(&third.id, &third), 200);
+    assert_eq!(w.forget(&second.id, &second), 409);
+    w.start_host("host-b");
+    wait_until("host-b forgets the third", || !pinned(&w, "host-b").contains(&third.id));
+
+    // Root, on the terminal, can. The page says that nobody can approve there, and the terminal adds one again.
+    let etc = w.dir.join("host-a");
+    let mut said = String::new();
+    for line in w.passkeys_on("host-a").lines() {
+        let device = line.split('\t').nth(1).unwrap();
+        let words = ["approver", "remove", "admin", device, "--config", etc.to_str().unwrap()];
+        said = String::from_utf8(std::process::Command::new(binary("nedry")).args(words).output().unwrap().stdout).unwrap();
+    }
+    assert!(said.contains("nobody can approve"), "{said}");
+    let start = std::time::Instant::now();
+    while !screen(&w, "/settings").contains(r#"{"name":"host-a","connected":true,"passkeys":[]}"#) {
+        assert!(start.elapsed() < Duration::from_secs(14), "the hub does not know: {}", screen(&w, "/settings"));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &second), 200);
+    assert!(terminal.end().0 && runs_with(&w, "host-a", &second));
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn runs_with(w: &World, host: &str, key: &SoftKey) -> bool {
+    let asked = w.ask(host, &["--", "true"]);
+    let said_yes = w.answer(&asked.id, &key.sign(&w.look(&asked.id).1, ORIGIN, NAME, &Forge::default())) == 200;
+    asked.end().code == 0 && said_yes
+}
+
+/// One more passkey, accepted with one that the hosts trust.
+#[test]
+fn a_new_passkey_needs_one_that_the_host_trusts() {
+    let w = world();
+    let (second, thief) = (SoftKey::new(), SoftKey::new());
+    assert_eq!((w.register(&w.key), w.register(&thief)), (200, 200));
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0);
+    let send = |order: &nedry_core::Endorsement| w.post(ORIGIN, "/api/v1/passkeys/trust", order);
+    let before = pinned(&w, "host-a");
+
+    assert_eq!(w.endorse(&second, &w.key).0, 404, "it was not created on the hub");
+    assert_eq!(w.register(&second), 200);
+    assert_eq!(w.endorse(&thief, &thief), (200, vec![]), "it accepts itself");
+    let good = endorsement(&second, &w.key, now());
+    let evil = w.post("https://evil.example", "/api/v1/passkeys/trust", &good);
+    let mut other = good.clone();
+    other.passkey = endorsement(&thief, &thief, now()).passkey;
+    let mut later = good.clone();
+    later.at += 1;
+    let mut lie = endorsement(&thief, &thief, now());
+    lie.by.assertion.credential_id = w.key.id.clone();
+    (lie.by.es256, lie.by.mldsa65) = (b64(&w.key.es256_public()), b64(&w.key.mldsa65_public()));
+    let old = endorsement(&second, &w.key, now() - 400);
+    assert_eq!((evil, send(&other), send(&later), send(&lie), send(&old)), (403, 403, 403, 403, 403));
+    assert_eq!(pinned(&w, "host-a"), before);
+
+    assert_eq!(w.endorse(&second, &w.key), (200, vec!["host-a".to_owned()]));
+    assert!(pinned(&w, "host-a").contains(&second.id) && runs_with(&w, "host-a", &second));
+    assert_eq!(w.endorse(&second, &w.key), (200, vec![]), "it is there already");
+    assert!(!pinned(&w, "host-b").contains(&second.id), "that host trusts nobody, so it needs its terminal");
+}
+
+/// A host goes away with a passkey that it trusts, and comes back from its terminal.
+#[test]
+fn removing_a_host_and_adding_it_again() {
+    let w = world();
+    let thief = SoftKey::new();
+    assert_eq!((w.register(&w.key), w.register(&thief)), (200, 200));
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0);
+    let send = |origin: &str, order: &nedry_core::HostRemoval| w.post(origin, "/api/v1/hosts/remove", order);
+    let good = host_removal("host-a", &w.key, now());
+    let mut other = good.clone();
+    other.host = "host-b".into();
+    let mut lie = host_removal("host-a", &thief, now());
+    lie.by.assertion.credential_id = w.key.id.clone();
+    (lie.by.es256, lie.by.mldsa65) = (b64(&w.key.es256_public()), b64(&w.key.mldsa65_public()));
+    let old = host_removal("host-a", &w.key, now() - 400);
+    for order in [&host_removal("host-a", &thief, now()), &host_removal("host-a", &SoftKey::new(), now()), &other, &lie, &old] {
+        assert_eq!(send(ORIGIN, order), 403);
+    }
+    assert_eq!(send("https://evil.example", &good), 403);
+    assert_eq!(w.remove_host("nothing", &w.key), 404);
+    assert!(runs(&w, "host-a"));
+
+    let waiting = w.ask("host-a", &["--", "true"]);
+    let yes = w.sign(&waiting.id);
+    assert_eq!(w.remove_host("host-a", &w.key), 200);
+    let settings = screen(&w, "/settings");
+    assert!(!settings.contains(r#""name":"host-a""#) && settings.contains(r#""name":"host-b""#));
+    assert!(screen(&w, "/").contains(r#""what":"host-removed","name":"host-a","from":"my-phone""#));
+    assert_ne!(w.answer(&waiting.id, &yes), 200, "nothing can be approved there any more");
+    // It still trusts the passkey, so the same one brings it back.
+    let terminal = Terminal::add(&w, "host-a");
+    assert!([200, 208].contains(&w.pair(&terminal.secret, &w.key)));
+    assert!(terminal.end().0);
+    wait_until("it is connected", || screen(&w, "/settings").contains(r#"{"name":"host-a","connected":true,"passkeys":["#));
+    assert!(runs(&w, "host-a"));
+    // What was waiting on its terminal all this time goes on.
+    assert_eq!(w.answer(&waiting.id, &yes), 200);
+    assert_eq!(waiting.end().code, 0);
+
+    // Nobody can approve on host-b, so any passkey of the hub removes it.
+    assert_eq!(w.remove_host("host-b", &thief), 200);
 }
 
 /// A hacked hub sends orders to remove passkeys. The host only obeys the signature of a key that it has.
@@ -517,4 +661,8 @@ fn a_host_does_not_believe_the_hub_about_removals() {
     let order = good(&second.id, &w.key);
     send(&mut w, &order);
     assert!(!pinned(&w, "host-a").contains(&second.id) && pinned(&w, "host-a").contains(&w.key.id));
+    // Now it is the last one. Its signature is good, and even so the host keeps it.
+    let order = good(&w.key.id, &w.key);
+    send(&mut w, &order);
+    assert!(screen(&w, "/settings").contains(r#""refused":["host-a"]"#) && pinned(&w, "host-a").contains(&w.key.id));
 }

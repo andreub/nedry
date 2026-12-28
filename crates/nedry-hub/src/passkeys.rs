@@ -36,6 +36,7 @@ pub struct Shown {
     created_at: u64,
     fingerprint: String,
     es256: String,
+    mldsa65: String,
 }
 
 pub struct Passkeys {
@@ -63,6 +64,7 @@ impl Passkeys {
                 device: s.device.clone(),
                 created_at: s.created_at,
                 es256: s.passkey.es256.clone(),
+                mldsa65: s.passkey.mldsa65.clone(),
                 fingerprint: fingerprint(id, &bytes(&s.passkey.es256), &bytes(&s.passkey.mldsa65)),
             }
         };
@@ -147,6 +149,8 @@ pub async fn remove(
     let (origin, rp_id) = seen_by_the_browser(&headers);
     let (id, by) = (&removal.id, &removal.by);
     let mut name = String::new();
+    // The hosts say no too. This is to say it before anything changes.
+    let last = !hub.only_on(id).is_empty();
     let status = hub.passkeys.change(|all| {
         let place = |id: &str| all.iter().position(|s| s.passkey.assertion.credential_id == id);
         let target = place(id).ok_or(StatusCode::NOT_FOUND)?;
@@ -156,6 +160,9 @@ pub async fn remove(
         let site = Site { origin: &origin, rp_id: &rp_id };
         if !same_keys || target.created_at != removal.created_at || check_removal(&removal, &site).is_err() {
             return Err(StatusCode::FORBIDDEN);
+        }
+        if last {
+            return Err(StatusCode::CONFLICT);
         }
         name.clone_from(&target.device);
         all.retain(|s| s.passkey.assertion.credential_id != *id);

@@ -1035,7 +1035,14 @@ Being on the hub gives nothing: any device in `viewers` can create a passkey the
 - It is signed by **that passkey, or by an older one** of the same person (context `nedry/v1/forget`), so an unlocked phone in other hands is not enough. With any passkey, somebody could create theirs and remove the good one with it.
 - The hub only carries the order. **Each host checks it with the keys that it has**, removes the passkey and says so; a hub that lies cannot take a passkey away.
 - A host that is off does it when it connects. The page says which ones are left, and which ones refused and need it by hand.
-- If nobody can sign any more: `nedry-hub passkey remove ID` on the hub, and `sudo nedry approver remove NAME DEVICE` on each host, with immediate effect.
+- **The last passkey of a host never goes this way**, so nobody is left out: first another one has to be there. The host itself refuses, and the hub says it before anything changes, also when the host is off.
+- Root can always do it on the terminal: `sudo nedry approver remove NAME DEVICE` on the host, and `nedry-hub passkey remove ID` on the hub, with immediate effect.
+
+**Changing the passkey does not need the terminals.** Create another one on the hub, and in the settings use it on more hosts: a passkey that those hosts trust signs the new one (context `nedry/v1/trust`), and each connected host checks it and adds it for the same person. This gives nothing new to whoever has the old passkey, because it could already approve a command that does the same. The order is good for 5 minutes, so the hub cannot keep it and bring back later a passkey that was removed. A host that was off gets it by repeating the order.
+
+**Each host tells the hub which passkeys it trusts** (only their IDs), when it connects and when they change. With that the settings show where nobody can approve, and how to fix it. The hub cannot change anything with it.
+
+**Removing a host** from the settings takes the signature of a passkey that the host trusts (context `nedry/v1/remove-host`, 5 minutes). If it trusts none of the ones on the hub, any of them is good: nobody can approve anything there. The host keeps its passkeys and its policy, and comes back with `sudo nedry approver add NAME` on its terminal.
 
 The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
@@ -1066,7 +1073,7 @@ How the host knows that the answer is from its admin and not from the hub or som
 **What is left**: the page itself comes from the hub. One that is already compromised could serve a page that reads the secret and uses it for its own keys, so add hosts on a healthy hub. To check afterwards, compare the
 fingerprint of `sudo nedry approver list` between hosts. Somebody who sees the terminal within those 15 minutes also needs a device in `viewers`.
 
-`sudo nedry uninstall` removes everything from the host; the hub forgets it with `nedry-hub host remove HOST`.
+`sudo nedry uninstall` removes everything from the host; the hub forgets it from the settings, or with `nedry-hub host remove HOST`.
 
 Removing an approver, for example after losing a phone, **has to be done on every host**. The admin tool runs over SSH against a list of hosts and reports the ones it could not reach; the
 hub also stops offering that credential at once, but that is not the security boundary.

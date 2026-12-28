@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[dev-dependencies]
+nedry-testkey = { path = "../nedry-testkey" }
+
 [lints]
 workspace = true
 

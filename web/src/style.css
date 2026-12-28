@@ -112,6 +112,15 @@ button:disabled { opacity: .5; cursor: default; }
 .switch { flex: none; width: 56px; min-height: 34px; padding: 0; border: 0; border-radius: 17px; background: var(--soft); position: relative; }
 .switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 26px; height: 26px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .switch[aria-checked="true"] { background: var(--good); } .switch[aria-checked="true"]::after { transform: translateX(22px); }
+.host { margin-bottom: .5rem; }
+.host summary { display: flex; justify-content: space-between; gap: 1rem; cursor: pointer; list-style: none; min-height: 1.6rem; }
+.host summary::-webkit-details-marker { display: none; }
+.host .state { flex: none; color: var(--soft); }
+.host .state::after { content: ""; display: inline-block; width: .45rem; height: .45rem; margin: 0 .15rem .2rem .6rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.host[open] .state::after { transform: rotate(225deg); margin-bottom: 0; }
+.host.nobody .state { color: var(--bad); font-weight: 600; }
+.host > :not(summary) { margin-top: .6rem; }
+.command { display: block; user-select: all; overflow-wrap: anywhere; }
 .plain { width: 100%; margin-top: .8rem; color: inherit; }
 .plain + .small:not(:empty) { margin-top: .6rem; }
 @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }

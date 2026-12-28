@@ -18,6 +18,7 @@ use nedry_core::{
 };
 use nedry_policy::{Decision, can_enter, flags, refused_program};
 
+use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
 use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
@@ -85,7 +86,7 @@ fn start(dir: &Path) -> Result<(), String> {
     runner::clean(&run_dir.join("jobs"), Duration::from_secs(config.limits.command_seconds));
 
     let notifier = Notifier::new(config.notify_socket.clone());
-    let (origin, hub_name) = (config.origin.clone(), config.hub_name.clone());
+    let trusted = Trusted { dir: dir.to_owned(), origin: config.origin.clone(), hub_name: config.hub_name.clone() };
     let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default() });
     for (name, uid) in requesters {
         let listener =
@@ -94,20 +95,7 @@ fn start(dir: &Path) -> Result<(), String> {
         std::thread::spawn(move || daemon.accept(&listener, &Requester { uid, name }));
     }
     eprintln!("nedryd ready");
-    hub.listen(&|removal| {
-        let site = nedry_approval::Site { origin: &origin, rp_id: &hub_name };
-        match crate::approver::forget(dir, removal, &site) {
-            Ok(Some((approver, device))) => {
-                eprintln!("the passkey of {device} was removed from {approver}, signed on the phone");
-                true
-            }
-            Ok(None) => true,
-            Err(e) => {
-                eprintln!("a passkey was not removed: {e}");
-                false
-            }
-        }
-    });
+    hub.listen(&trusted);
     Ok(())
 }
 

@@ -578,6 +578,7 @@ dependencies = [
  "nedry-core",
  "nedry-http",
  "nedry-policy",
+ "nedry-testkey",
  "qrcode",
  "rustix",
  "serde",

@@ -1,10 +1,12 @@
 //! `nedry approver`: which passkeys this host accepts. Only for root, on the host itself.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nedry_approval::{Site, check_pairing, check_removal};
-use nedry_core::{MAX_MESSAGE_BYTES, Paired, Pairing, Removal, b64, fingerprint, random_id, unb64, valid_name};
+use nedry_approval::{PinnedKey, Site, check_endorsement, check_pairing, check_removal};
+use nedry_core::{
+    Endorsement, MAX_MESSAGE_BYTES, NewPasskey, Paired, Pairing, Removal, b64, fingerprint, random_id, unb64, valid_name,
+};
 
 use crate::config::{self, KeyEntry};
 
@@ -138,6 +140,9 @@ pub fn add(dir: &Path, name: &str, another: bool) -> Result<(), String> {
     let body = serde_json::json!({ "outcome": outcome }).to_string();
     let told = call("POST", &format!("/api/v1/pairings/{}/outcome", pairing.id), body.as_bytes());
     println!("{}", pinned?.0);
+    if let Ok(ids) = held(dir).and_then(|ids| serde_json::to_vec(&ids).map_err(|e| e.to_string())) {
+        let _ = call("POST", "/api/v1/passkeys/held", &ids);
+    }
     match told {
         Ok(answer) if answer.status == 200 => Ok(()),
         Ok(answer) => Err(format!("but the hub did not add this host ({}): run this again", answer.status)),
@@ -170,34 +175,86 @@ fn pin(
     }
     let list = keys.entry(name.to_owned()).or_default();
     let device = device_name(&paired.device, list);
-    list.push(KeyEntry {
-        name: device.clone(),
-        credential_id: key.credential_id,
-        es256_public_key: b64(&key.es256),
-        mldsa65_public_key: b64(&key.mldsa65),
-    });
+    list.push(entry(device.clone(), key));
     config::write_key_file(dir, &keys)?;
     Ok((format!("Added. {name} can approve on {} with the passkey of {device}.", config.host), true))
 }
 
-/// Somebody removed a passkey on the phone. The hub only carries it, so this host checks the signature with the keys that it
-/// has: of that passkey, or of an older one of the same person. `None` if it was not here.
-pub fn forget(dir: &Path, removal: &Removal, site: &Site) -> Result<Option<(String, String)>, String> {
-    let mut keys = config::key_file(dir)?;
-    let place = |list: &[KeyEntry], id: &str| list.iter().position(|k| k.credential_id == id);
-    let Some((owner, list, target)) = keys.iter_mut().find_map(|(n, l)| place(l, &removal.id).map(|t| (n.clone(), l, t))) else {
-        return Ok(None);
-    };
-    let by = &removal.by;
-    let signer = place(list, &by.assertion.credential_id).filter(|s| *s <= target).and_then(|s| list.get(s));
-    let signer = signer.ok_or("it is not signed by that passkey, nor by an older one of the same person")?;
-    if (&signer.es256_public_key, &signer.mldsa65_public_key) != (&by.es256, &by.mldsa65) {
-        return Err("the keys are not the ones of this host".into());
+/// The passkeys of this host, for the orders that somebody signed on the phone. The hub only carries them, so each one is
+/// checked with the keys that are here.
+pub struct Trusted {
+    pub dir: PathBuf,
+    pub origin: String,
+    pub hub_name: String,
+}
+
+type Place = (String, usize);
+
+/// The IDs of all the passkeys of this host.
+fn held(dir: &Path) -> Result<Vec<String>, String> {
+    Ok(config::key_file(dir)?.into_values().flatten().map(|k| k.credential_id).collect())
+}
+
+impl Trusted {
+    fn site(&self) -> Site<'_> {
+        Site { origin: &self.origin, rp_id: &self.hub_name }
     }
-    check_removal(removal, site).map_err(|e| format!("the signature is not good ({e:?})"))?;
-    let gone = list.remove(target);
-    config::write_key_file(dir, &keys)?;
-    Ok(Some((owner, gone.name)))
+
+    fn place(keys: &config::KeyFile, id: &str) -> Option<Place> {
+        keys.iter().find_map(|(owner, l)| l.iter().position(|k| k.credential_id == id).map(|at| (owner.clone(), at)))
+    }
+
+    /// Whose passkey signed it, if it is one of this host.
+    fn signer(keys: &config::KeyFile, by: &NewPasskey) -> Result<Place, String> {
+        let place = Self::place(keys, &by.assertion.credential_id).ok_or("it is not signed by a passkey of this host")?;
+        let pinned = keys.get(&place.0).and_then(|l| l.get(place.1));
+        if pinned.is_none_or(|k| (&k.es256_public_key, &k.mldsa65_public_key) != (&by.es256, &by.mldsa65)) {
+            return Err("the keys are not the ones of this host".into());
+        }
+        Ok(place)
+    }
+
+    pub fn ids(&self) -> Result<Vec<String>, String> {
+        held(&self.dir)
+    }
+
+    /// Removes a passkey, if that one signed it, or an older one of the same person. Never the last one: then nobody could
+    /// approve anything here. That is only for root, on the terminal. `None` if it was not here.
+    pub fn forget(&self, removal: &Removal) -> Result<Option<String>, String> {
+        let mut keys = config::key_file(&self.dir)?;
+        let Some((owner, target)) = Self::place(&keys, &removal.id) else { return Ok(None) };
+        let (person, signer) = Self::signer(&keys, &removal.by)?;
+        if person != owner || signer > target {
+            return Err("it is not signed by that passkey, nor by an older one of the same person".into());
+        }
+        check_removal(removal, &self.site()).map_err(|e| format!("the signature is not good ({e:?})"))?;
+        if keys.values().map(Vec::len).sum::<usize>() < 2 {
+            return Err("it is the last one, and nobody could approve anything here".into());
+        }
+        let list = keys.get_mut(&owner).ok_or("no such approver")?;
+        let gone = list.remove(target);
+        config::write_key_file(&self.dir, &keys)?;
+        Ok(Some(format!("{owner}, {}", gone.name)))
+    }
+
+    /// Accepts one more passkey for the same person that signed it. `None` if it was here.
+    pub fn accept(&self, order: &Endorsement) -> Result<Option<String>, String> {
+        let mut keys = config::key_file(&self.dir)?;
+        let (owner, _) = Self::signer(&keys, &order.by)?;
+        let new = check_endorsement(order, &self.site()).map_err(|e| format!("the signature is not good ({e:?})"))?;
+        if Self::place(&keys, &new.credential_id).is_some() {
+            return Ok(None);
+        }
+        let list = keys.get_mut(&owner).ok_or("no such approver")?;
+        let device = device_name(&order.device, list);
+        list.push(entry(device.clone(), new));
+        config::write_key_file(&self.dir, &keys)?;
+        Ok(Some(format!("{owner}, {device}")))
+    }
+}
+
+fn entry(name: String, key: PinnedKey) -> KeyEntry {
+    KeyEntry { name, credential_id: key.credential_id, es256_public_key: b64(&key.es256), mldsa65_public_key: b64(&key.mldsa65) }
 }
 
 fn list(dir: &Path) -> Result<(), String> {
@@ -221,12 +278,19 @@ fn remove(dir: &Path, name: &str, device: &str) -> Result<(), String> {
     }
     config::write_key_file(dir, &keys)?;
     println!("Removed. It takes effect at once on this host; repeat it on the others.");
+    if keys.values().all(Vec::is_empty) {
+        println!("It was the last one: nobody can approve anything here until you run nedry approver add {name}");
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
+    use nedry_core::{ENROLL_CONTEXT, TRUST_CONTEXT};
+    use nedry_testkey::SoftKey;
 
     #[test]
     fn names_from_the_hub_are_harmless() {
@@ -248,5 +312,59 @@ mod tests {
         }
         assert!(valid_name(&device_name(&"x".repeat(500), &[])));
         assert_eq!(device_name("phone", &[entry("phone"), entry("phone-2")]), "phone-3");
+    }
+
+    const ORIGIN: &str = "https://hub.example.net";
+    const NAME: &str = "hub.example.net";
+
+    fn order(new: &SoftKey, by: &SoftKey, at: u64) -> Endorsement {
+        let passkey = new.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME);
+        let mut order = Endorsement { by: passkey.clone(), passkey, device: "tablet".into(), at };
+        order.by = by.prove(TRUST_CONTEXT, order.text(NAME).as_bytes(), ORIGIN, NAME);
+        order
+    }
+
+    /// A hacked hub can send any order. Only the signature of a passkey of this host counts.
+    #[test]
+    fn the_hub_cannot_add_a_passkey() {
+        let (key, thief) = (SoftKey::new(), SoftKey::new());
+        let dir = std::env::temp_dir().join(format!("nedry-orders-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = PinnedKey {
+            approver: String::new(),
+            credential_id: key.id.clone(),
+            es256: key.es256_public(),
+            mldsa65: key.mldsa65_public(),
+        };
+        let keys = [("admin".to_owned(), vec![entry("phone".into(), good)])].into_iter().collect();
+        config::write_key_file(&dir, &keys).unwrap();
+        let trusted = Trusted { dir: dir.clone(), origin: ORIGIN.into(), hub_name: NAME.into() };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+
+        let mut keys_too = order(&thief, &thief, now);
+        keys_too.by.assertion.credential_id = key.id.clone();
+        (keys_too.by.es256, keys_too.by.mldsa65) = (b64(&key.es256_public()), b64(&key.mldsa65_public()));
+        let mut swapped = order(&SoftKey::new(), &key, now);
+        swapped.passkey = order(&thief, &thief, now).passkey;
+        let mut unproven = order(&thief, &key, now);
+        unproven.passkey.assertion.es256 = order(&SoftKey::new(), &key, now).passkey.assertion.es256;
+        let mut other_use = order(&thief, &key, now);
+        other_use.by = key.prove(ENROLL_CONTEXT, other_use.text(NAME).as_bytes(), ORIGIN, NAME);
+        for (name, bad) in [
+            ("signed by itself", order(&thief, &thief, now)),
+            ("with the public keys of the good one", keys_too),
+            ("not the one that was signed", swapped),
+            ("too old", order(&thief, &key, now - 400)),
+            ("from the future", order(&thief, &key, now + 400)),
+            ("it does not prove that it works", unproven),
+            ("signed for something else", other_use),
+        ] {
+            assert!(trusted.accept(&bad).is_err(), "{name}");
+            assert_eq!(trusted.ids().unwrap(), std::slice::from_ref(&key.id), "{name}");
+        }
+        assert_eq!(trusted.accept(&order(&thief, &key, now)).unwrap().as_deref(), Some("admin, tablet"));
+        assert_eq!(trusted.accept(&order(&thief, &key, now)).unwrap(), None);
+        assert_eq!(trusted.ids().unwrap(), [key.id.clone(), thief.id.clone()]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

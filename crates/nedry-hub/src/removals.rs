@@ -76,6 +76,11 @@ impl Removals {
             .collect()
     }
 
+    /// That passkey is on its way out of that host.
+    pub fn leaving(&self, id: &str, host: &str) -> bool {
+        lock(&self.all).iter().any(|p| p.removal.id == id && p.hosts.get(host) == Some(&false))
+    }
+
     /// That host is not here any more, so nobody will ask it.
     pub fn without(&self, host: &str) {
         self.change(|all| all.iter_mut().for_each(|p| p.hosts.retain(|h, _| h != host)));
@@ -84,7 +89,7 @@ impl Removals {
     /// Sends to a host what it has not done yet.
     pub fn send(&self, host: &str, stream: &Sender<axum::body::Bytes>) {
         for p in lock(&self.all).iter().filter(|p| p.hosts.get(host) == Some(&false)) {
-            if let Ok(mut line) = serde_json::to_vec(&HubMessage::Forget { removal: p.removal.clone() }) {
+            if let Ok(mut line) = serde_json::to_vec(&HubMessage::Forget { removal: Box::new(p.removal.clone()) }) {
                 line.push(b'\n');
                 let _ = stream.try_send(line.into());
             }

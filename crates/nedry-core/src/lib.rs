@@ -13,6 +13,10 @@ pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
+pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
+pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
+/// Orders that say when they were signed are good for this long, before and after (seconds).
+pub const ORDER_SECONDS: u64 = 300;
 pub const REQUEST_SECONDS: u64 = 300;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -381,13 +385,53 @@ impl Removal {
     }
 }
 
+/// Somebody accepts one more passkey on the hosts that trust theirs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endorsement {
+    /// The new one, as it was created: with its own signatures, which prove that it works.
+    pub passkey: NewPasskey,
+    /// Name of the device that created it. Only to tell them apart.
+    #[serde(default)]
+    pub device: String,
+    /// When it was signed, so that nobody can use it later to bring back a passkey that was removed.
+    pub at: u64,
+    /// The passkey that says so.
+    pub by: NewPasskey,
+}
+
+impl Endorsement {
+    /// The bytes that the passkey signs.
+    pub fn text(&self, hub: &str) -> String {
+        let new = &self.passkey;
+        [hub, &new.assertion.credential_id, &new.es256, &new.mldsa65, &self.at.to_string()].join("\n")
+    }
+}
+
+/// Somebody removes a host from the hub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostRemoval {
+    pub host: String,
+    pub at: u64,
+    pub by: NewPasskey,
+}
+
+impl HostRemoval {
+    /// The bytes that the passkey signs.
+    pub fn text(&self, hub: &str) -> String {
+        [hub, &self.host, &self.at.to_string()].join("\n")
+    }
+}
+
 /// What the hub sends to a host through its stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HubMessage {
     Assertion { id: String, assertion: Assertion },
     Denied { id: String },
-    Forget { removal: Removal },
+    Forget { removal: Box<Removal> },
+    Trust { endorsement: Box<Endorsement> },
 }
 
 /// What the daemon sends to the CLI, one JSON object per line.
