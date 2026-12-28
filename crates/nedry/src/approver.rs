@@ -116,6 +116,7 @@ pub fn add(dir: &Path, name: &str) -> Result<(), String> {
         credential_id: key.credential_id,
         es256_public_key: b64(&key.es256),
         mldsa65_public_key: b64(&key.mldsa65),
+        policy: false,
     });
     config::write_key_file(dir, &keys)?;
     println!("Added. {name} can approve on {} with the passkey of {device}.", config.host);
@@ -157,6 +158,7 @@ mod tests {
             credential_id: String::new(),
             es256_public_key: String::new(),
             mldsa65_public_key: String::new(),
+            policy: false,
         };
         for (raw, name) in [
             ("iphone17", "iphone17"),

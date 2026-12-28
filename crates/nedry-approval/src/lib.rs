@@ -3,7 +3,8 @@
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
-    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, NewPasskey, PAIR_CONTEXT, PendingRequest, Request, challenge, sha256, unb64,
+    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, NewPasskey, PAIR_CONTEXT, POLICY_CONTEXT, PendingPolicy, PendingRequest,
+    PolicyChange, Request, challenge, sha256, unb64,
 };
 use serde::Deserialize;
 
@@ -18,6 +19,8 @@ pub struct PinnedKey {
     /// Uncompressed P-256 point, 65 bytes.
     pub es256: Vec<u8>,
     pub mldsa65: Vec<u8>,
+    /// It may also sign policies. Only root on the host gives it.
+    pub policy: bool,
 }
 
 pub struct Site<'a> {
@@ -30,6 +33,8 @@ pub enum Reject {
     Expired,
     UnknownCredential,
     ApproverNotAllowed,
+    /// The files of the host changed while it was waiting.
+    Outdated,
     ClientData,
     AuthenticatorData,
     Es256,
@@ -85,6 +90,46 @@ pub fn authorize(
     Ok(AuthorizedRequest { request: pending.into_request(), by })
 }
 
+/// A policy that somebody with the permission signed for this host. Only this crate can create it.
+#[derive(Debug)]
+pub struct AuthorizedPolicy {
+    change: PolicyChange,
+    by: String,
+}
+
+impl AuthorizedPolicy {
+    pub fn change(&self) -> &PolicyChange {
+        &self.change
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+/// `active` is the hash of the files in force now, from [`PolicyChange::hash`].
+pub fn authorize_policy(
+    pending: PendingPolicy,
+    answer: &Assertion,
+    site: &Site,
+    pinned: &[PinnedKey],
+    active: &str,
+    now: u64,
+) -> Result<AuthorizedPolicy, Reject> {
+    if now >= pending.change().expires_at {
+        return Err(Reject::Expired);
+    }
+    if pending.change().replaces != active {
+        return Err(Reject::Outdated);
+    }
+    let key = pinned.iter().find(|k| k.credential_id == answer.credential_id).ok_or(Reject::UnknownCredential)?;
+    if !key.policy {
+        return Err(Reject::ApproverNotAllowed);
+    }
+    verify(POLICY_CONTEXT, pending.bytes(), answer, site, key)?;
+    let by = format!("signature:{}:{}", key.approver, key.credential_id);
+    Ok(AuthorizedPolicy { change: pending.into_change(), by })
+}
+
 /// Checks both signatures over `bytes`, made by the same passkey.
 fn verify(context: &[u8], bytes: &[u8], answer: &Assertion, site: &Site, key: &PinnedKey) -> Result<(), Reject> {
     let client_data = unb64(&answer.client_data).ok_or(Reject::ClientData)?;
@@ -134,6 +179,7 @@ fn self_signed(context: &[u8], bytes: &[u8], answer: &NewPasskey, approver: &str
         credential_id: answer.assertion.credential_id.clone(),
         es256: unb64(&answer.es256).ok_or(Reject::Es256)?,
         mldsa65: unb64(&answer.mldsa65).ok_or(Reject::MlDsa65)?,
+        policy: false,
     };
     if unb64(&key.credential_id).is_none_or(|id| id.len() < 16 || id.len() > 1023) {
         return Err(Reject::UnknownCredential);
@@ -169,6 +215,7 @@ mod tests {
             credential_id: key.id.clone(),
             es256: key.es256_public(),
             mldsa65: key.mldsa65_public(),
+            policy: false,
         }
     }
     fn try_with(key: &SoftKey, forge: Forge, now: u64) -> Result<AuthorizedRequest, Reject> {
@@ -283,6 +330,64 @@ mod tests {
         assert_eq!(check_pairing("host-b", &good, "admin", &site).unwrap_err(), Reject::ClientData);
         let other_use = key.prove(ENROLL_CONTEXT, b"host-a", ORIGIN, RP);
         assert_eq!(check_pairing("host-a", &other_use, "admin", &site).unwrap_err(), Reject::ClientData);
+    }
+
+    const ACTIVE: (&str, &str) = ("version: 1\nrules: []\n", "{}\n");
+    const NEW: (&str, &str) = ("version: 1\nrules: [x]\n", "bot: {user: bot}\n");
+
+    fn proposal(host: &str) -> PendingPolicy {
+        PendingPolicy::new(host, ACTIVE, NEW, &["bot can now ask"], 1000).unwrap()
+    }
+
+    #[test]
+    fn a_policy_needs_its_own_permission_and_its_own_signature() {
+        let (key, other) = (SoftKey::new(), SoftKey::new());
+        let site = Site { origin: ORIGIN, rp_id: RP };
+        let admin = PinnedKey { policy: true, ..pin(&key, "admin") };
+        let active = PolicyChange::hash(ACTIVE.0, ACTIVE.1);
+        let sign = |p: &PendingPolicy, k: &SoftKey| k.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
+        let p = proposal("host-a");
+        let answer = sign(&p, &key);
+        let done = authorize_policy(p, &answer, &site, std::slice::from_ref(&admin), &active, 1599).unwrap();
+        assert_eq!((done.change().policy.as_str(), done.change().requesters.as_str()), NEW);
+        assert_eq!(done.by(), format!("signature:admin:{}", key.id));
+
+        let refused = |pinned: &PinnedKey, signer: &SoftKey, active: &str, now| {
+            let p = proposal("host-a");
+            let answer = sign(&p, signer);
+            authorize_policy(p, &answer, &site, std::slice::from_ref(pinned), active, now).unwrap_err()
+        };
+        assert_eq!(refused(&pin(&key, "admin"), &key, &active, 1001), Reject::ApproverNotAllowed);
+        assert_eq!(refused(&admin, &other, &active, 1001), Reject::UnknownCredential);
+        assert_eq!(refused(&admin, &key, &active, 1600), Reject::Expired);
+        assert_eq!(refused(&admin, &key, &PolicyChange::hash(NEW.0, NEW.1), 1001), Reject::Outdated);
+
+        let answered = |make: &dyn Fn(&PendingPolicy) -> Assertion| {
+            let p = proposal("host-a");
+            let answer = make(&p);
+            authorize_policy(p, &answer, &site, std::slice::from_ref(&admin), &active, 1001).unwrap_err()
+        };
+        // An approval of a command, the same proposal on another host, and one made a moment earlier.
+        assert_eq!(answered(&|p| key.sign(p.bytes(), ORIGIN, RP, &Forge::default())), Reject::ClientData);
+        assert_eq!(answered(&|_| sign(&proposal("host-b"), &key)), Reject::ClientData);
+        assert_eq!(answered(&|_| sign(&proposal("host-a"), &key)), Reject::ClientData);
+        assert_eq!(
+            answered(&|p| Assertion { mldsa65: sign(&proposal("host-a"), &key).mldsa65, ..sign(p, &key) }),
+            Reject::MlDsa65
+        );
+        // And the other way round: the signature of a policy does not approve a command.
+        let as_policy = |a: &mut Assertion, p: &PendingRequest| *a = key.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
+        assert_eq!(altered(as_policy, std::slice::from_ref(&admin), &key, &["admin".into()]), Reject::ClientData);
+    }
+
+    #[test]
+    fn the_hash_covers_which_file_has_each_text() {
+        let hash = PolicyChange::hash;
+        assert_ne!(hash("ab", "c"), hash("a", "bc"));
+        assert_ne!(hash("a", "b"), hash("b", "a"));
+        assert_eq!(hash("a", "b"), hash("a", "b"));
+        let long = "x".repeat(300 * 1024);
+        assert!(PendingPolicy::new("host-a", ACTIVE, (&long, ""), &(), 0).is_err());
     }
 
     #[test]

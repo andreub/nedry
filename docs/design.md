@@ -467,7 +467,8 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 - **Page order**: one block in the colour of the host with its name, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
   computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
 - **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
-  `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub.
+  `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub. Written since 0.3.0 to `view_dir`, normally `/run/nedry/view`: in memory, and
+  only while the request waits. Whoever does not know the id of the request cannot list the folder. Serving it is still to be done.
 - The hub keeps the **public** keys of the passkeys created on it. They decide nothing: each host verifies with the copy that it pinned.
 
 ### Identity and access
@@ -851,6 +852,9 @@ use, expiry, its own host name and the hybrid signature.
 3. The **second view is compulsory**: it is served by the host, and the page says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. So the second view is
    built before this.
 4. Only one proposal per host at a time, and only the approver's devices can send it. A requester cannot propose policies in this phase.
+
+**Built so far**: the second view, the differences between two policies (`changes` in `nedry-policy`), and the signed type with its verification (`PendingPolicy` and `authorize_policy`), which nothing uses yet. A proposal also
+carries the hash of the files that it replaces, so it is worth nothing if they change while it waits.
 
 **On the host**
 

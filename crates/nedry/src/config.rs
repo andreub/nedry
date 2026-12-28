@@ -135,6 +135,9 @@ pub struct KeyEntry {
     pub credential_id: String,
     pub es256_public_key: String,
     pub mldsa65_public_key: String,
+    /// It may sign new policies too, not only commands.
+    #[serde(default)]
+    pub policy: bool,
 }
 
 pub type KeyFile = BTreeMap<String, Vec<KeyEntry>>;
@@ -153,6 +156,9 @@ pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
                 "  - name: {}\n    credential_id: {:?}\n    es256_public_key: {:?}\n    mldsa65_public_key: {:?}\n",
                 k.name, k.credential_id, k.es256_public_key, k.mldsa65_public_key
             ));
+            if k.policy {
+                text.push_str("    policy: true\n");
+            }
         }
         if list.is_empty() {
             text.pop();
@@ -179,6 +185,7 @@ pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
                 mldsa65: decode(&entry.mldsa65_public_key)?,
                 credential_id: entry.credential_id,
                 approver: approver.clone(),
+                policy: entry.policy,
             });
         }
     }

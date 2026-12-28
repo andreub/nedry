@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
+pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
 pub const REQUEST_SECONDS: u64 = 300;
+pub const POLICY_SECONDS: u64 = 600;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_STEPS: usize = 20;
@@ -262,6 +264,75 @@ pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
         return Err("the request is too long".into());
     }
     Ok(PendingRequest { request, bytes })
+}
+
+/// A new policy for one host. The host makes it, from its own active policy, and it is what the approver signs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyChange {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    /// Hash of the files that were active when it was made. If they change before the answer, it is worth nothing.
+    pub replaces: String,
+    /// Complete content of the two files.
+    pub policy: String,
+    pub requesters: String,
+    /// What each requester gains and loses, as the host sees it.
+    pub changes: serde_json::Value,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+impl PolicyChange {
+    /// One hash for both files. The length keeps text from moving from one to the other.
+    pub fn hash(policy: &str, requesters: &str) -> String {
+        hex(&sha256(&[policy.len().to_string().as_bytes(), &[0], policy.as_bytes(), requesters.as_bytes()]))
+    }
+}
+
+/// Like [`PendingRequest`]: not `Clone`, and consumed by its only answer.
+#[derive(Debug)]
+pub struct PendingPolicy {
+    change: PolicyChange,
+    bytes: Vec<u8>,
+}
+
+impl PendingPolicy {
+    /// `active` and `new` are the policy and the requesters.
+    pub fn new(
+        host: &str,
+        active: (&str, &str),
+        new: (&str, &str),
+        changes: &impl Serialize,
+        now: u64,
+    ) -> Result<PendingPolicy, String> {
+        let change = PolicyChange {
+            v: 1,
+            id: random_id().ok_or("no randomness available")?,
+            host: host.to_owned(),
+            replaces: PolicyChange::hash(active.0, active.1),
+            policy: new.0.to_owned(),
+            requesters: new.1.to_owned(),
+            changes: serde_json::to_value(changes).map_err(|e| e.to_string())?,
+            created_at: now,
+            expires_at: now.saturating_add(POLICY_SECONDS),
+        };
+        let bytes = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err("the policy is too long to be reviewed".into());
+        }
+        Ok(PendingPolicy { change, bytes })
+    }
+    pub fn change(&self) -> &PolicyChange {
+        &self.change
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_change(self) -> PolicyChange {
+        self.change
+    }
 }
 
 /// The approver's answer. All fields are base64url.
