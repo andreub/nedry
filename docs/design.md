@@ -1079,7 +1079,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 4. **Resolved** (2026-12-28): a container that shares the network of its own Tailscale node sees the real tailnet address, and the node's local API identifies the device.
 5. **[verify]** The phone can register a deploy key from the page: GitHub answers cross-origin requests to both endpoints (checked 2026-12-28), but the full flow is untested. From the phone's page, the API answers a request with a
    fake token as expected (401).
-6. **[verify]** Receiving push in the home-screen web app on iOS. Passkeys work there, and the push interface is available (2026-12-28); sending one is implemented and tested against a pretend service, not yet on the phone.
+6. **Resolved** (2026-12-28): an iPhone receives the empty push in the home-screen web app, and the request can be approved from there.
 
 ## 17. Rejected alternatives
 
