@@ -88,6 +88,8 @@ The installer shows a QR code: scan it with your phone and add the host with you
 
 For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
 
+For a second view of each pending request, add `view_dir: /var/lib/nedry-view` to `nedryd.yaml`. The host writes a plain HTML page there while the request waits, and removes it when it is answered. Serve that folder only to the people who compare: it has no buttons and no script.
+
 ## Publish a version
 
 Set `version` in `Cargo.toml`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.

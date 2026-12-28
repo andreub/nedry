@@ -23,6 +23,7 @@ use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
+use crate::view::View;
 
 const MAX_CONNECTIONS: usize = 8;
 const BAD_APPROVAL: &str = "the approval did not verify";
@@ -33,6 +34,7 @@ struct Daemon {
     hub: Hub,
     notifier: Notifier,
     limiter: Limiter,
+    view: View,
 }
 
 /// A finished request: exit code for the CLI, and why it did not run.
@@ -81,9 +83,10 @@ fn start(dir: &Path) -> Result<(), String> {
     // Each job has its own permissions, and its name cannot be guessed.
     make("jobs", 0o711)?;
     runner::clean(&run_dir.join("jobs"), Duration::from_secs(config.limits.command_seconds));
+    let view = View::open(config.view_dir.as_deref())?;
 
     let notifier = Notifier::new(config.notify_socket.clone());
-    let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default() });
+    let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default(), view });
     for (name, uid) in requesters {
         let listener =
             listen(&run_dir.join("r").join(format!("{name}.sock")), uid).map_err(|e| format!("socket of {name}: {e}"))?;
@@ -197,8 +200,11 @@ impl Daemon {
         };
         let tell = |kind| self.notifier.send(Event { kind, ..event.clone() }, |_| {});
 
+        // The second view exists while the request waits, and is gone as soon as it is answered.
+        let shown = self.view.show(&pending, &event.code);
         let answer = self.wait_answer(stream, cli, &pending, &credentials, &event);
         self.hub.forget(&id);
+        drop(shown);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
         drop(slot);
         let job = match authorized {

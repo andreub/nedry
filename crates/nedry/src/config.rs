@@ -29,6 +29,10 @@ pub struct Config {
     pub limits: Limits,
     #[serde(default)]
     pub runner: Runner,
+    /// Folder where each pending request is written as a plain HTML page, for comparison with the hub's page.
+    /// Created if missing; it must belong to root and not be writable by group or others. Without it, no pages.
+    #[serde(default)]
+    pub view_dir: Option<String>,
 }
 
 /// How commands start.
