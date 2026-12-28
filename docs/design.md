@@ -1027,7 +1027,7 @@ keys only if both signatures are good.
 Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one, which
 only stops it from adding more hosts. To take it away from a host: `sudo nedry approver remove NAME DEVICE` there, with immediate effect.
 
-The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
+The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. In the list the colour is the state: orange waits, green was approved, red was denied, black failed, white expired. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
 ### Releases
 

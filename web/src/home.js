@@ -1,21 +1,20 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
 import { refreshPush } from './settings.js';
-import { card, command, el, hostColour, safe, section, small, bar, title } from './ui.js';
+import { card, command, el, safe, section, small, bar, title } from './ui.js';
 
-// Green: somebody said yes. Red: no, or an answer that is not valid. Amber: yes, but the command failed. The rest is grey.
-const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke' };
+// Orange: waiting. Green: approved. Red: denied, or an answer that is not valid. Black: the command failed. White: expired.
+// What was removed is grey.
+const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', expired: 'late', running: 'yes' };
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
-async function row(item) {
+function row(item) {
   const open = waits(item), href = `/r/${item.id}`;
   const state = el('span', { class: 'clock state', 'data-expires': item.phase === 'pending' ? item.expires_at : '' }, T.short[item.phase]);
   if (!open) return el('a', { class: `item ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), command(item.command));
-  const link = el('a', { class: 'item ask', href }, el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(item.host)), state),
+  return el('a', { class: `item ask ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(item.host)), state),
     el('div', { class: 'run' }, command(item.command), ...(item.more_steps ? [el('p', { class: 'where' }, T.moreSteps(item.more_steps))] : [])),
     el('div', { class: 'foot' }, el('span', {}, ...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)), el('span', {}, `${T.code} ${item.code}`)));
-  link.style.setProperty('--host', await hostColour(item.host));
-  return link;
 }
 
 /** A host or a passkey that came in or left, with the same look as a finished request. */
@@ -46,13 +45,10 @@ export async function homePage(app, data) {
   const first = data.passkeys.length ? [] : [section(T.firstVisit, el('p', {}, T.createWhy), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/passkey' }, T.create)))];
   first[0]?.classList.add('first');
   app.replaceChildren(bar(), ...first, heading, waiting, status, old);
-  let turn = 0;
-  const show = async ({ items, history }) => {
-    const mine = ++turn;
-    const now = await Promise.all(items.filter(waits).map(row));
-    const ended = await Promise.all(items.filter((i) => !waits(i)).map(async (i) => [i.created_at, await row(i)]));
+  const show = ({ items, history }) => {
+    const now = items.filter(waits).map(row);
+    const ended = items.filter((i) => !waits(i)).map((i) => [i.created_at, row(i)]);
     const before = [...ended, ...history.map((e) => [e.at, eventRow(e)])].sort((a, b) => b[0] - a[0]).slice(0, 30).map(([, node]) => node);
-    if (mine !== turn) return;
     heading.textContent = now.length ? T.waiting : T.nothing;
     waiting.replaceChildren(...(now.length ? now : [small(T.appear)]));
     recent.replaceChildren(...before);
@@ -61,7 +57,7 @@ export async function homePage(app, data) {
     document.body.dataset.waiting = now.length;
     clocks();
   };
-  await show(data);
+  show(data);
   setInterval(clocks, 1000);
   const events = new EventSource('/api/v1/list/stream');
   events.onmessage = (e) => { status.textContent = ''; show(JSON.parse(e.data)); };
