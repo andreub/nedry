@@ -45,7 +45,7 @@ Save the passkey in the phone's own password manager (Apple Passwords, Google Pa
 
 ## Try the tests
 
-You only need Docker: nothing is installed on your machine.
+You only need Docker: nothing is installed on your machine. GitHub runs all of them on every pull request, and `main` only takes the ones that pass.
 
 ```bash
 docker build -t nedry-dev -f dev.Dockerfile .
@@ -53,11 +53,12 @@ docker build -t nedry-dev -f dev.Dockerfile .
 
 # The page, in a real browser
 docker build -t nedry-browser -f browser.Dockerfile .
+(cd web && npm ci --ignore-scripts)
 ./dev.sh --browser sh -c 'cargo build && cargo test -p nedry-e2e --test browser -- --ignored'
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
 ```
 
 `crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
