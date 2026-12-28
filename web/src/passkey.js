@@ -179,7 +179,7 @@ export function hostList(hosts, passkeys, again) {
 
 /** For the settings. */
 export function passkeyList(passkeys, removals, hosts, again) {
-  const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(spanish ? 'es' : 'en', { dateStyle: 'medium' });
+  const day = (seconds) => new Date(seconds * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
   const left = el('div', { class: 'left' }, ...removals.map(leftOver)), done = small('');
   done.setAttribute('role', 'status');
   done.classList.add('gone');

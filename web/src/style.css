@@ -75,6 +75,7 @@ pre { font-size: .85rem; padding: .8rem 0; }
 button { min-height: 56px; border-radius: 10px; font: 700 1.3rem var(--sign); cursor: pointer; border: 2px solid transparent; }
 .go { background: var(--go); color: var(--go-ink); }
 .no { background: transparent; color: var(--bad); border-color: currentColor; }
+a.button:not(.go) { color: inherit; }
 a.button { display: grid; place-items: center; min-height: 56px; padding: 0 1rem; border-radius: 10px; font: 700 1.3rem var(--sign); text-decoration: none; text-align: center; }
 .first { margin-bottom: 1.5rem; }
 .more { display: inline-block; padding: .8rem 0; color: inherit; font-weight: 600; }
