@@ -506,7 +506,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nedry"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "nedry-approval",
  "nedry-core",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "nedry-approval"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "nedry-core",
@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "nedry-core"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "nedry-e2e"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "nedry-core",
@@ -555,14 +555,14 @@ dependencies = [
 
 [[package]]
 name = "nedry-http"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "rustls",
 ]
 
 [[package]]
 name = "nedry-hub"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "nedry-notify"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "nedry-core",
  "nedry-http",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "nedry-policy"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "nedry-core",
  "serde",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "nedry-testkey"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "nedry-core",

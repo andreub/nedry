@@ -92,9 +92,14 @@ impl Hub {
     pub fn listen(&self) {
         let mut wait = Duration::from_millis(100);
         let mut told = false;
+        // The same error is written once, or a hub that is down for a day would fill the log.
+        let mut last = String::new();
         loop {
             match self.listen_once() {
-                Ok(()) => wait = Duration::from_millis(100),
+                Ok(()) => {
+                    wait = Duration::from_millis(100);
+                    last.clear();
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                     // Not accepted yet, or removed. It asks again, so it starts to work as soon as the admin accepts it.
                     let body = serde_json::json!({ "host": self.host }).to_string();
@@ -112,7 +117,11 @@ impl Hub {
                     wait = Duration::from_secs(2);
                 }
                 Err(e) => {
-                    eprintln!("hub stream: {e}");
+                    let error = e.to_string();
+                    if error != last {
+                        eprintln!("hub stream: {error}");
+                        last = error;
+                    }
                     wait = wait.saturating_mul(2).min(Duration::from_secs(10));
                 }
             }

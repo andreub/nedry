@@ -914,6 +914,11 @@ An automatic action would need neither the hub nor the phone, so it would start 
 This step **trusts the hub once**: a hub that is already compromised could swap the keys. Do it on a healthy system. Removing an approver is
 `sudo nedry approver remove`, and takes effect immediately.
 
+### Releases
+
+`git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries the
+two programs and the systemd units for the host to copy. The hub looks at its certificate files every minute and uses a renewed pair without a restart; while the two files do not match, the old pair stays.
+
 ### Adding a host
 
 The approver does not need a new passkey: the same one works for every host, because it belongs to the hub's domain. Each new host only has to be told to trust it.

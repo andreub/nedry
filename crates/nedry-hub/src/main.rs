@@ -38,6 +38,9 @@ struct Config {
     listen: SocketAddr,
     certificate: String,
     private_key: String,
+    /// How often to look for a renewed certificate in those files.
+    #[serde(default = "a_minute")]
+    certificate_check_seconds: u64,
     /// Hosts that need no acceptance: name, and SHA-256 (hex) of the token.
     #[serde(default)]
     hosts: BTreeMap<String, String>,
@@ -52,6 +55,47 @@ struct Config {
     viewers: Vec<String>,
     #[serde(default)]
     push: Option<push::Config>,
+}
+
+fn a_minute() -> u64 {
+    60
+}
+
+/// The certificate in use. Tailscale and Let's Encrypt renew theirs every few weeks, and a restart would cut every connection.
+struct Certificate {
+    paths: (String, String),
+    pem: (Vec<u8>, Vec<u8>),
+    acceptor: watch::Sender<TlsAcceptor>,
+}
+
+impl Certificate {
+    fn load(certificate: &str, private_key: &str) -> std::io::Result<Self> {
+        let pem = (std::fs::read(certificate)?, std::fs::read(private_key)?);
+        let acceptor = watch::Sender::new(TlsAcceptor::from(nedry_http::server_config(&pem.0, &pem.1)?));
+        Ok(Certificate { paths: (certificate.into(), private_key.into()), pem, acceptor })
+    }
+
+    /// Reads the files again. The two are replaced one after the other: until they match, the old pair stays.
+    fn refresh(&mut self) -> std::io::Result<bool> {
+        let pem = (std::fs::read(&self.paths.0)?, std::fs::read(&self.paths.1)?);
+        if pem == self.pem {
+            return Ok(false);
+        }
+        self.acceptor.send_replace(TlsAcceptor::from(nedry_http::server_config(&pem.0, &pem.1)?));
+        self.pem = pem;
+        Ok(true)
+    }
+
+    async fn keep_fresh(mut self, every: Duration) {
+        loop {
+            tokio::time::sleep(every).await;
+            match self.refresh() {
+                Ok(false) => {}
+                Ok(true) => eprintln!("nedry-hub: new certificate in use"),
+                Err(e) => eprintln!("nedry-hub: cannot use the new certificate, the old one stays: {e}"),
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,7 +404,7 @@ struct Tls {
 }
 
 impl Tls {
-    fn new(listener: TcpListener, acceptor: TlsAcceptor, address: SocketAddr) -> Self {
+    fn new(listener: TcpListener, acceptor: watch::Receiver<TlsAcceptor>, address: SocketAddr) -> Self {
         let (tx, ready) = mpsc::channel(64);
         tokio::spawn(async move {
             loop {
@@ -368,7 +412,7 @@ impl Tls {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
-                let (acceptor, tx) = (acceptor.clone(), tx.clone());
+                let (acceptor, tx) = (acceptor.borrow().clone(), tx.clone());
                 tokio::spawn(async move {
                     let _ = tcp.set_nodelay(true);
                     if let Ok(Ok(tls)) = tokio::time::timeout(HEARTBEAT, acceptor.accept(tcp)).await {
@@ -407,7 +451,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let data = config.data.ok_or("hub.yaml has no `data` folder")?;
         std::process::exit(hosts::command(&data, args.get(1..).unwrap_or_default()));
     }
-    let tls = nedry_http::server_config(&std::fs::read(&config.certificate)?, &std::fs::read(&config.private_key)?)?;
+    let certificate = Certificate::load(&config.certificate, &config.private_key)?;
     let push = config
         .push
         .map(|c| push::Push::start(c, config.data.as_deref().ok_or("push needs a `data` folder")?, &config.viewers))
@@ -454,6 +498,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(config.listen).await?;
     eprintln!("nedry-hub ready");
     let app = app.into_make_service_with_connect_info::<identity::Peer>();
-    axum::serve(Tls::new(listener, TlsAcceptor::from(tls), config.listen), app).await?;
+    let acceptor = certificate.acceptor.subscribe();
+    tokio::spawn(certificate.keep_fresh(Duration::from_secs(config.certificate_check_seconds.max(1))));
+    axum::serve(Tls::new(listener, acceptor, config.listen), app).await?;
     Ok(())
 }
