@@ -14,7 +14,7 @@
 body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.45 -apple-system, system-ui, "Segoe UI", sans-serif; -webkit-text-size-adjust: 100%; }
 main { max-width: 40rem; margin: 0 auto; padding: 0 1rem calc(2rem + env(safe-area-inset-bottom)); }
 h1, h2, p { margin: 0; }
-.host { margin: 0 -1rem 1.25rem; padding: calc(1.1rem + env(safe-area-inset-top)) 1rem 1.1rem; background: var(--host, #3b4456); color: #fff; }
+.host { margin: 0 -1rem 1.25rem; padding: 1.1rem 1rem; background: var(--host, #3b4456); color: #fff; }
 .host h1 { font-size: 2rem; line-height: 1.1; letter-spacing: -.02em; overflow-wrap: anywhere; }
 .host p { margin-top: .35rem; }
 .host .meta { display: flex; justify-content: space-between; gap: 1rem; font-size: .95rem; margin-top: .6rem; }
@@ -43,13 +43,12 @@ button:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .status { font-size: 1.15rem; font-weight: 600; margin-top: 1.25rem; min-height: 1.5em; overflow-wrap: anywhere; }
 .status.good { color: var(--good); } .status.bad { color: var(--bad); }
 .print { font: 700 1.25rem/1.6 var(--mono); margin-top: .4rem; }
-.top { display: flex; align-items: center; gap: .8rem; padding: calc(1.5rem + env(safe-area-inset-top)) 0 1rem; }
-.top h1 { font-size: 1.5rem; }
-.top img { border-radius: 12px; }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: .6rem; margin: 0 -1rem; padding: calc(.5rem + env(safe-area-inset-top)) 1rem .5rem; background: var(--paper); border-bottom: 1px solid var(--line); color: inherit; text-decoration: none; font-weight: 700; }
+.bar img { border-radius: 8px; }
+.title { font-size: 1.5rem; margin: 1.25rem 0 .8rem; }
 .item { display: block; color: inherit; text-decoration: none; border-left: 6px solid var(--host, var(--line)); }
 .item .meta { display: flex; justify-content: space-between; gap: 1rem; margin-bottom: .3rem; font-weight: 600; }
 .item .cmd { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .item .state { white-space: nowrap; }
 .recent .item { opacity: .8; }
-.all { margin-top: 1.5rem; } .all a { color: inherit; display: inline-block; padding: .5rem 0; }
 a:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }

@@ -214,7 +214,7 @@ fn the_list_is_live() {
     b.click(&format!("a[href='/r/{}']", one.id));
     b.click("button.no");
     b.phase("denied");
-    b.click(".all a");
+    b.click(".bar");
     b.act(json!({ "op": "waiting", "is": 1 }));
     assert!(b.text(".recent").contains("Rechazada"));
     w.deny(&two.id);

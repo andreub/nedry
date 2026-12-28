@@ -1,5 +1,6 @@
 // Building blocks of the pages. Text only enters as text nodes: everything in a request is hostile.
 import { sha256 } from './sign.js';
+import { T } from './texts.js';
 
 export function el(tag, attributes = {}, ...children) {
   const node = document.createElement(tag);
@@ -35,6 +36,7 @@ export async function hostColour(name) {
   return `oklch(42% 0.11 ${Math.round((a * 256 + b) / 65536 * 360)})`;
 }
 
-export function top(title) {
-  return el('header', { class: 'top' }, el('img', { src: '/icon.svg', alt: '', width: 56, height: 56 }), el('h1', {}, title));
-}
+/** The bar of every page. It leads to the list of requests. */
+export const bar = () => el('a', { class: 'bar', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 }), el('span', {}, 'Nedry'));
+
+export const title = (text) => el('h1', { class: 'title' }, text);

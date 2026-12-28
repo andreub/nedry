@@ -1,7 +1,7 @@
 // Every request, live, and the switch for push notifications.
 import { T } from './texts.js';
 import { unb64 } from './sign.js';
-import { card, command, el, hostColour, post, safe, section, small, top } from './ui.js';
+import { card, command, el, hostColour, post, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
@@ -61,7 +61,7 @@ export async function homePage(app, data) {
   const waiting = el('div'), recent = el('div'), status = el('p', { class: 'status', role: 'status' });
   const old = section(T.recent, recent);
   old.classList.add('recent');
-  app.replaceChildren(top('Nedry'), section(T.waiting, waiting), status, pushSwitch(data.push_key), old);
+  app.replaceChildren(bar(), title(T.waiting), el('section', {}, waiting), status, pushSwitch(data.push_key), old);
   let turn = 0;
   const show = async (items) => {
     const mine = ++turn;
@@ -84,5 +84,5 @@ export async function homePage(app, data) {
 }
 
 export function strangerPage(app, { device }) {
-  app.replaceChildren(top('Nedry'), section([], card('', el('p', {}, T.stranger), ...(device ? [small(T.strangerHow), el('p', { class: 'cmd' }, ...safe(device.id)), small(...safe(device.name))] : [small(T.unknown)]))));
+  app.replaceChildren(bar(), title(T.stranger), section([], card('', ...(device ? [small(T.strangerHow), el('p', { class: 'cmd' }, ...safe(device.id)), small(...safe(device.name))] : [small(T.unknown)]))));
 }

@@ -1,6 +1,6 @@
 import { T, spanish } from './texts.js';
 import { NoPrf, b64, challenge, createPasskey, hex, join, sha256, sign, unb64 } from './sign.js';
-import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, top } from './ui.js';
+import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
 import { homePage, strangerPage } from './home.js';
 
 const app = document.getElementById('app');
@@ -47,9 +47,9 @@ async function approvalPage() {
     el('p', {}, el('strong', {}, ...safe(r.requester.name)), ` ${T.wants} `, el('strong', {}, ...safe(r.run_as))),
     el('div', { class: 'meta' }, el('code', {}, code), clock));
   header.style.setProperty('--host', await hostColour(r.host));
-  app.replaceChildren(header, section(T.commands, ...commands, ...env), ...(files.length ? [section(T.files, ...files, small(T.filesNote))] : []),
+  app.replaceChildren(bar(), header, section(T.commands, ...commands, ...env), ...(files.length ? [section(T.files, ...files, small(T.filesNote))] : []),
     section(T.warnings, ...warnings), section([`${T.reason} `, ...safe(r.requester.name)], card('claim', el('p', {}, ...reason))),
-    el('div', { class: 'actions' }, approve, deny), status, help, el('p', { class: 'small all' }, el('a', { href: '/' }, T.all)));
+    el('div', { class: 'actions' }, approve, deny), status, help);
 
   let phase = 'pending';
   const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
@@ -96,7 +96,7 @@ async function enrollPage() {
   const bytes = unb64(data.request), r = JSON.parse(new TextDecoder().decode(bytes));
   document.title = `Nedry: ${T.enroll}`;
   const button = el('button', { class: 'go', type: 'button' }, T.create), status = el('p', { class: 'status', role: 'status' }), result = el('div');
-  app.replaceChildren(top(T.enroll), section([], card('', el('p', {}, `${T.enrollAs} `, el('strong', {}, ...safe(r.approver)), ` ${T.enrollOn} `, el('strong', {}, ...safe(r.host)), '.'), small(T.enrollSteps)), card('claim', el('p', {}, T.enrollHint))),
+  app.replaceChildren(bar(), title(T.enroll), section([], card('', el('p', {}, `${T.enrollAs} `, el('strong', {}, ...safe(r.approver)), ` ${T.enrollOn} `, el('strong', {}, ...safe(r.host)), '.'), small(T.enrollSteps)), card('claim', el('p', {}, T.enrollHint))),
     el('div', { class: 'actions' }, button), status, result);
   const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
   let passkey;
@@ -125,5 +125,5 @@ async function enrollPage() {
 
 if (data.kind === 'home') homePage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
-else if (!data.request) app.replaceChildren(top('Nedry'), el('p', {}, T.gone), el('p', { class: 'small all' }, el('a', { href: '/' }, T.all)));
+else if (!data.request) app.replaceChildren(bar(), title(T.gone));
 else (data.kind === 'enrollment' ? enrollPage : approvalPage)();
