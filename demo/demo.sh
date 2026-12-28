@@ -90,11 +90,15 @@ start() {
 
 new() {
   case "$1" in "" | *[!a-z0-9-]*) echo "Names use lowercase letters, digits and hyphens"; exit 2 ;; esac
-  ! docker inspect "nedry-demo-$1" >/dev/null 2>&1 || { echo "There is already a $1"; exit 1; }
-  name=$(ts status --json --peers=false | sed -n 's/.*"DNSName": "\(.*\)\.",*/\1/p' | head -1)
-  run_host "$1"
-  ready "$1"
-  docker exec -u root "nedry-demo-$1" nedry approver add admin
+  # If it is there already, it only shows another QR code.
+  if ! docker inspect "nedry-demo-$1" >/dev/null 2>&1; then
+    name=$(ts status --json --peers=false | sed -n 's/.*"DNSName": "\(.*\)\.",*/\1/p' | head -1)
+    run_host "$1"
+    ready "$1"
+  fi
+  # With a terminal, so that Ctrl+C reaches the program and not only the docker client.
+  if [ -t 0 ] && [ -t 1 ]; then tty=-it; else tty=-i; fi
+  docker exec "$tty" -u root "nedry-demo-$1" nedry approver add admin
   echo "Now try: demo/demo.sh ask $1 -- id"
 }
 
