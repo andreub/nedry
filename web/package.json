@@ -1,6 +1,7 @@
 {
   "name": "nedry-web",
   "private": true,
+  "license": "AGPL-3.0-or-later",
   "type": "module",
   "dependencies": { "@noble/post-quantum": "0.8.1" },
   "devDependencies": { "esbuild": "0.28.2", "puppeteer-core": "26.3.0" }
