@@ -401,6 +401,8 @@ fn a_passkey_that_was_not_checked_can_be_finished_later() {
     // The settings remember it, and it goes on where it was.
     b.open("/settings");
     assert!(b.text(".half").contains("Unfinished passkey"));
+    assert!(b.text(".source").contains("Source code"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".source a[href='https://github.com/andreub/nedry']" })), 1);
     b.shot("A-settings");
     b.click(".half a.go");
     b.phase("unfinished");

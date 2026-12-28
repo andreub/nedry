@@ -127,3 +127,5 @@ button:disabled { opacity: .5; cursor: default; }
 .plain { width: 100%; margin-top: .8rem; color: inherit; }
 .plain + .small:not(:empty) { margin-top: .6rem; }
 @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
+.source { margin-top: 1.4rem; }
+.source a { color: inherit; }

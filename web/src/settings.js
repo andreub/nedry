@@ -82,7 +82,9 @@ export async function settingsPage(app, data) {
   }
   let shown = lists();
   app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), ...shown,
-    section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))));
+    section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))),
+    // The AGPL asks to offer the source to whoever uses this over the network. Whoever changes Nedry points it to their own.
+    el('p', { class: 'small source' }, `${T.freeSoftware} `, el('a', { href: 'https://github.com/andreub/nedry', rel: 'noreferrer' }, T.source)));
 
   // Somebody may change it on another device, or on a terminal. Not in the middle of a signature.
   const busy = () => document.hidden || shown.some((s) => s.querySelector('button:disabled'));

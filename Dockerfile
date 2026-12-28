@@ -19,8 +19,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 
 FROM scratch AS host
 COPY --from=build /out/nedry /out/nedry-notify /
+COPY LICENSE /
 
 # Distroless: no shell. It has the certificate authorities that push notifications need.
 FROM gcr.io/distroless/cc-debian13:nonroot AS hub
 COPY --from=build /out/nedry-hub /usr/local/bin/nedry-hub
+COPY LICENSE /
 ENTRYPOINT ["/usr/local/bin/nedry-hub"]
