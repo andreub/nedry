@@ -16,7 +16,7 @@ start() {
     # Its own DNS: a new node may not use the DNS server of the tailnet.
     docker run -d --name nedry-demo-ts --hostname nedry-demo --network nedry-demo --dns 9.9.9.9 --dns 1.1.1.1 \
       --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun -e TS_DEBUG_FIREWALL_MODE=nftables \
-      -v nedry-demo-state:/var/lib/tailscale -v nedry-demo-cert:/cert --entrypoint tailscaled tailscale/tailscale:latest \
+      -v nedry-demo-state:/var/lib/tailscale --entrypoint tailscaled tailscale/tailscale:latest \
       --socket=/var/run/tailscale/tailscaled.sock --statedir=/var/lib/tailscale >/dev/null
     sleep 2
   fi
@@ -30,8 +30,11 @@ start() {
   fi
   name=$(ts status --json --peers=false | sed -n 's/.*"DNSName": "\(.*\)\.",*/\1/p' | head -1)
   say "2/4  Certificate for $name (up to a minute)"
-  ts cert --cert-file /cert/cert.pem --key-file /cert/key.pem "$name" >/dev/null 2>&1
-  docker exec nedry-demo-ts sh -c 'chown -R 65532 /cert && chmod 400 /cert/*.pem'
+  ts cert --cert-file /var/lib/tailscale/demo-cert.pem --key-file /var/lib/tailscale/demo-key.pem "$name" >/dev/null
+  # The Tailscale container has no right to change owners, so another one hands the files to the hub's user.
+  docker run --rm -v nedry-demo-state:/state:ro -v nedry-demo-cert:/cert nedry-demo sh -c '
+    rm -f /cert/*.pem; cp /state/demo-cert.pem /cert/cert.pem; cp /state/demo-key.pem /cert/key.pem
+    chown -R 65532 /cert; chmod 400 /cert/*.pem'
 
   a=$(openssl rand -hex 32); b=$(openssl rand -hex 32)
   hash() { printf %s "$1" | openssl dgst -sha256 -r | cut -d' ' -f1; }
