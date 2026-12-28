@@ -294,9 +294,16 @@ fn a_notification_says_who_came_in() {
     assert_eq!(ring(&mut b), json!(["pending: Notifications work. Nothing is waiting."]), "before turning them on");
 
     let terminal = Terminal::add(&w, "host-a");
-    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
-    assert!(terminal.end().0);
     push.wait(1);
+    assert_eq!(ring(&mut b), json!(["join: host-a: scan the QR code in its terminal to add it."]));
+    b.open("/");
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    assert!(b.text(".item.ask").contains("Scan the QR code"));
+    b.shot("8-joining");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    b.act(json!({ "op": "waiting", "is": 0 }));
+    assert!(terminal.end().0);
+    push.wait(2);
     let asked = w.ask("host-b", &["--", "true"]);
     assert_eq!(
         ring(&mut b),

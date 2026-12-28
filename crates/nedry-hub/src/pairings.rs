@@ -2,7 +2,7 @@
 //! to the host where the keys come from, so this hub cannot put others in their place without changing the page itself.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
@@ -20,17 +20,52 @@ use crate::{Shared, lock};
 
 const MAX_OPEN: usize = 20;
 const LASTS: Duration = Duration::from_secs(900);
+/// The terminal asks for the answer all the time. After this silence, somebody closed it.
+const GONE: Duration = Duration::from_secs(20);
+/// Anybody who reaches the hub can start one, so they do not ring more often than this.
+const QUIET: Duration = Duration::from_secs(5);
 
 struct Open {
     pairing: Pairing,
     known: Known,
     device: String,
     since: Instant,
+    /// Last time that the terminal asked.
+    seen: Instant,
     answer: Option<Paired>,
 }
 
 #[derive(Default)]
-pub struct Pairings(Mutex<Vec<Open>>);
+pub struct Pairings {
+    open: Mutex<Vec<Open>>,
+    rang: Mutex<Option<Instant>>,
+}
+
+/// A host that shows its QR code now. The link itself has a secret that this hub does not know.
+#[derive(Serialize)]
+pub struct Joining {
+    id: String,
+    host: String,
+    device: String,
+    expires_at: u64,
+}
+
+impl Pairings {
+    pub fn joining(&self) -> Vec<Joining> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let left = |o: &Open| LASTS.saturating_sub(o.since.elapsed()).as_secs();
+        lock(&self.open)
+            .iter()
+            .filter(|o| o.answer.is_none() && left(o) > 0 && o.seen.elapsed() < GONE)
+            .map(|o| Joining {
+                id: o.pairing.id.clone(),
+                host: o.pairing.host.clone(),
+                device: o.device.clone(),
+                expires_at: now.saturating_add(left(o)),
+            })
+            .collect()
+    }
+}
 
 /// The host starts it, also before this hub has accepted it.
 pub async fn start(
@@ -45,7 +80,7 @@ pub async fn start(
         return StatusCode::BAD_REQUEST;
     }
     let (known, device) = hub.newcomer(token, peer).await;
-    let mut open = lock(&hub.pairings.0);
+    let mut open = lock(&hub.pairings.open);
     open.retain(|o| o.since.elapsed() < LASTS && o.known.token() != known.token());
     if open.iter().any(|o| o.pairing.id == pairing.id) {
         return StatusCode::CONFLICT;
@@ -53,7 +88,16 @@ pub async fn start(
     if open.len() >= MAX_OPEN {
         open.remove(0);
     }
-    open.push(Open { pairing, known, device, since: Instant::now(), answer: None });
+    open.push(Open { pairing, known, device, since: Instant::now(), seen: Instant::now(), answer: None });
+    drop(open);
+    hub.refresh();
+    let mut rang = lock(&hub.pairings.rang);
+    if let Some(push) = &hub.push
+        && rang.is_none_or(|t| t.elapsed() > QUIET)
+    {
+        *rang = Some(Instant::now());
+        push.joining();
+    }
     StatusCode::ACCEPTED
 }
 
@@ -74,7 +118,7 @@ pub async fn show(
     Path(id): Path<String>,
 ) -> Result<Json<Asked>, StatusCode> {
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
-    let open = lock(&hub.pairings.0);
+    let open = lock(&hub.pairings.open);
     let found = open.iter().find(|o| o.pairing.id == id && o.since.elapsed() < LASTS && o.answer.is_none());
     let o = found.ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(Asked {
@@ -102,7 +146,7 @@ pub async fn answer(
     };
     let (origin, rp_id) = seen_by_the_browser(&headers);
     let site = Site { origin: &origin, rp_id: &rp_id };
-    let mut open = lock(&hub.pairings.0);
+    let mut open = lock(&hub.pairings.open);
     let found = open.iter_mut().find(|o| o.pairing.id == id && o.since.elapsed() < LASTS && o.answer.is_none());
     let Some(o) = found else { return StatusCode::NOT_FOUND };
     let same_keys = (&registered.es256, &registered.mldsa65) == (&paired.passkey.es256, &paired.passkey.mldsa65);
@@ -118,9 +162,11 @@ pub async fn answer(
             return StatusCode::CONFLICT;
         }
     };
-    hub.note(what, &o.pairing.host, &here.name);
     paired.device = device;
     o.answer = Some(paired);
+    let host = o.pairing.host.clone();
+    drop(open);
+    hub.note(what, &host, &here.name);
     StatusCode::OK
 }
 
@@ -131,8 +177,10 @@ pub async fn result(
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<Option<Paired>>), StatusCode> {
     let token = token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let open = lock(&hub.pairings.0);
-    let found = open.iter().find(|o| o.pairing.id == id && o.known.token() == token && o.since.elapsed() < LASTS);
-    let answer = found.ok_or(StatusCode::NOT_FOUND)?.answer.clone();
+    let mut open = lock(&hub.pairings.open);
+    let found = open.iter_mut().find(|o| o.pairing.id == id && o.known.token() == token && o.since.elapsed() < LASTS);
+    let found = found.ok_or(StatusCode::NOT_FOUND)?;
+    found.seen = Instant::now();
+    let answer = found.answer.clone();
     Ok((if answer.is_some() { StatusCode::OK } else { StatusCode::ACCEPTED }, Json(answer)))
 }

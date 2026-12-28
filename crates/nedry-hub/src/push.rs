@@ -21,6 +21,8 @@ use crate::lock;
 const MAX_SUBSCRIPTIONS: usize = 50;
 /// How long the push service keeps it for a phone that is off: as long as a request lasts.
 const REQUEST_LASTS: &str = "300";
+/// As long as its QR code works.
+const JOINING_LASTS: &str = "900";
 /// Somebody has to know that a host or a passkey came in, also after a night without the phone.
 const NEWS_LASTS: &str = "86400";
 
@@ -118,6 +120,11 @@ impl Push {
     /// A request is waiting. Does not wait. Several at once may become one notification.
     pub fn wake(&self) {
         let _ = self.bell.try_send(Ring { only: None, lasts: REQUEST_LASTS });
+    }
+
+    /// A host shows its QR code.
+    pub fn joining(&self) {
+        let _ = self.bell.try_send(Ring { only: None, lasts: JOINING_LASTS });
     }
 
     /// A host or a passkey came in or left.

@@ -36,7 +36,7 @@ const en = {
   added: 'trusts you now', addedNext: 'Its terminal confirms it in a second. Its requests will appear in your list.', nameTaken: 'There is already another host with that name. Remove it on the hub first.',
   badLink: 'This link no longer works', badLinkHow: 'It was already used, or its 15 minutes are over. If the terminal says "Added", the host is in and there is nothing else to do. If not, ask for another one there: sudo nedry approver add admin',
   events: { 'host-added': 'Host added', 'host-trusts': 'Passkey added to the host', 'host-removed': 'Host removed', 'passkey-created': 'Passkey created', 'passkey-removed': 'Passkey removed' },
-  from: 'From', onHub: 'On the hub itself', hosts: 'Hosts', connected: 'Connected', notConnected: 'Not connected', noHosts: 'There are none yet.',
+  scan: 'It wants to join. Scan the QR code in its terminal with the camera of the phone.', from: 'From', onHub: 'On the hub itself', hosts: 'Hosts', connected: 'Connected', notConnected: 'Not connected', noHosts: 'There are none yet.',
   passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'You will not be able to add hosts with it. The hosts that trust it already go on until you remove it there.',
 };
 const es = {
@@ -77,7 +77,7 @@ const es = {
   added: 'ya se fía de ti', addedNext: 'Su terminal lo confirma en un segundo. Sus peticiones aparecerán en tu lista.', nameTaken: 'Ya hay otro servidor con ese nombre. Quítalo antes en el hub.',
   badLink: 'Este enlace ya no sirve', badLinkHow: 'Ya se ha usado, o han pasado sus 15 minutos. Si la terminal dice "Added", el servidor está añadido y no hay que hacer nada más. Si no, pide otro allí: sudo nedry approver add admin',
   events: { 'host-added': 'Servidor añadido', 'host-trusts': 'Passkey añadida al servidor', 'host-removed': 'Servidor quitado', 'passkey-created': 'Passkey creada', 'passkey-removed': 'Passkey quitada' },
-  from: 'Desde', onHub: 'En el propio hub', hosts: 'Servidores', connected: 'Conectado', notConnected: 'Sin conexión', noHosts: 'Todavía no hay ninguno.',
+  scan: 'Quiere añadirse. Escanea con la cámara del móvil el código QR de su terminal.', from: 'Desde', onHub: 'En el propio hub', hosts: 'Servidores', connected: 'Conectado', notConnected: 'Sin conexión', noHosts: 'Todavía no hay ninguno.',
   passkeys: 'Passkeys', noPasskeys: 'Todavía no hay ninguna.', another: 'Crear otra', remove: 'Quitar', removeSure: 'Sí, quitarla', removeMeans: 'No podrás añadir servidores con ella. Los que ya se fían de ella seguirán haciéndolo hasta que la quites allí.',
 };
 export const spanish = (navigator.language || 'en').toLowerCase().startsWith('es');

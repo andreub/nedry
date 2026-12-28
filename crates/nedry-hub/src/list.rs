@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::identity::{Device, Peer};
-use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, passkeys, push};
+use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, pairings, passkeys, push};
 
 const MAX_FINISHED: usize = 20;
 const MAX_TEXT: usize = 200;
@@ -72,6 +72,8 @@ struct Item {
 #[derive(Serialize)]
 struct Live {
     items: Vec<Item>,
+    /// Hosts that show their QR code now.
+    joining: Vec<pairings::Joining>,
     /// Hosts and passkeys that came in or left.
     history: Vec<history::Event>,
 }
@@ -107,7 +109,7 @@ enum Screen {
 
 impl Hub {
     fn live(&self) -> Live {
-        Live { items: self.items(), history: self.history.shown() }
+        Live { items: self.items(), joining: self.pairings.joining(), history: self.history.shown() }
     }
 
     /// Waiting ones first, and then the last ones that ended. Newest first in both.
@@ -192,6 +194,15 @@ pub async fn pending(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -
 pub async fn news(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<history::Event>>, StatusCode> {
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
     Ok(Json(hub.history.news()))
+}
+
+/// Hosts that show their QR code, for the same moment.
+pub async fn joining(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+) -> Result<Json<Vec<pairings::Joining>>, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(hub.pairings.joining()))
 }
 
 #[derive(Deserialize)]

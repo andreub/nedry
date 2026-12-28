@@ -137,9 +137,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
+    /// Sends the list again to the open pages.
+    fn refresh(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
         entry.status.send_replace(Status { phase, exit });
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.refresh();
     }
 
     /// Hands an answer to the host. The request stays pending if the host is not connected.
@@ -193,7 +198,7 @@ impl Hub {
             oldest.and_then(|id| requests.remove(&id));
         }
         requests.insert(id, new);
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.refresh();
         if let Some(push) = &self.push {
             push.wake();
         }
@@ -390,6 +395,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/push/{action}", post(list::push))
         .route("/api/v1/pending", get(list::pending))
         .route("/api/v1/news", get(list::news))
+        .route("/api/v1/joining", get(list::joining))
         .route("/settings", get(list::settings))
         .route("/icon.svg", get(page::icon))
         .route("/icon.png", get(page::icon_png))

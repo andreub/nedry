@@ -131,8 +131,17 @@ fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
     assert!(platform.wait(2).remove(1).0.contains("TTL: 300\r\n"));
     w.deny(&asked.id);
     asked.end();
+    // A host that shows its QR code rings too, and the secret of the link is nowhere in the hub.
+    let terminal = Terminal::add(&w, "host-a");
+    assert!(platform.wait(3).remove(2).0.contains("TTL: 900\r\n"));
+    let joining = || w.call(None, "GET", "/api/v1/joining", b"");
+    let text = String::from_utf8(joining().1).unwrap();
+    assert!(text.contains(r#""host":"host-a""#) && !text.contains(&terminal.secret), "{text}");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert_eq!(joining().1, b"[]");
+    assert!(terminal.end().0);
     *w.device.lock().unwrap() = Some("another-id");
-    assert_eq!(news().0, 403);
+    assert_eq!((news().0, joining().0), (403, 403));
 }
 
 #[test]

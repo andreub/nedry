@@ -17,6 +17,11 @@ function row(item) {
     el('div', { class: 'foot' }, el('span', {}, ...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)), el('span', {}, `${T.code} ${item.code}`)));
 }
 
+/** A host that shows its QR code. It opens nothing: the secret of the link is only in that terminal. */
+const joinCard = ({ host, device, expires_at }) => el('div', { class: 'item ask' },
+  el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(host)), el('span', { class: 'clock state', 'data-expires': expires_at }, '')),
+  el('div', { class: 'run' }, el('p', {}, T.scan)), el('div', { class: 'foot' }, el('span', {}, `${T.from} `, ...safe(device))));
+
 /** A host or a passkey that came in or left, with the same look as a finished request. */
 function eventRow({ at, what, name, from }) {
   const when = new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
@@ -45,8 +50,8 @@ export async function homePage(app, data) {
   const first = data.passkeys.length ? [] : [section(T.firstVisit, el('p', {}, T.createWhy), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/passkey' }, T.create)))];
   first[0]?.classList.add('first');
   app.replaceChildren(bar(), ...first, heading, waiting, status, old);
-  const show = ({ items, history }) => {
-    const now = items.filter(waits).map(row);
+  const show = ({ items, joining, history }) => {
+    const now = [...joining.map(joinCard), ...items.filter(waits).map(row)];
     const ended = items.filter((i) => !waits(i)).map((i) => [i.created_at, row(i)]);
     const before = [...ended, ...history.map((e) => [e.at, eventRow(e)])].sort((a, b) => b[0] - a[0]).slice(0, 30).map(([, node]) => node);
     heading.textContent = now.length ? T.waiting : T.nothing;

@@ -82,7 +82,7 @@ impl Hub {
             }
         }
         drop(all);
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.refresh();
         if let Some(push) = &self.push {
             push.news();
         }
