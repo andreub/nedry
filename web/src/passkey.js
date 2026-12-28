@@ -27,7 +27,8 @@ export function passkeyPage(app, { passkeys }) {
   const heading = title(T.createTitle), actions = el('div', { class: 'actions' }, button);
   app.replaceChildren(bar(heading), steps, actions, status);
   does(async () => {
-    const passkey = await createPasskey('Nedry', passkeys.map((p) => p.id));
+    // Without asking for another one, a phone that has one already says so. To change it, the old one has to be there too.
+    const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id));
     button.textContent = T.check; button.disabled = false; say('');
     does(async () => {
       const { assertion, mldsa65Public } = await sign('nedry/v1/enroll', text.encode(location.hostname), [passkey.id]);
@@ -168,5 +169,5 @@ export function passkeyList(passkeys, removals, hosts) {
     }));
     return row;
   });
-  return section(T.passkeys, ...(rows.length ? rows : [small(T.noPasskeys)]), done, left, el('a', { class: 'more', href: '/passkey' }, rows.length ? T.another : T.create));
+  return section(T.passkeys, ...(rows.length ? rows : [small(T.noPasskeys)]), done, left, el('a', { class: 'more', href: rows.length ? '/passkey?another' : '/passkey' }, rows.length ? T.another : T.create));
 }

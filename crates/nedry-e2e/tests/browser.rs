@@ -406,9 +406,12 @@ fn the_settings_say_where_nobody_can_approve() {
     assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 0);
     b.shot("9-nobody");
 
-    // Another one, that the first one accepts.
-    let second = SoftKey::new();
-    assert_eq!(w.register(&second), 200);
+    // Another one on the same phone, that the first one accepts.
+    b.click("a.more");
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "button.go", "text": "Check" }));
+    b.click("button.go");
+    b.phase("created");
     b.open("/settings");
     let new = ".passkey:nth-of-type(2)";
     assert!(b.text(new).contains("No host accepts it yet"));
