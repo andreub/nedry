@@ -637,10 +637,11 @@ Because a compromised hub controls it, a host can also have a channel of its own
 | An external service | A credential in `credentials.yaml`; a module only for a new type | Signed format, hub |
 | Policies from one place | A request of the kind `policy` and its permission, drafts on the hub ([section 11](#central-policy-next-phase)) | How approvals are verified, how the policy decides |
 | A named action | Policy, plus its validated parameters | Signed format |
+| Permissions for a limited time | A second signature context, a list in the memory of `nedryd`, and `timed` in the policy ([section 11](#timed-permissions-future)) | Hub protocol, runner, everything approved once |
 | Automatic approval of chosen actions | The policy decision and a second way to create an `AuthorizedRequest` ([section 11](#automatic-approval-future)) | Hub, signatures, everything else that asks |
 | A way to approve (native app) | A new key type in `nedry-approval` | Request format, notifications |
 
-The central policy and the last two touch what decides, so they always need a security review of `nedryd`. A new credential type needs its own, because it handles a secret.
+The central policy, the timed permissions and the last two touch what decides, so they always need a security review of `nedryd`. A new credential type needs its own, because it handles a secret.
 
 ## 10. Security
 
@@ -923,6 +924,55 @@ How it works:
 
 **The limit**: a requester allowed to run `any` command as root can, once approved, read the credentials of the others. Those that must stay apart from it belong on another host.
 
+### Timed permissions (future)
+
+An approval is good for one run. When an assistant works on something for a while, it asks for the same thing again and again, and that is how people end up approving without reading. So the approver will be able to
+answer "**yes, and for the next hour**" to one concrete operation:
+
+```bash
+nedry run --for 1h --reason "adjusting its configuration" -- systemctl restart web
+```
+
+The page then has two buttons, "Only this time" and "For 1 hour", and both ask for Face ID. The requester proposes the time, the policy limits it and the approver decides.
+
+```yaml
+# Future example, rejected by v1
+  - id: bot-any
+    who: bot
+    can: any
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+    timed: 2h                 # the longest; without this line, never
+```
+
+**What it covers**
+
+- **Exactly what was signed**: the same steps, arguments, user, folder, variables and approved files. A different argument asks again. Nedry never decides that something is "similar".
+- For `git-push`, one repository and the branch pattern of the rule, because the content of each push is different by nature.
+- Not possible for shells, for anything with the flags `guardrail`, `mutable-input`, `network-exec` or `docker-privileged`, or for a [policy](#central-policy-next-phase). Those flags [can be evaded](#warning-flags), so this
+  only avoids mistakes: the approver still decides.
+- It belongs to one requester on one host. **Every program that runs as that user can use it**, not only the session that asked, and the page says so.
+
+**How it is signed.** The request carries the time offered, `"timed": 3600`, inside the same signed bytes. The button chooses the context: `nedry/v1/approve` for once, and `nedry/v1/timed` for the whole time. The hub cannot turn one into
+the other, because the signature would not verify.
+
+**How it ends**, whatever comes first:
+
+- The time is over. It counts from the approval, with a clock that a change of the system time does not move, and is never extended: more time is another approval.
+- 30 runs, or the number that the rule says.
+- "End now" on the page, which needs no signature, like denying. A compromised hub could hold it back, so `sudo nedry lock` on the host also ends all of them.
+- The policy or the passkey that signed it changes.
+- `nedryd` or the host restarts: it is only kept in memory.
+
+**What can be seen.** The home page shows the open ones first, with the time left, how many times they were used and "End now". There is a notification when one starts, none for each run, and one with the total when it ends.
+The audit log has a line for each run, `timed:<request id>`. The terminal says that nobody was asked: `nedry: allowed for 41 more minutes`.
+
+**The risk**: during that time, an assistant that was misled can repeat the operation whenever it wants, with nobody looking. It is right for restarting a service or pushing to a branch of its own, and wrong for deleting or for deploying.
+That is why it needs `timed` in the policy, which is off by default, and why the longest time that Nedry accepts is 8 hours.
+
+It is the only way for something that asks to run without a new signature, and it always starts with one. [Automatic approval](#automatic-approval-future) is different: there nobody signs, not even the first time.
+
 ### Automatic approval (future)
 
 Not part of the first version, where the approver signs **every operation that [needs approval](#what-needs-approval)**. Later, some operations could run without asking, for the requesters and hosts that the admin chooses:
@@ -948,10 +998,10 @@ rules:
 
 What v1 already does so that this fits without a redesign:
 
-- **One decision point.** The policy returns `Refused`, `Required`, `Never` (reads) or, in the future, `Auto`; nothing else in `nedryd` decides whether to ask.
+- **One decision point.** The policy returns `Refused`, `Required`, `Never` (reads) or, in the future, `Timed` and `Auto`; nothing else in `nedryd` decides whether to ask.
 - **One way to run.** The runner only accepts an `AuthorizedRequest`, which records how it was authorized. Today the signature verifier is the only code that can create one.
 - **`approval` is explicit** in every rule, so an existing file never changes meaning.
-- **The audit log says why** each command ran: `signature:<credential>` today, `auto:<rule>` later.
+- **The audit log says why** each command ran: `signature:<credential>` today, `timed:<request id>` and `auto:<rule>` later.
 
 Rules that automatic approval must follow:
 
@@ -1092,6 +1142,8 @@ fuzz/                   request and assertion parsers
   allowed is refused before asking.
 - **Central policy** (next phase): a proposal without a signature, with one for another host, for an older proposal or for a command, or from a passkey without `policy: true` changes nothing. A hub that changes one byte
   of the text or the differences is refused, a policy that is not valid leaves the active one, and one signed before a reinstall is worthless after it.
+- **Timed permissions** (future): a signature for once does not open one, not even through a lying hub. A run with one argument, variable, folder or file changed asks again, and so does another requester. It ends on time when the
+  system clock moves back, after a restart, and when the policy changes.
 - **Identity**: one shared test suite for every provider, with a fake one. A valid token from another node, a pending host, an unknown device asking for the list, and an identity with every
   role trying to approve without a signature must all fail.
 - **Channels**: one shared test suite that every channel must pass against a fake server (timeout, rejection, retry, expiry, no post-quantum group). An event never contains the command.
@@ -1121,6 +1173,7 @@ This repository ships programs and an image, never a real configuration. Each in
 | 1. First version | Real passkey, Telegram, Tailscale identity, the hub and one host installed | A requester installs a package after Face ID, and every denied case fails |
 | 1a. Central policy | The second view first. Then drafts and history on the hub, proposals that each host turns into a request, and the page with what is gained and lost ([section 11](#central-policy-next-phase)) | A host installed without files gets its policy from the phone, and a hub that lies cannot change one |
 | 1b. External services | Reads through `nedry-read` and `git-push` first, then `ssh`. Keys created on demand from the phone. The requester's own credentials removed and revoked | `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push |
+| 1c. Timed permissions | "For 1 hour" on one concrete operation, open ones on the home page with "End now" ([section 11](#timed-permissions-future)) | A service is restarted three times with one Face ID, and a changed argument asks again |
 | 2. Web push | The page installed on the phone's home screen, a second channel, and the live list | A push opens the request, an open page shows new ones without a notification, and the second channel was added without touching `nedryd` |
 | 3. More hosts and users | Second real host, requests from one host to another, optional Tailscale node for each requester, named actions, more approvers, history page, OIDC identity if there are more people | The second host is added with the steps of section 11, without touching the first |
 | 4. Native app | Approve from the notification, ML-DSA key inside the Secure Enclave | Only if phase 2 falls short; push needs a paid Apple developer account |
@@ -1190,6 +1243,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 | Approve or deny buttons in Telegram, Slack... | Whoever controls the bot or the account becomes root |
 | Channels inside `nedryd` | Simpler, but every platform would add code, tokens and network access to a root process |
 | Decision made on the hub | A compromised hub would mean root on every host |
+| Time windows for everything ("root for 1 hour") | An assistant that was misled would have a whole hour as root with nobody looking |
 | Policy decided by the hub, or stored there without a signature | The hub could grant itself permissions. [Signed](#central-policy-next-phase), it can be edited there |
 | One signed policy document for all hosts, with a version number | One Face ID for everything, but each host would need to remember the last version, a reinstalled one would accept an old one, and nobody would see the differences with what is active on each |
 | Go | Fewer dependencies and simpler builds, but more memory and weaker compile-time guarantees for a root daemon |
