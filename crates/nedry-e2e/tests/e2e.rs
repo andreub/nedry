@@ -443,6 +443,11 @@ fn the_log_says_who_what_and_why() {
     let signed_elsewhere = nedry_testkey::SoftKey::new().sign(&w.look(&bad.id).1, ORIGIN, NAME, &Forge::default());
     w.answer(&bad.id, &signed_elsewhere);
     assert_eq!(bad.end().code, 123);
+    // Another thread reads the log, so the last line may arrive after the answer.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !w.log("host-a").contains("UnknownCredential") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let log = w.log("host-a");
     let run: serde_json::Value = serde_json::from_str(log.lines().find(|l| l.contains(r#""audit":"run""#)).unwrap()).unwrap();
     assert_eq!((run["requester"].as_str(), run["uid"].as_u64()), (Some("bot"), Some(1002)));
@@ -539,4 +544,34 @@ fn a_slow_person_can_still_add_a_passkey() {
     assert_eq!(w.call(None, "POST", &format!("/api/v1/enrollments/{id}/answer"), &body).0, 200);
     let _ = writeln!(p.stdin.take().unwrap(), "yes");
     assert!(p.wait().unwrap().success());
+}
+
+#[test]
+fn a_renewed_certificate_is_used_without_a_restart() {
+    let w = World::new();
+    let (cert, key) = (w.dir.join("cert.pem"), w.dir.join("key.pem"));
+    let old = w.client(None);
+    let asked = w.ask("host-a", &["--", "echo", "still here"]);
+    let connects = |c: &nedry_http::Client| {
+        c.connect(Duration::from_secs(3)).and_then(|mut io| c.send(&mut io, "GET", "/manifest.webmanifest", b"", 10_000)).is_ok()
+    };
+    assert!(connects(&old));
+
+    let new = rcgen::generate_simple_self_signed(vec!["nedry.example.com".into()]).unwrap();
+    std::fs::write(&cert, new.cert.pem()).unwrap();
+    // Only half of the pair has been replaced: the old one must stay in use.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(connects(&old), "it used a certificate without its key");
+    assert!(!connects(&w.client(None)));
+
+    std::fs::write(&key, new.signing_key.serialize_pem()).unwrap();
+    let start = Instant::now();
+    while !connects(&w.client(None)) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the new certificate is not in use");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!connects(&old), "a client that only trusts the old certificate still connects");
+    // The connection that the host opened before is still good.
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "still here\n");
 }

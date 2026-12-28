@@ -5,7 +5,7 @@
 **Approve root commands from your phone.** A program without privileges, such as an AI assistant, asks to run something as root. You see exactly what will run, approve it with Face ID, and
 only then does the machine run it.
 
-> Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). It is not ready to install on a real machine.
+> Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). Installing it on real machines is starting, with the images of each release.
 
 ```
 assistant ──► nedry run -- apt-get install -y jq
@@ -71,3 +71,7 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 | `systemd` | Service files for a host, with their sandbox |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
+
+## Publish a version
+
+Set `version` in `Cargo.toml`, merge, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.

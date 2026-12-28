@@ -239,7 +239,7 @@ impl World {
         private(
             &dir.join("hub.yaml"),
             &format!(
-                "listen: 127.0.0.1:{hub_port}\ncertificate: {0}/cert.pem\nprivate_key: {0}/key.pem\nhosts:\n{hub_hosts}{extra}",
+                "listen: 127.0.0.1:{hub_port}\ncertificate: {0}/cert.pem\nprivate_key: {0}/key.pem\ncertificate_check_seconds: 1\nhosts:\n{hub_hosts}{extra}",
                 dir.display()
             ),
         );
