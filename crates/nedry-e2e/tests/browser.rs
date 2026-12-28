@@ -193,9 +193,18 @@ fn the_list_is_live() {
 
     let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
     b.act(json!({ "op": "waiting", "is": 1 }));
+    // What a notification opens: the only request, or the list if there are more.
+    b.open("/?next");
+    b.click("button.no:not([hidden])[type=button]:last-child");
+    b.phase("denied");
+    one.end();
+    let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
+    b.open("/");
     let two = w.ask("host-b", &["--step", "echo dos \u{202e}", "--step", "true"]);
     b.act(json!({ "op": "waiting", "is": 2 }));
     w.push.as_ref().unwrap().wait(1);
+    b.open("/?next");
+    b.act(json!({ "op": "waiting", "is": 2 }));
     let seen = b.text("main");
     for part in ["host-a", "'uno<img src=x>'", "host-b", "U+202E", "+1 pasos más", "Esperan tu respuesta"] {
         assert!(seen.contains(part), "{part:?} is not in {seen}");

@@ -607,7 +607,7 @@ would run unreviewed code next to the tokens.
 
 **Web push is the exception**: its subscriptions are created by the hub's page, so the hub sends it, only to devices with the `viewer` role.
 
-- **It has no content.** The phone shows a fixed text ("a request is waiting") and opens the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
+- **It has no content.** The phone shows a fixed text ("a request is waiting"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
   only learns the moment.
 - The connection to the push service requires X25519MLKEM768: Apple, Google and Mozilla negotiate it (checked 2026-12-28), Windows does not and is refused.
 - The hub only calls the services in its configuration. Otherwise, a device could make it call any address.

@@ -53,6 +53,11 @@ function pushSwitch(key) {
 }
 
 export async function homePage(app, data) {
+  if (location.search === '?next') {
+    const pending = data.items.filter((i) => i.phase === 'pending');
+    if (pending.length === 1) return location.replace(`/r/${pending[0].id}`);
+    history.replaceState(null, '', '/');
+  }
   const waiting = el('div'), recent = el('div'), status = el('p', { class: 'status', role: 'status' });
   const old = section(T.recent, recent);
   old.classList.add('recent');
