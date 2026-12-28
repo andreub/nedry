@@ -303,7 +303,7 @@ fn one_passkey_for_every_host() {
     b.click("button.go");
     b.act(json!({ "op": "status", "has": "You already have a passkey" }));
     b.open("/pair#nothing");
-    assert!(b.text("h1").contains("not valid"));
+    assert!(b.text("h1").contains("no longer works"));
 
     b.open("/settings");
     assert!(b.text(".passkey").contains("my-phone"));

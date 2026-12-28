@@ -34,7 +34,7 @@ const en = {
   addHost: 'Add this host', addTitle: 'Add', trustOn: 'Trust your passkey on', trust: 'Trust my passkey', addDevice: 'It asks from the device', addMeans: 'Your passkey will be able to approve commands there, as',
   addOnlyIf: 'Go on only if you have just run Nedry on that host and this link comes from its terminal.', firstPasskey: 'First create your passkey. Then you come back here.',
   added: 'trusts you now', addedNext: 'Its terminal confirms it in a second. Its requests will appear in your list.', nameTaken: 'There is already another host with that name. Remove it on the hub first.',
-  badLink: 'This link is not valid', badLinkHow: 'It lasts 15 minutes and works once. On the host, ask for another: sudo nedry approver add admin',
+  badLink: 'This link no longer works', badLinkHow: 'It was already used, or its 15 minutes are over. If the terminal says "Added", the host is in and there is nothing else to do. If not, ask for another one there: sudo nedry approver add admin',
   passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'You will not be able to add hosts with it. The hosts that trust it already go on until you remove it there.',
 };
 const es = {
@@ -73,7 +73,7 @@ const es = {
   addHost: 'Añadir este servidor', addTitle: '¿Añadir', trustOn: '¿Usar tu passkey en', trust: 'Usar mi passkey', addDevice: 'Lo pide desde el dispositivo', addMeans: 'Tu passkey podrá aprobar comandos allí, como',
   addOnlyIf: 'Sigue solo si acabas de ejecutar Nedry en ese servidor y este enlace sale de su terminal.', firstPasskey: 'Primero crea tu passkey. Después vuelves aquí.',
   added: 'ya se fía de ti', addedNext: 'Su terminal lo confirma en un segundo. Sus peticiones aparecerán en tu lista.', nameTaken: 'Ya hay otro servidor con ese nombre. Quítalo antes en el hub.',
-  badLink: 'Este enlace no es válido', badLinkHow: 'Dura 15 minutos y sirve una vez. Pide otro en el servidor: sudo nedry approver add admin',
+  badLink: 'Este enlace ya no sirve', badLinkHow: 'Ya se ha usado, o han pasado sus 15 minutos. Si la terminal dice "Added", el servidor está añadido y no hay que hacer nada más. Si no, pide otro allí: sudo nedry approver add admin',
   passkeys: 'Passkeys', noPasskeys: 'Todavía no hay ninguna.', another: 'Crear otra', remove: 'Quitar', removeSure: 'Sí, quitarla', removeMeans: 'No podrás añadir servidores con ella. Los que ya se fían de ella seguirán haciéndolo hasta que la quites allí.',
 };
 export const spanish = (navigator.language || 'en').toLowerCase().startsWith('es');
