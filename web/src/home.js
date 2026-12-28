@@ -1,0 +1,62 @@
+// Every request, live.
+import { T } from './texts.js';
+import { refreshPush } from './settings.js';
+import { card, command, el, hostColour, safe, section, small, bar, title } from './ui.js';
+
+const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
+
+async function row(item) {
+  const open = waits(item), href = `/r/${item.id}`;
+  const state = el('span', { class: 'clock state', 'data-expires': item.phase === 'pending' ? item.expires_at : '' }, T.short[item.phase]);
+  if (!open) return el('a', { class: `item ${['failed', 'rejected'].includes(item.phase) ? 'failed' : ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), command(item.command));
+  const link = el('a', { class: 'item ask', href }, el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(item.host)), state),
+    el('div', { class: 'run' }, command(item.command), ...(item.more_steps ? [el('p', { class: 'where' }, T.moreSteps(item.more_steps))] : [])),
+    el('div', { class: 'foot' }, el('span', {}, ...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)), el('span', {}, `${T.code} ${item.code}`)));
+  link.style.setProperty('--host', await hostColour(item.host));
+  return link;
+}
+
+/** Only for display: the host decides with its own clock. */
+function clocks() {
+  for (const state of document.querySelectorAll('.state[data-expires]')) {
+    const left = Number(state.dataset.expires) - Math.floor(Date.now() / 1000);
+    if (state.dataset.expires) state.textContent = left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.short.expired;
+  }
+}
+
+export async function homePage(app, data) {
+  if (location.search === '?next') {
+    const pending = data.items.filter((i) => i.phase === 'pending');
+    if (pending.length === 1) return location.replace(`/r/${pending[0].id}`);
+    history.replaceState(null, '', '/');
+  }
+  const waiting = el('div'), recent = el('div'), heading = title(''), status = el('p', { class: 'status', role: 'status' });
+  const old = section(T.recent, recent);
+  old.classList.add('recent');
+  app.replaceChildren(bar(), heading, waiting, status, old);
+  let turn = 0;
+  const show = async (items) => {
+    const mine = ++turn;
+    const [now, before] = await Promise.all([items.filter(waits), items.filter((i) => !waits(i))].map((l) => Promise.all(l.map(row))));
+    if (mine !== turn) return;
+    heading.textContent = now.length ? T.waiting : T.nothing;
+    waiting.replaceChildren(...(now.length ? now : [small(T.appear)]));
+    recent.replaceChildren(...before);
+    old.hidden = !before.length;
+    document.title = now.length ? `(${now.length}) Nedry` : 'Nedry';
+    document.body.dataset.waiting = now.length;
+    clocks();
+  };
+  await show(data.items);
+  setInterval(clocks, 1000);
+  const events = new EventSource('/api/v1/list/stream');
+  events.onmessage = (e) => { status.textContent = ''; show(JSON.parse(e.data)); };
+  events.onerror = () => { status.textContent = T.lost; };
+  if (data.push_key) refreshPush();
+  // iOS freezes the page in the background and may show an old one later.
+  addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+}
+
+export function strangerPage(app, { device }) {
+  app.replaceChildren(bar(), title(T.stranger), section([], card('', ...(device ? [small(T.strangerHow), el('p', { class: 'cmd' }, ...safe(device.id)), small(...safe(device.name))] : [small(T.unknown)]))));
+}

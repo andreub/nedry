@@ -1,0 +1,158 @@
+//! `nedry install`, `verify` and `uninstall` on a system with systemd and a real hub:
+//! `./dev.sh --systemd cargo test -p nedry-e2e --test install -- --ignored`.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::*;
+
+/// Output of a shell line, with its errors, and if it went well.
+fn sh(line: &str) -> (bool, String) {
+    let out = Command::new("sh").args(["-c", line]).output().unwrap();
+    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+}
+
+fn ok(line: &str) -> String {
+    let (good, text) = sh(line);
+    assert!(good, "{line}\n{text}");
+    text
+}
+
+/// It must fail, and say why.
+fn refused(line: &str, why: &str) {
+    let (good, text) = sh(line);
+    assert!(!good && text.contains(why), "{line}\n{text}");
+}
+
+fn main_pid() -> String {
+    ok("systemctl show -p MainPID --value nedryd")
+}
+
+const NOTHING: &str =
+    "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && ! id nedry-notify";
+
+#[test]
+#[ignore = "needs systemd"]
+fn a_host_from_nothing_to_nothing() {
+    let w = World::with(Setup { list: true, ..Setup::default() });
+    let dir = w.dir.display().to_string();
+    let (bin, hub) = (format!("{dir}/pkg/nedry"), format!("{NAME}:{}", w.hub_port));
+    ok(&format!(
+        "echo 127.0.0.1 {NAME} >> /etc/hosts; mkdir -p /etc/ssl/certs; cat {dir}/cert.pem >> /etc/ssl/certs/ca-certificates.crt"
+    ));
+    ok("id bot || useradd --uid 1002 bot; id reviewer || useradd --uid 1003 reviewer");
+    ok(&format!(
+        "mkdir -p {dir}/pkg {dir}/mine; cp {} {} {dir}/pkg/",
+        binary("nedry").display(),
+        binary("nedry-notify").display()
+    ));
+    let policy = |text: &str| std::fs::write(w.dir.join("mine/policy.yaml"), text).unwrap();
+    let requesters = |text: &str| std::fs::write(w.dir.join("mine/requesters.yaml"), text).unwrap();
+    let install = format!("{bin} install --name host-c --hub {hub} --config {dir}/mine");
+
+    // What is wrong is said before anything changes.
+    policy(POLICY);
+    requesters("bot:\n  user: nobody-here\n");
+    refused(&install, "requesters.yaml: bot: user not found");
+    requesters("bot:\n  user: bot\nreviewer:\n  user: reviewer\n");
+    policy(&POLICY.replacen("approval: required", "approval: never", 1));
+    refused(&install, "policy.yaml");
+    policy(POLICY);
+    refused(&format!("{bin} install --config {dir}/mine"), "--name and --hub");
+    refused(&format!("{bin} install --name 'x;y' --hub {hub}"), "lowercase");
+    refused(&format!("{bin} install --name host-c --hub 'a.b/$(id)'"), "not the name of a hub");
+    refused(&format!("setpriv --reuid 1002 --regid 1002 --clear-groups {} install", binary("nedry").display()), "only root");
+    assert!(ok(&format!("{install} --dry-run")).contains("new:     /etc/nedry/policy.yaml"));
+    ok(NOTHING);
+
+    let text = ok(&install);
+    let code = ok("nedry host").trim().to_owned();
+    assert!(text.contains(&format!("nedry-hub host accept host-c {code}")), "{text}");
+    ok(&format!("cmp {dir}/mine/policy.yaml /etc/nedry/policy.yaml; systemctl is-active nedryd && systemctl is-enabled nedryd"));
+    // Notifications are installed but off.
+    assert_ne!(ok("systemctl is-active nedry-notify || true").trim(), "active");
+
+    let (good, text) = sh("nedry verify");
+    assert!(!good && text.contains("has not accepted this host") && text.contains("no passkey yet"), "{text}");
+    assert_eq!(text.matches("FAIL").count(), 2, "{text}");
+    let hub = format!("NEDRY_HUB_CONFIG={dir}/hub.yaml {}", binary("nedry-hub").display());
+    ok(&format!("{hub} host accept host-c {code}; cp {dir}/host-a/approvers.yaml /etc/nedry/approvers.yaml"));
+    let text = ok("nedry verify");
+    assert!(text.contains("bot can ask") && text.contains("bot cannot ask as reviewer"), "{text}");
+
+    // It works, from the request to root.
+    let ask = |args: &[&str]| {
+        let start = Instant::now();
+        while !ok("journalctl -u nedryd --no-pager").contains("ready") {
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+        let mut c = w.nedry("host-a", "bot", BOT, args);
+        Asked::wait(c.env("NEDRY_SOCKET", "/run/nedry/r/bot.sock").spawn().unwrap())
+    };
+    let approve = |asked: &Asked| {
+        let origin = format!("https://{NAME}:{}", w.hub_port);
+        let signed = w.key.sign(&w.look(&asked.id).1, &origin, NAME, &nedry_testkey::Forge::default());
+        assert_eq!(w.answer(&asked.id, &signed), 200);
+    };
+    std::thread::sleep(Duration::from_millis(2500)); // The daemon asks again every two seconds.
+    let asked = ask(&["--", "id", "-u"]);
+    approve(&asked);
+    assert_eq!(asked.end().stdout, "0\n");
+
+    // Again: nothing changes and it does not restart. A policy is used without a restart.
+    let (pid, token) = (main_pid(), ok("sha256sum /etc/nedry/hub-token /etc/nedry/approvers.yaml"));
+    let text = ok(&format!("{bin} install"));
+    assert!(!text.contains("changed:") && !text.contains("new:") && main_pid() == pid, "{text}");
+    policy(&POLICY.replacen("[root, www-data]", "[www-data]", 1));
+    let text = ok(&install);
+    assert!(text.contains("changed: /etc/nedry/policy.yaml") && text.contains("-    run_as: [root, www-data]"), "{text}");
+    assert_eq!(main_pid(), pid);
+    let end = w.nedry("host-a", "bot", BOT, &["--", "id"]).env("NEDRY_SOCKET", "/run/nedry/r/bot.sock").output().unwrap();
+    assert_eq!(end.status.code(), Some(nedry_core::EXIT_REFUSED));
+    refused(&format!("{bin} install --name other"), "already host-c");
+    refused(&format!("{bin} install --hub hub.example.net"), "already host-c");
+
+    // A new version does not cut a command that is running, and neither does removing it.
+    ok("systemd-run --quiet --unit nedry-probe-1 sleep 300");
+    ok(&format!("printf x >> {bin}"));
+    refused(&format!("{bin} install"), "nedry-probe-1.service");
+    refused("nedry uninstall --yes", "nedry-probe-1.service");
+    assert_eq!(main_pid(), pid);
+    ok("systemctl stop nedry-probe-1");
+    assert!(ok(&format!("{bin} install")).contains("changed: /usr/local/bin/nedry"));
+    assert_ne!(main_pid(), pid);
+    assert_eq!(ok("sha256sum /etc/nedry/hub-token /etc/nedry/approvers.yaml"), token);
+    ok("cmp /usr/local/bin/nedry /proc/$(systemctl show -p MainPID --value nedryd)/exe");
+
+    // What `verify` has to see, and what installing again repairs.
+    for (harm, seen, repair) in [
+        ("chmod 755 /etc/nedry", "bot cannot see /etc/nedry", ""),
+        ("chmod 644 /etc/nedry/policy.yaml", "only root can read policy.yaml", ""),
+        ("chmod 757 /usr/local/bin/nedry", "bot cannot change the program", ""),
+        ("chmod 777 /usr/local/bin", "bot cannot change the program", "chmod 755 /usr/local/bin"),
+        ("groupadd -f docker; usermod -aG docker bot", "bot is in docker", "gpasswd -d bot docker"),
+        ("chmod 666 /run/nedry/r/bot.sock", "reviewer cannot ask as bot", "systemctl restart nedryd; sleep 1"),
+    ] {
+        ok("nedry verify");
+        ok(harm);
+        let (good, text) = sh("nedry verify");
+        assert!(!good && text.lines().any(|l| l.starts_with("FAIL") && l.contains(seen)), "{harm}\n{text}");
+        ok(&format!("{bin} install; {repair}"));
+    }
+    ok("nedry verify");
+
+    refused("echo no | nedry uninstall", "Nothing was removed");
+    ok("systemctl is-active nedryd");
+    assert!(ok("nedry uninstall --yes").contains("nedry-hub host remove host-c"));
+    ok(NOTHING);
+    ok("test ! -e /run/nedry && test ! -e /etc/systemd/system/nedry-notify.service && id bot");
+    assert_eq!(ok("systemctl list-unit-files 'nedry*' --no-legend || true"), "");
+
+    // Without a policy it refuses everything.
+    ok(&format!("{bin} install --name host-d --hub {NAME}:{}", w.hub_port));
+    assert!(ok("cat /etc/nedry/policy.yaml").contains("rules: []") && Path::new("/etc/nedry/approvers.yaml").exists());
+    ok("nedry uninstall --yes");
+}

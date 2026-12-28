@@ -1,0 +1,184 @@
+//! The live list and push: who may see them, and what leaves the hub.
+
+mod common;
+
+use std::os::unix::fs::MetadataExt;
+use std::time::Duration;
+
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use common::*;
+use nedry_core::unb64;
+
+fn world() -> World {
+    World::with(Setup { list: true, ..Setup::default() })
+}
+
+fn subscribe(w: &World, origin: &str, endpoint: &str) -> u16 {
+    push(w, "on", origin, endpoint)
+}
+
+fn push(w: &World, action: &str, origin: &str, endpoint: &str) -> u16 {
+    let client = w.client(None);
+    let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+    let body = serde_json::json!({ "endpoint": endpoint }).to_string();
+    client
+        .send_with(&mut conn, "POST", &format!("/api/v1/push/{action}"), &[("Origin", origin)], body.as_bytes(), 1 << 20)
+        .unwrap()
+        .status
+}
+
+fn home(w: &World) -> (u16, String) {
+    let (status, body) = w.call(None, "GET", "/", b"");
+    (status, String::from_utf8(body).unwrap())
+}
+
+#[test]
+fn only_the_devices_of_the_configuration_see_the_list() {
+    let w = world();
+    let asked = w.ask("host-a", &["--", "echo", "SECRETCOMMAND"]);
+    assert!(home(&w).1.contains("SECRETCOMMAND"));
+    let endpoint = format!("https://localhost:{}/x", w.push.as_ref().unwrap().port);
+    for device in [Some("another-id"), Some("phone-id2"), Some(""), None] {
+        *w.device.lock().unwrap() = device;
+        let (status, page) = home(&w);
+        assert!(status == 403 && !page.contains("SECRETCOMMAND"), "{device:?}");
+        assert_eq!(w.call(None, "GET", "/api/v1/list/stream", b"").0, 403);
+        for action in ["on", "off", "test"] {
+            assert_eq!(push(&w, action, ORIGIN, &endpoint), 403);
+        }
+        assert_eq!((w.call(None, "GET", "/settings", b"").0, w.call(None, "GET", "/api/v1/pending", b"").0), (403, 403));
+    }
+    // The link to one request still works for everybody.
+    assert_eq!(w.look(&asked.id).0, "pending");
+    // Without an answer from the identity provider there is no access either.
+    *w.device.lock().unwrap() = Some("phone-id");
+    assert_eq!(home(&w).0, 200);
+    std::fs::remove_file(w.dir.join("tailscaled.sock")).unwrap();
+    assert_eq!(home(&w).0, 403);
+    w.deny(&asked.id);
+    asked.end();
+}
+
+#[test]
+fn without_an_identity_provider_nobody_sees_the_list() {
+    let w = World::new();
+    assert_eq!(home(&w).0, 403);
+    assert_eq!(w.call(None, "GET", "/api/v1/list/stream", b"").0, 403);
+}
+
+#[test]
+fn push_says_nothing_and_goes_only_to_known_services() {
+    let w = world();
+    let push = w.push.as_ref().unwrap();
+    let good = format!("https://localhost:{}/sub", push.port);
+    assert_eq!(subscribe(&w, "https://evil.example", &good), 403);
+    for bad in [
+        "https://evil.example/x",
+        "https://localhost.evil.example/x",
+        "http://localhost/x",
+        "https://localhost@evil.example/",
+        "https://10.0.0.1/",
+    ] {
+        assert_eq!(subscribe(&w, ORIGIN, bad), 400, "{bad}");
+    }
+    assert_eq!(subscribe(&w, ORIGIN, &good), 200);
+    let file = std::fs::metadata(w.dir.join("data/push-key.pk8")).unwrap();
+    assert_eq!(file.mode() & 0o777, 0o600);
+
+    let asked = w.ask("host-a", &["--reason", "SECRET", "--", "echo", "SECRET"]);
+    let (head, body) = push.wait(1).remove(0);
+    assert!(head.starts_with("POST /sub HTTP/1.1") && head.contains("Content-Length: 0\r\n") && body.is_null(), "{head}");
+    assert!(!head.contains("SECRET") && !head.contains(&asked.id) && !head.contains("host-a") && !head.contains(NAME), "{head}");
+    // The push service can check that it is always the same hub.
+    let line = head.lines().find_map(|l| l.strip_prefix("Authorization: vapid t=")).unwrap();
+    let (token, key) = line.split_once(", k=").unwrap();
+    assert!(home(&w).1.contains(key));
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    let check = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, unb64(key).unwrap());
+    check.verify(signed.as_bytes(), &unb64(signature).unwrap()).unwrap();
+    let claims: serde_json::Value = serde_json::from_slice(&unb64(signed.split_once('.').unwrap().1).unwrap()).unwrap();
+    assert_eq!(claims["aud"], format!("https://localhost:{}", push.port));
+    w.deny(&asked.id);
+    asked.end();
+
+    // The person removed the page: the service says so, and the hub forgets the address.
+    push.answers.lock().unwrap().push_back((410, String::new()));
+    for calls in [2, 2] {
+        let asked = w.ask("host-a", &["--", "true"]);
+        push.wait(calls);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(push.calls.lock().unwrap().len(), calls);
+        w.deny(&asked.id);
+        asked.end();
+    }
+}
+
+#[test]
+fn subscriptions_and_the_key_survive_a_restart() {
+    let mut w = world();
+    let port = w.push.as_ref().unwrap().port;
+    assert_eq!(subscribe(&w, ORIGIN, &format!("https://localhost:{port}/sub")), 200);
+    let key = |page: String| page.split_once("\"push_key\":\"").unwrap().1[..87].to_owned();
+    let before = key(home(&w).1);
+    w.stop_hub();
+    w.start_hub();
+    assert_eq!(key(home(&w).1), before);
+    std::thread::sleep(Duration::from_millis(2500));
+    let asked = w.ask("host-a", &["--", "true"]);
+    w.push.as_ref().unwrap().wait(1);
+    w.deny(&asked.id);
+    asked.end();
+}
+
+#[test]
+fn a_test_only_goes_to_an_address_that_is_on() {
+    let w = world();
+    let platform = w.push.as_ref().unwrap();
+    let endpoint = format!("https://localhost:{}/sub", platform.port);
+    assert_eq!(push(&w, "test", ORIGIN, &endpoint), 404);
+    assert_eq!(subscribe(&w, ORIGIN, &endpoint), 200);
+    assert_eq!(push(&w, "test", "https://evil.example", &endpoint), 403);
+    assert_eq!(push(&w, "test", ORIGIN, &endpoint), 200);
+    platform.wait(1);
+    assert_eq!(push(&w, "off", "https://evil.example", &endpoint), 403);
+    assert_eq!(push(&w, "off", ORIGIN, &endpoint), 200);
+    assert_eq!(push(&w, "test", ORIGIN, &endpoint), 404);
+    assert_eq!(platform.calls.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_certificate_comes_from_tailscale_and_is_renewed() {
+    let mut w = world();
+    let pair = w.dir.join("tailscale.pem");
+    let old = w.client(None);
+    let connects = |c: &nedry_http::Client| {
+        c.connect(Duration::from_secs(3)).and_then(|mut io| c.send(&mut io, "GET", "/manifest.webmanifest", b"", 10_000)).is_ok()
+    };
+    assert!(connects(&old));
+
+    // The hub starts before its node has joined: it waits, and does not exit.
+    w.stop_hub();
+    let first = std::fs::read(&pair).unwrap();
+    std::fs::remove_file(&pair).unwrap();
+    let late = std::thread::spawn({
+        let pair = pair.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            std::fs::write(pair, first).unwrap();
+        }
+    });
+    let start = std::time::Instant::now();
+    w.start_hub();
+    late.join().unwrap();
+    assert!(start.elapsed() > Duration::from_millis(1200) && connects(&old));
+
+    let new = rcgen::generate_simple_self_signed(vec![NAME.into()]).unwrap();
+    std::fs::write(&pair, new.signing_key.serialize_pem() + &new.cert.pem()).unwrap();
+    std::fs::write(w.dir.join("cert.pem"), new.cert.pem()).unwrap();
+    let start = std::time::Instant::now();
+    while !connects(&w.client(None)) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the new certificate is not in use");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!connects(&old));
+}

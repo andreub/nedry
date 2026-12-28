@@ -1,0 +1,32 @@
+# Publishes the images of a version: git tag v0.1.0 && git push origin v0.1.0
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - name: Tests
+        run: |
+          web/build.sh --check
+          docker build -q -t nedry-dev -f dev.Dockerfile .
+          ./dev.sh sh -c 'cargo fmt --check && cargo build && cargo test --workspace'
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          docker buildx build --provenance=false --platform linux/amd64,linux/arm64 --target hub -t "$repo-hub:${GITHUB_REF_NAME#v}" --push .
+          docker buildx build --provenance=false --platform linux/amd64,linux/arm64 --target host -t "$repo-host:${GITHUB_REF_NAME#v}" --push .

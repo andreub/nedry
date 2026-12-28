@@ -1,0 +1,136 @@
+import { T, spanish } from './texts.js';
+import { NoPrf, b64, challenge, createPasskey, hex, join, sha256, sign, unb64 } from './sign.js';
+import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
+import { homePage, strangerPage } from './home.js';
+import { settingsPage } from './settings.js';
+
+const app = document.getElementById('app');
+const data = JSON.parse(document.getElementById('data').textContent);
+document.documentElement.lang = spanish ? 'es' : 'en';
+
+function fileCard(file) {
+  const bytes = unb64(file.content);
+  let content;
+  try { content = el('pre', {}, ...safe(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), '\n\t')); } catch { content = el('p', {}, el('strong', {}, T.binary)); }
+  return card('file', el('p', { class: 'cmd' }, el('b', {}, ...safe(file.name))), content, small(`SHA-256 ${file.sha256.slice(0, 16)}…, ${bytes.length} bytes`));
+}
+
+/** Apps such as Telegram may open links in their own browser, where passkeys do not work. */
+function browserHelp() {
+  const phone = /iPhone|iPad/.test(navigator.userAgent);
+  return card('help', el('p', {}, T.embedded), ...(phone ? [el('a', { href: `x-safari-${location.href}` }, T.openSafari)] : []));
+}
+
+/** Follows the state that the hub pushes. */
+function follow(id, onChange) {
+  const events = new EventSource(`/r/${id}/stream`);
+  events.onmessage = (e) => { const s = JSON.parse(e.data); onChange(s); if (!['pending', 'answered', 'running'].includes(s.phase)) events.close(); };
+}
+
+async function approvalPage() {
+  const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  const code = hex(await challenge('nedry/v1/approve', bytes)).slice(0, 8);
+  document.title = `Nedry: ${r.host}`;
+
+  const steps = r.steps.map((s) => [command(s.argv), el('p', { class: 'where' }, `${T.inDir} `, ...safe(s.cwd))]);
+  const env = Object.entries(r.env).map(([k, v]) => el('p', { class: 'cmd' }, ...safe(`${k}=${quoted(v)}`)));
+  const files = r.files.map(fileCard);
+  const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
+  const flags = [...(oddSeen ? ['odd'] : []), ...r.flags];
+  const warnings = flags.length
+    ? el('section', { class: 'warn' }, el('h2', {}, T.warnings), el('ul', {}, flags.map((f) => el('li', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f))))))
+    : el('section', {}, small(T.none));
+
+  const clock = el('span', { class: 'clock' }), top = el('p', {}, T.title), wants = el('span', {}, T.wants), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
+  help.hidden = Boolean(window.PublicKeyCredential);
+  const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
+  const header = el('header', { class: 'ask' }, top, el('h1', {}, ...safe(r.host)),
+    el('p', { class: 'who' }, el('strong', {}, ...safe(r.requester.name)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
+    steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
+    el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
+  header.style.setProperty('--host', await hostColour(r.host));
+  app.replaceChildren(bar(), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
+    ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
+    el('div', { class: 'actions' }, approve, deny), status, help);
+
+  let phase = 'pending';
+  const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
+  const lock = (on) => { approve.disabled = deny.disabled = on; };
+  const show = (s) => {
+    phase = s.phase;
+    document.body.dataset.phase = phase;
+    if (phase === 'pending') return;
+    // The top says it too: on a finished request it must not look as if an answer were missing.
+    top.textContent = `${T.short[phase]} ${T.inHost}`;
+    clock.textContent = '';
+    if (!['answered', 'running'].includes(phase)) wants.textContent = T.wanted;
+    lock(true);
+    help.hidden = true;
+    approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);
+    const bad = ['failed', 'rejected', 'expired'].includes(phase);
+    say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), bad ? 'bad' : phase === 'succeeded' ? 'good' : '');
+  };
+  const refused = (statusCode) => { lock(statusCode === 409); say({ 409: T.already, 503: T.offline, 404: T.gone }[statusCode] ?? T.failedSend, 'bad'); };
+  const send = async (work) => {
+    lock(true);
+    try { const answer = await work(); if (!answer.ok) refused(answer.status); } catch (e) {
+      if (phase !== 'pending') return;
+      lock(false);
+      help.hidden = false;
+      say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : T.failedSend, 'bad');
+    }
+  };
+  approve.onclick = () => send(async () => {
+    say(T.signing);
+    const { assertion } = await sign('nedry/v1/approve', bytes, data.credentials);
+    say(T.sending);
+    return post(`/api/v1/requests/${r.id}/assertion`, assertion);
+  });
+  deny.onclick = () => send(() => post(`/api/v1/requests/${r.id}/deny`));
+
+  // Only for display: the host decides with its own clock.
+  const tick = () => {
+    const left = Math.max(0, r.expires_at - Math.floor(Date.now() / 1000));
+    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} ${T.left}` : T.expiredNow;
+  };
+  tick(); setInterval(tick, 1000);
+  show(data);
+  follow(r.id, show);
+}
+
+async function enrollPage() {
+  const bytes = unb64(data.request), r = JSON.parse(new TextDecoder().decode(bytes));
+  document.title = `Nedry: ${T.enroll}`;
+  const button = el('button', { class: 'go', type: 'button' }, T.create), status = el('p', { class: 'status', role: 'status' }), result = el('div');
+  app.replaceChildren(bar(), title(T.enroll), section([], card('', el('p', {}, `${T.enrollAs} `, el('strong', {}, ...safe(r.approver)), ` ${T.enrollOn} `, el('strong', {}, ...safe(r.host)), '.'), small(T.enrollSteps)), card('claim', el('p', {}, T.enrollHint))),
+    el('div', { class: 'actions' }, button), status, result);
+  const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
+  let passkey;
+  // Each use of the passkey has its own tap: Safari may refuse a second one without it.
+  const step = (work) => async () => {
+    button.disabled = true; say(T.signing);
+    try { await work(); } catch (e) { button.disabled = false; say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' ? T.cancelled : `${T.failedSend} (${e.message})`, 'bad'); }
+  };
+  button.onclick = step(async () => {
+    passkey = await createPasskey(`${r.approver} (Nedry)`);
+    button.textContent = T.check; button.disabled = false; say('');
+    button.onclick = step(async () => {
+      const { assertion, mldsa65Public } = await sign('nedry/v1/enroll', bytes, [passkey.id]);
+      const print = hex(await sha256(join(new TextEncoder().encode(passkey.id), passkey.es256, mldsa65Public))).slice(0, 20).match(/.{4}/g).join(' ');
+      const answer = await post(`/api/v1/enrollments/${r.id}/answer`, { es256: b64(passkey.es256), mldsa65: b64(mldsa65Public), assertion });
+      if (!answer.ok) throw new Error(String(answer.status));
+      button.hidden = true; say('');
+      result.replaceChildren(card('', el('p', {}, T.compare), el('p', { class: 'print' }, print)));
+    });
+  });
+  follow(r.id, (s) => {
+    document.body.dataset.phase = s.phase;
+    if (s.phase === 'succeeded') { say(T.enrolled, 'good'); } else if (!['pending', 'answered'].includes(s.phase)) { button.disabled = true; say(T.enrollDenied, 'bad'); }
+  });
+}
+
+if (data.kind === 'home') homePage(app, data);
+else if (data.kind === 'settings') settingsPage(app, data);
+else if (data.kind === 'stranger') strangerPage(app, data);
+else if (!data.request) app.replaceChildren(bar(), title(T.gone));
+else (data.kind === 'enrollment' ? enrollPage : approvalPage)();

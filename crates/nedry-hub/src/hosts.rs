@@ -1,0 +1,237 @@
+//! Which hosts may talk to this hub. A new one waits until the admin, on the hub's machine, accepts its code.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use nedry_core::{hex, host_code, sha256, valid_name};
+use serde::{Deserialize, Serialize};
+
+use crate::identity::Peer;
+use crate::push::write_private;
+use crate::{Hub, Shared, lock};
+
+const MAX_WAITING: usize = 20;
+/// A host that is still there asks again every few seconds.
+const FORGET: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    /// SHA-256 (hex) of its token.
+    token: String,
+    /// The only device that may use that token, if the identity provider knew it.
+    node: Option<String>,
+}
+
+struct Waiting {
+    name: String,
+    known: Known,
+    device: String,
+    seen: Instant,
+}
+
+#[derive(Default)]
+pub struct Hosts {
+    /// `None` without a data folder: then only the hosts of the configuration exist.
+    file: Option<PathBuf>,
+    known: Mutex<BTreeMap<String, Known>>,
+    waiting: Mutex<Vec<Waiting>>,
+    /// Wakes the open streams, so that the one of a removed host ends at once.
+    pub removed: tokio::sync::Notify,
+}
+
+/// SHA-256 of the token of the call.
+fn token(headers: &HeaderMap) -> Option<String> {
+    let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
+    Some(hex(&sha256(&[token.as_bytes()])))
+}
+
+impl Hosts {
+    pub fn load(data: Option<&Path>, fixed: BTreeMap<String, String>) -> Result<Self, String> {
+        let file = data.map(|d| d.join("hosts.json"));
+        let mut known: BTreeMap<String, Known> = match file.as_ref().map(std::fs::read) {
+            Some(Ok(bytes)) => serde_json::from_slice(&bytes).map_err(|e| format!("hosts.json: {e}"))?,
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("hosts.json: {e}")),
+            _ => BTreeMap::new(),
+        };
+        known.extend(fixed.into_iter().map(|(name, token)| (name, Known { token, node: None })));
+        Ok(Hosts { file, known: Mutex::new(known), ..Hosts::default() })
+    }
+
+    fn save(&self, known: &BTreeMap<String, Known>) -> Result<(), String> {
+        let file = self.file.as_ref().ok_or("this hub has no `data` folder")?;
+        let text = serde_json::to_vec_pretty(known).map_err(|e| e.to_string())?;
+        write_private(file, &text).map_err(|e| format!("hosts.json: {e}"))
+    }
+
+    pub fn is(&self, name: &str, wanted: &Known) -> bool {
+        lock(&self.known).get(name) == Some(wanted)
+    }
+
+    fn accept(&self, name: &str, code: &str) -> Result<String, String> {
+        let plain = |s: &str| s.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_lowercase();
+        let mut waiting = lock(&self.waiting);
+        waiting.retain(|w| w.seen.elapsed() < FORGET);
+        if !waiting.iter().any(|w| w.name == name) {
+            return Err(format!("no host called {name} is waiting"));
+        }
+        let found = waiting.iter().position(|w| w.name == name && plain(&host_code(name, &w.known.token)) == plain(code));
+        let Some(found) = found else {
+            return Err(format!(
+                "that is not the code of the {name} that is waiting. Do not accept it: read the code again on the host"
+            ));
+        };
+        let mut known = lock(&self.known);
+        if known.contains_key(name) {
+            return Err(format!("there is already a host called {name}: remove it first"));
+        }
+        let mut next = known.clone();
+        let new = waiting.swap_remove(found);
+        next.insert(name.to_owned(), new.known.clone());
+        self.save(&next)?;
+        *known = next;
+        waiting.retain(|w| w.name != name);
+        Ok(match new.known.node {
+            Some(_) => format!("{name} accepted. Its token only works from the device {}.", new.device),
+            None => format!("{name} accepted. The hub does not know its device, so its token works from any."),
+        })
+    }
+
+    fn remove(&self, name: &str) -> Result<String, String> {
+        let mut known = lock(&self.known);
+        let mut next = known.clone();
+        next.remove(name).ok_or(format!("no host called {name}"))?;
+        self.save(&next)?;
+        *known = next;
+        Ok(format!("{name} removed. It cannot ask for anything any more."))
+    }
+
+    fn list(&self) -> String {
+        let mut text = String::new();
+        for (name, k) in lock(&self.known).iter() {
+            text += &format!("accepted  {name}  {}\n", k.node.as_deref().unwrap_or("any device"));
+        }
+        for w in lock(&self.waiting).iter().filter(|w| w.seen.elapsed() < FORGET) {
+            text += &format!("waiting   {}  {}  code {}\n", w.name, w.device, host_code(&w.name, &w.known.token));
+        }
+        if text.is_empty() { "no hosts yet".into() } else { text.trim_end().into() }
+    }
+}
+
+impl Hub {
+    /// The host that owns the token, if it calls from its own device.
+    pub async fn host(&self, headers: &HeaderMap, peer: Peer) -> Result<(String, Known), StatusCode> {
+        let token = token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+        let found = lock(&self.hosts.known).iter().find(|(_, k)| k.token == token).map(|(n, k)| (n.clone(), k.clone()));
+        let (name, known) = found.ok_or(StatusCode::UNAUTHORIZED)?;
+        if let Some(node) = &known.node
+            && self.identity.identify(peer).await.is_none_or(|d| d.id != *node)
+        {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        Ok((name, known))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Join {
+    host: String,
+}
+
+/// A host that is not known asks to be accepted. It gets nothing until then.
+pub async fn join(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(Join { host: name }): Json<Join>,
+) -> StatusCode {
+    let Some(token) = token(&headers) else { return StatusCode::UNAUTHORIZED };
+    if hub.hosts.file.is_none() || !valid_name(&name) {
+        return StatusCode::BAD_REQUEST;
+    }
+    let device = hub.identity.identify(peer).await;
+    let (node, device) = device.map_or((None, "unknown device".to_owned()), |d| (Some(d.id), d.name));
+    // Shown in the terminal of the admin.
+    let device = device.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. ".contains(*c)).take(64).collect();
+    let mut waiting = lock(&hub.hosts.waiting);
+    waiting.retain(|w| w.seen.elapsed() < FORGET && w.known.token != token);
+    if waiting.len() >= MAX_WAITING {
+        waiting.remove(0);
+    }
+    waiting.push(Waiting { name, known: Known { token, node }, device, seen: Instant::now() });
+    StatusCode::ACCEPTED
+}
+
+/// Orders of the admin, through a socket that only the hub's user and root can open. One line in, the answer out.
+pub fn admin(hub: Arc<Hub>, data: &Path) -> std::io::Result<()> {
+    let path = data.join("admin.sock");
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600))?;
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let Ok(line) = nedry_http::read_line(&mut BufReader::new(&stream), 4096) else { continue };
+            let words: Vec<&str> = line.split(' ').collect();
+            let answer = match words.as_slice() {
+                ["list"] => Ok(hub.hosts.list()),
+                ["accept", name, code @ ..] => hub.hosts.accept(name, &code.concat()),
+                ["remove", name] => hub.hosts.remove(name).inspect(|_| {
+                    lock(&hub.streams).remove(*name);
+                    hub.hosts.removed.notify_waiters();
+                }),
+                _ => Err(USAGE.into()),
+            };
+            let text = match answer {
+                Ok(text) => format!("ok\n{text}\n"),
+                Err(text) => format!("error\n{text}\n"),
+            };
+            let _ = stream.write_all(text.as_bytes());
+        }
+    });
+    Ok(())
+}
+
+const USAGE: &str = "\
+nedry-hub host list
+nedry-hub host accept NAME CODE      CODE as `nedry host` shows it on that host
+nedry-hub host remove NAME
+The configuration is NEDRY_HUB_CONFIG, or /etc/nedry-hub/hub.yaml";
+
+/// `nedry-hub host …`, next to the running hub.
+pub fn command(data: &Path, words: &[String]) -> i32 {
+    if words.is_empty() {
+        eprintln!("{USAGE}");
+        return 2;
+    }
+    let ask = || -> std::io::Result<(bool, String)> {
+        let mut stream = UnixStream::connect(data.join("admin.sock"))?;
+        stream.write_all(format!("{}\n", words.join(" ").replace('\n', " ")).as_bytes())?;
+        let mut lines = BufReader::new(stream).lines();
+        let good = lines.next().transpose()?.as_deref() == Some("ok");
+        Ok((good, lines.collect::<Result<Vec<_>, _>>()?.join("\n")))
+    };
+    match ask() {
+        Ok((true, text)) => {
+            println!("{text}");
+            0
+        }
+        Ok((false, text)) => {
+            eprintln!("{text}");
+            1
+        }
+        Err(e) => {
+            eprintln!("cannot talk to the hub: {e}. Is it running, and are you its user or root?");
+            1
+        }
+    }
+}

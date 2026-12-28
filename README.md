@@ -5,7 +5,7 @@
 **Approve root commands from your phone.** A program without privileges, such as an AI assistant, asks to run something as root. You see exactly what will run, approve it with Face ID, and
 only then does the machine run it.
 
-> Status: design finished, prototype in progress. Do not install it anywhere yet.
+> Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). Installing it on real machines is starting, with the images of each release.
 
 ```
 assistant ──► nedry run -- apt-get install -y jq
@@ -25,3 +25,67 @@ What makes it different from an "Approve" button in a chat:
 ## Read more
 
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
+
+## Try it with your phone
+
+Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificates enabled, and Tailscale on the phone. Everything runs in containers on your computer.
+
+```bash
+demo/demo.sh tour      # about 5 minutes: it guides you step by step
+demo/demo.sh up        # update it later, keeping your passkey
+demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
+demo/demo.sh down      # removes everything
+```
+
+The address without a path (`https://nedry-demo…`) lists every request, live. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
+
+Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
+
+## Try the tests
+
+You only need Docker: nothing is installed on your machine.
+
+```bash
+docker build -t nedry-dev -f dev.Dockerfile .
+./dev.sh sh -c 'cargo build && cargo test --workspace'
+
+# The page, in a real browser
+docker build -t nedry-browser -f browser.Dockerfile .
+./dev.sh --browser sh -c 'cargo build && cargo test -p nedry-e2e --test browser -- --ignored'
+
+# Real systemd units, with the service files installed. This container is privileged
+docker build -t nedry-systemd -f systemd.Dockerfile .
+./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
+```
+
+`crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
+
+| Folder | What it is |
+|---|---|
+| `crates/nedry` | The command, and the root daemon that runs what was approved |
+| `crates/nedry-hub` | The web service that relays requests and answers |
+| `crates/nedry-approval` | Verifies the two signatures. The only code that can authorize a request |
+| `crates/nedry-policy` | Who may ask for what, and warnings |
+| `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
+| `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
+| `systemd` | Service files for a host, with their sandbox |
+| `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
+| `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
+
+## Install on a host
+
+It needs systemd, a C library as new as the one of Debian 13, and the hub running. The program comes from the private image, so log in to ghcr.io first. Do it in a folder that no other user can write to, because root is going to run that file:
+
+```bash
+id=$(docker create ghcr.io/andreub/nedry-host:0.1.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
+sudo nedry verify
+```
+
+`my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+
+For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
+
+## Publish a version
+
+Set `version` in `Cargo.toml`, merge, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.

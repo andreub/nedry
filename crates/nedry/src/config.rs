@@ -1,0 +1,177 @@
+//! Files in `/etc/nedry`. They are read again for each request, so a change applies at once.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
+
+use nedry_approval::PinnedKey;
+use nedry_core::unb64;
+use nedry_policy::{Account, Policy, parse_requesters};
+use serde::Deserialize;
+
+const MAX_CONFIG: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub host: String,
+    pub run_dir: String,
+    /// Name and address of the hub. The address is separate so that tests can go through a slow link.
+    pub hub_name: String,
+    pub hub_address: String,
+    pub origin: String,
+    pub hub_ca: String,
+    /// Where `nedry-notify` listens. Without it there are no notifications.
+    #[serde(default)]
+    pub notify_socket: Option<String>,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub runner: Runner,
+}
+
+/// How commands start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runner {
+    #[default]
+    Systemd,
+    /// Children of the daemon. Only for containers without systemd.
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    pub per_hour: usize,
+    pub denials: u32,
+    pub pause_seconds: u64,
+    pub command_seconds: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { per_hour: 20, denials: 2, pause_seconds: 300, command_seconds: 900 }
+    }
+}
+
+/// Reads a file that only root may change or read.
+fn read_private(path: &Path) -> Result<String, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| fail(&e))?;
+    let meta = file.metadata().map_err(|e| fail(&e))?;
+    if meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+        return Err(fail(&"must belong to root with mode 0600"));
+    }
+    let mut text = String::new();
+    file.take(MAX_CONFIG).read_to_string(&mut text).map_err(|e| fail(&e))?;
+    Ok(text)
+}
+
+pub fn load(dir: &Path) -> Result<Config, String> {
+    serde_saphyr::from_str(&read_private(&dir.join("nedryd.yaml"))?).map_err(|e| format!("nedryd.yaml: {e}"))
+}
+
+/// Connects as this host.
+pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, String> {
+    let ca = std::fs::read(&config.hub_ca).map_err(|e| format!("{}: {e}", config.hub_ca))?;
+    Ok(nedry_http::Client {
+        tls: nedry_http::client_config(&ca).map_err(|e| e.to_string())?,
+        name: config.hub_name.clone(),
+        address: config.hub_address.clone(),
+        token: Some(token(dir)?),
+    })
+}
+
+/// The first time, it creates it. It is never shown: the admin compares a code made from its hash.
+fn token(dir: &Path) -> Result<String, String> {
+    let path = dir.join("hub-token");
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let token = nedry_core::random_id().ok_or("no randomness available")?;
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+        Ok(mut file) => {
+            file.write_all(token.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| fail(&e))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(fail(&e)),
+    }
+    let token = read_private(&path)?.trim().to_owned();
+    if token.len() < 32 { Err(fail(&"it is too short; delete it to create another")) } else { Ok(token) }
+}
+
+/// Code of this host, to compare when the hub accepts it.
+pub fn host_code(config: &Config, dir: &Path) -> Result<String, String> {
+    Ok(nedry_core::host_code(&config.host, &nedry_core::hex(&nedry_core::sha256(&[token(dir)?.as_bytes()]))))
+}
+
+pub fn policy(dir: &Path) -> Result<Policy, String> {
+    Policy::parse(&read_private(&dir.join("policy.yaml"))?).map_err(|e| format!("policy.yaml: {e}"))
+}
+
+/// Read each time, because users change while the daemon runs.
+pub fn account(name: &str) -> Result<Account, String> {
+    nedry_policy::account(name, &std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?)
+}
+
+pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
+    parse_requesters(&read_private(&dir.join("requesters.yaml"))?, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyEntry {
+    pub name: String,
+    pub credential_id: String,
+    pub es256_public_key: String,
+    pub mldsa65_public_key: String,
+}
+
+pub type KeyFile = BTreeMap<String, Vec<KeyEntry>>;
+
+pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
+    serde_saphyr::from_str(&read_private(&dir.join("approvers.yaml"))?).map_err(|e| format!("approvers.yaml: {e}"))
+}
+
+/// Replaces the file in one step, so nobody reads half of it. JSON is valid YAML, and quotes every value.
+pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
+    let mut text = String::from("# Passkeys accepted on this host. Managed by `nedry approver`.\n");
+    for (approver, list) in keys {
+        text.push_str(&format!("{approver}:\n"));
+        for k in list {
+            text.push_str(&format!(
+                "  - name: {}\n    credential_id: {:?}\n    es256_public_key: {:?}\n    mldsa65_public_key: {:?}\n",
+                k.name, k.credential_id, k.es256_public_key, k.mldsa65_public_key
+            ));
+        }
+        if list.is_empty() {
+            text.pop();
+            text.push_str(" []\n");
+        }
+    }
+    if keys.is_empty() {
+        text.push_str("{}\n");
+    }
+    let (path, new) = (dir.join("approvers.yaml"), dir.join("approvers.yaml.new"));
+    let fail = |e: std::io::Error| format!("{}: {e}", new.display());
+    let _ = std::fs::remove_file(&new);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(fail)?;
+    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, path)).map_err(fail)
+}
+
+pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
+    let mut keys = Vec::new();
+    for (approver, list) in key_file(dir)? {
+        for entry in list {
+            let decode = |s: &str| unb64(s).ok_or_else(|| format!("approvers.yaml: {approver}: key is not base64url"));
+            keys.push(PinnedKey {
+                es256: decode(&entry.es256_public_key)?,
+                mldsa65: decode(&entry.mldsa65_public_key)?,
+                credential_id: entry.credential_id,
+                approver: approver.clone(),
+            });
+        }
+    }
+    Ok(keys)
+}

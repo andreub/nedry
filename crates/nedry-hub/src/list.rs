@@ -1,0 +1,174 @@
+//! The home page: every request, live. Only for the devices in `viewers`.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::Json;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use nedry_core::{Request, code};
+use serde::{Deserialize, Serialize};
+use tokio_stream::StreamExt;
+use tokio_stream::wrappers::WatchStream;
+
+use crate::identity::{Device, Peer};
+use crate::{HEARTBEAT, Hub, Phase, Shared, Status, lock, push};
+
+const MAX_FINISHED: usize = 20;
+const MAX_TEXT: usize = 200;
+
+/// What the list shows of a request. The page of the request has everything.
+#[derive(Debug, Clone, Serialize)]
+pub struct Summary {
+    host: String,
+    requester: String,
+    run_as: String,
+    code: String,
+    /// The first command, cut if it is long.
+    command: Vec<String>,
+    more_steps: usize,
+    expires_at: u64,
+    created_at: u64,
+}
+
+impl Summary {
+    pub fn new(request: &Request, bytes: &[u8]) -> Self {
+        let mut left = MAX_TEXT;
+        let mut command = Vec::new();
+        for arg in request.steps.first().map(|s| s.argv.as_slice()).unwrap_or_default() {
+            let cut: String = arg.chars().take(left).collect();
+            left = left.saturating_sub(cut.chars().count());
+            let whole = cut.len() == arg.len();
+            command.push(if whole { cut } else { cut + "…" });
+            if left == 0 {
+                break;
+            }
+        }
+        Summary {
+            host: request.host.clone(),
+            requester: request.requester.name.clone(),
+            run_as: request.run_as.clone(),
+            code: code(bytes),
+            command,
+            more_steps: request.steps.len().saturating_sub(1),
+            expires_at: request.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Item {
+    id: String,
+    #[serde(flatten)]
+    status: Status,
+    #[serde(flatten)]
+    summary: Summary,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Home {
+    Home {
+        items: Vec<Item>,
+        push_key: Option<String>,
+    },
+    Settings {
+        device: Device,
+        push_key: Option<String>,
+    },
+    /// The device is not in `viewers`, or nobody knows who it is.
+    Stranger {
+        device: Option<Device>,
+    },
+}
+
+impl Hub {
+    /// Waiting ones first, and then the last ones that ended. Newest first in both.
+    fn items(&self) -> Vec<Item> {
+        let requests = lock(&self.requests);
+        let mut items: Vec<Item> = requests
+            .iter()
+            .filter_map(|(id, e)| Some(Item { id: id.clone(), status: *e.status.borrow(), summary: e.summary.clone()? }))
+            .collect();
+        items.sort_by_key(|i| (i.status.phase.is_final(), std::cmp::Reverse(i.summary.created_at)));
+        let waiting = items.iter().filter(|i| !i.status.phase.is_final()).count();
+        items.truncate(waiting.saturating_add(MAX_FINISHED));
+        items
+    }
+
+    async fn viewer(&self, peer: Peer) -> Result<Device, Option<Device>> {
+        match self.identity.identify(peer).await {
+            Some(device) if self.viewers.contains(&device.id) => Ok(device),
+            other => Err(other),
+        }
+    }
+}
+
+pub async fn home(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    match hub.viewer(peer).await {
+        Ok(_) => {
+            let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
+            hub.page.render(Some(&Home::Home { items: hub.items(), push_key }))
+        }
+        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Home::Stranger { device }))).into_response(),
+    }
+}
+
+/// Sends the whole list each time that something changes.
+pub async fn follow(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<impl IntoResponse, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    let changes = WatchStream::new(hub.changes.subscribe());
+    let hub = Arc::clone(&hub);
+    let events = changes.map(move |_| Event::default().json_data(hub.items()));
+    Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT)))
+}
+
+/// The settings of this device.
+pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    match hub.viewer(peer).await {
+        Ok(device) => {
+            let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
+            hub.page.render(Some(&Home::Settings { device, push_key }))
+        }
+        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Home::Stranger { device }))).into_response(),
+    }
+}
+
+/// Hosts with something pending: the phone asks when a push arrives, because the push itself says nothing.
+pub async fn pending(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<String>>, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(hub.items().into_iter().filter(|i| i.status.phase == Phase::Pending).map(|i| i.summary.host).collect()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    On,
+    Off,
+    Test,
+}
+
+/// Turns push on or off for this device, or sends it a test.
+pub async fn push(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    Path(action): Path<Action>,
+    headers: HeaderMap,
+    Json(wanted): Json<push::Wanted>,
+) -> StatusCode {
+    // The device is known by its address, so another web page open on it must not be able to ask in its name.
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if text(header::ORIGIN) != format!("https://{}", text(header::HOST)) {
+        return StatusCode::FORBIDDEN;
+    }
+    let Ok(device) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
+    let Some(push) = &hub.push else { return StatusCode::NOT_FOUND };
+    match action {
+        Action::On => push.subscribe(device.id, wanted),
+        Action::Off => push.unsubscribe(&device.id, &wanted),
+        Action::Test => push.test(&device.id, wanted),
+    }
+}
