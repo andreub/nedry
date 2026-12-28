@@ -59,18 +59,21 @@ pre { font-size: .85rem; padding: .8rem 0; }
 .claim { border-left: 3px dashed var(--soft); padding-left: .9rem; overflow-wrap: anywhere; }
 .card { background: var(--surface); border-radius: 8px; padding: .8rem .9rem; }
 .card + .card, .card + .claim { margin-top: 1rem; }
+.card p + p { margin-top: .4rem; }
 .file { margin: .8rem -1rem 0; border-radius: 0; padding: .8rem 1rem; }
 
 .actions { display: grid; gap: .7rem; margin-top: 2rem; }
 button { min-height: 56px; border-radius: 10px; font: 700 1.3rem var(--sign); cursor: pointer; border: 2px solid transparent; }
 .go { background: var(--go); color: var(--go-ink); }
 .no { background: transparent; color: var(--bad); border-color: currentColor; }
+a.button { display: grid; place-items: center; min-height: 56px; padding: 0 1rem; border-radius: 10px; font: 700 1.3rem var(--sign); text-decoration: none; text-align: center; }
+.first { margin-bottom: 2.5rem; }
+.more { display: inline-block; padding: .8rem 0; color: inherit; font-weight: 600; }
 button:disabled { opacity: .5; cursor: default; }
 .status { font: 700 1.4rem/1.25 var(--sign); margin-top: 1.5rem; min-height: 1.25em; overflow-wrap: anywhere; }
 .status:empty { min-height: 0; margin: 0; }
 .status.good { color: var(--good); } .status.bad { color: var(--bad); }
 .help { margin-top: 1rem; } .help a { color: inherit; font-weight: 600; display: inline-block; padding: .6rem 0; }
-.print { font: 700 1.25rem/1.6 var(--mono); margin-top: .4rem; }
 
 a.item { display: block; color: inherit; text-decoration: none; }
 a.ask { color: #fff; border-radius: 8px; overflow: hidden; }

@@ -8,6 +8,11 @@ export const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '
 export const join = (...parts) => { const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { all.set(p, at); at += p.length; } return all; };
 export const sha256 = async (bytes) => new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 
+export async function hmac(key, bytes) {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return crypto.subtle.sign('HMAC', k, bytes);
+}
+
 export class NoPrf extends Error {}
 
 /** Same as `nedry_core::challenge`. */
@@ -41,11 +46,12 @@ export async function sign(context, bytes, credentialIds) {
   };
 }
 
-/** Creates the passkey. Returns its id and the P-256 point (65 bytes). */
-export async function createPasskey(user) {
+/** Creates the passkey, unless this device has one of `known`. Returns its id and the P-256 point (65 bytes). */
+export async function createPasskey(user, known) {
   const credential = await navigator.credentials.create({ publicKey: {
     rp: { id: location.hostname, name: 'Nedry' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: user, displayName: user },
     challenge: crypto.getRandomValues(new Uint8Array(32)), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000,
+    excludeCredentials: known.map((id) => ({ type: 'public-key', id: unb64(id) })),
     authenticatorSelection: { residentKey: 'required', userVerification: 'required' }, extensions: { prf: {} },
   } });
   return { id: b64(credential.rawId), es256: point(credential) };

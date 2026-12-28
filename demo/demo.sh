@@ -115,9 +115,9 @@ case "${1:-}" in
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
       echo "It was added before."
     else
-      docker exec -it -u root nedry-demo-host-a nedry approver add admin phone
+      docker exec -it -u root nedry-demo-host-a nedry approver add admin
     fi
-    # The same passkey for host-b: its public keys are copied, never through the hub.
+    # A shortcut: a real host-b would show its own code. Here its files are copied.
     docker exec nedry-demo-host-a cat /etc/nedry/approvers.yaml | docker exec -i nedry-demo-host-b sh -c 'cat > /etc/nedry/approvers.yaml'
     say "4/4  First request. Open the link on the phone"
     ask host-a --reason "First test of Nedry" -- sh -c 'echo "Hello from $(hostname), I am $(whoami)"' || echo "exit code $?"

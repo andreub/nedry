@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nedry_core::{Assertion, hex, random_id, sha256, unb64};
+use nedry_core::{Assertion, ENROLL_CONTEXT, NewPasskey, PAIR_CONTEXT, Paired, Pairing, hex, random_id, sha256, unb64};
 use nedry_http::Client;
 use nedry_testkey::{Forge, SoftKey};
 
@@ -148,6 +148,11 @@ fn free_port() -> u16 {
 fn slow_link(to: u16, delay: Duration) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    forward(listener, to, delay);
+    port
+}
+
+fn forward(listener: TcpListener, to: u16, delay: Duration) {
     let pipe = move |mut from: TcpStream, mut into: TcpStream| {
         let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
         std::thread::spawn(move || {
@@ -175,7 +180,12 @@ fn slow_link(to: u16, delay: Duration) -> u16 {
             pipe(b, a);
         }
     });
-    port
+}
+
+/// The keys of the phone, signed for that host and tied to the secret of its link.
+pub fn answer_pairing(key: &SoftKey, secret: &[u8], pairing: &Pairing, hub: &str, origin: &str, token: &str) -> Paired {
+    let passkey: NewPasskey = key.prove(PAIR_CONTEXT, pairing.text(hub, token).as_bytes(), origin, hub);
+    Paired { device: String::new(), mac: Paired::mac_of(secret, &passkey), passkey }
 }
 
 impl World {
@@ -361,6 +371,52 @@ impl World {
         (answer.status, answer.body)
     }
 
+    /// Like the page of the hub in the browser.
+    pub fn post(&self, origin: &str, path: &str, body: &impl serde::Serialize) -> u16 {
+        let client = self.client(None);
+        let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+        let body = serde_json::to_vec(body).unwrap();
+        client.send_with(&mut conn, "POST", path, &[("Origin", origin)], &body, 1 << 20).unwrap().status
+    }
+
+    /// Creates that passkey on the hub.
+    pub fn register(&self, key: &SoftKey) -> u16 {
+        self.post(ORIGIN, "/api/v1/passkeys", &key.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME))
+    }
+
+    /// What the phone does with the link of a host.
+    pub fn pair(&self, secret: &str, key: &SoftKey) -> u16 {
+        self.pair_with(secret, key, |_| (), |_| ())
+    }
+    /// The same, changing what is signed or what is sent.
+    pub fn pair_with(
+        &self,
+        secret: &str,
+        key: &SoftKey,
+        signed: impl FnOnce(&mut Pairing),
+        sent: impl FnOnce(&mut Paired),
+    ) -> u16 {
+        let secret = unb64(secret).unwrap();
+        let path = format!("/api/v1/pairings/{}", Pairing::id_of(&secret));
+        let (status, body) = self.call(None, "GET", &path, b"");
+        if status != 200 {
+            return status;
+        }
+        let asked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let field = |name: &str| asked[name].as_str().unwrap().to_owned();
+        let mut pairing = Pairing { id: field("id"), host: field("host"), approver: field("approver") };
+        signed(&mut pairing);
+        let mut paired = answer_pairing(key, &secret, &pairing, NAME, ORIGIN, &field("token"));
+        sent(&mut paired);
+        self.post(ORIGIN, &path, &paired)
+    }
+
+    /// The hub also answers on the usual port. Only one test at a time can do this.
+    pub fn on_443(&self) {
+        let listener = TcpListener::bind("127.0.0.1:443").unwrap();
+        forward(listener, self.hub_port, Duration::ZERO);
+    }
+
     pub fn token(&self, host: &str) -> String {
         std::fs::read_to_string(self.dir.join(host).join("hub-token")).unwrap()
     }
@@ -434,7 +490,7 @@ impl Asked {
 /// A pretend platform (Telegram, or any webhook) that keeps what it receives.
 pub struct Platform {
     pub port: u16,
-    ca: String,
+    pub ca: String,
     pub calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
     /// What to answer to the next calls, before going back to a good answer.
     pub answers: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
@@ -493,5 +549,48 @@ impl Platform {
             assert!(start.elapsed() < Duration::from_secs(8), "only {} calls: {calls:?}", calls.len());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+/// `nedry approver add` on the terminal of a host.
+pub struct Terminal {
+    process: Child,
+    output: BufReader<std::process::ChildStdout>,
+    pub secret: String,
+}
+
+impl Terminal {
+    pub fn add(w: &World, host: &str) -> Terminal {
+        Terminal::start(&binary("nedry"), &w.dir.join(host))
+    }
+    pub fn start(program: &Path, etc: &Path) -> Terminal {
+        let mut command = Command::new(program);
+        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]);
+        let mut process = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut output = BufReader::new(process.stdout.take().unwrap());
+        let mut seen = String::new();
+        loop {
+            let from = seen.len();
+            assert!(output.read_line(&mut seen).unwrap() > 0, "no link: {seen}");
+            if let Some((_, secret)) = seen[from..].trim().split_once("/pair#") {
+                assert!(seen.contains('█'), "no QR code: {seen}");
+                return Terminal { process, output, secret: secret.into() };
+            }
+        }
+    }
+
+    /// If it was added, and everything that it said.
+    pub fn end(mut self) -> (bool, String) {
+        let mut text = String::new();
+        self.output.read_to_string(&mut text).unwrap();
+        self.process.stderr.take().unwrap().read_to_string(&mut text).unwrap();
+        (self.process.wait().unwrap().success(), text)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }

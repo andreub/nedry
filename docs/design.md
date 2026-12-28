@@ -455,7 +455,9 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `GET /r/{id}` | phone | Approval page |
 | `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
 | `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |
-| `GET /enroll/{id}` | phone | Create a passkey ([section 11](#11-policy-and-enrollment)) |
+| `GET /passkey`, `POST /api/v1/passkeys` | phone | Create a passkey, once for every host ([section 11](#enrollment)) |
+| `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
+| `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
   proxy it would only see internal addresses, and could not tell who connects. The hub asks the node's local API for the certificate (`TS_PERMIT_CERT_UID` allows it to that user only), keeps the key in memory, and asks again every hour, so a renewal needs no restart. PEM files are the other option.
@@ -466,7 +468,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
   computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
 - **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
   `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub.
-- The hub keeps only credential **ids** (to ask for the right passkey), not the keys that decide.
+- The hub keeps the **public** keys of the passkeys created on it. They decide nothing: each host verifies with the copy that it pinned.
 
 ### Identity and access
 
@@ -527,7 +529,7 @@ hosts:
 
 1. On its first start, `nedryd` creates a random 256-bit token, stored for root only, and connects to the hub.
 2. The hub keeps a hash of the token and the node it came from, as **pending**. A pending host cannot publish requests.
-3. Both sides show the same code of 80 bits, made from the name and the hash of the token: the host with `nedry host`, the hub with `nedry-hub host list`. The admin copies it from the host: `nedry-hub host accept host-a CODE`.
+3. The admin adds it from the phone with the passkey, through the link on the host's terminal ([section 11](#adding-a-host)). Without a phone, by hand: both sides show the same code of 80 bits, made from the name and the hash of the token: the host with `nedry host`, the hub with `nedry-hub host list`. The admin copies it from the host: `nedry-hub host accept host-a CODE`.
    Another host that asks with the same name has another code, and a name in use cannot be taken.
 4. The host connects by itself. `nedry-hub host remove host-a` ends its connection at once.
 
@@ -832,7 +834,7 @@ use, expiry, its own host name and the hybrid signature.
 - **The host computes the differences**, against the policy that is really active on it, and they are part of the signed bytes together with the whole new text. The hub does not get to describe the change.
 - **An old policy cannot come back by itself.** A signature is only good for the request that the host has just created. That also covers a host that was installed again.
 - **Its own signature context**, `nedry/v1/policy`, so approving a command can never be used as approving a policy, nor the other way round.
-- **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host: `sudo nedry approver add NAME DEVICE --policy`.
+- **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host: `sudo nedry approver add NAME --policy`.
 - **What it contains**: requesters and rules. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
 - **One signature per host.** The page can propose the same change to several, but each one answers with its own differences and is approved separately.
 
@@ -1019,12 +1021,11 @@ An automatic action would need neither the hub nor the phone, so it would start 
 
 ### Enrollment
 
-1. `sudo nedry approver add admin phone` prints a one-time link to `/enroll`.
-2. The phone creates the passkey and derives the ML-DSA key. `nedryd` fetches both public keys and shows one fingerprint over the two.
-3. The admin confirms, and both are pinned together. A test request completes the process.
+The approver creates **one passkey, once, on the hub's page** (`/passkey`), and every host uses it. The first visit asks for it. The page creates it, derives the ML-DSA key and signs with both, and the hub keeps the public
+keys only if both signatures are good.
 
-This step **trusts the hub once**: a hub that is already compromised could swap the keys. Do it on a healthy system. Removing an approver is
-`sudo nedry approver remove`, and takes effect immediately.
+Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one, which
+only stops it from adding more hosts. To take it away from a host: `sudo nedry approver remove NAME DEVICE` there, with immediate effect.
 
 ### Releases
 
@@ -1033,16 +1034,25 @@ This step **trusts the hub once**: a hub that is already compromised could swap 
 
 ### Adding a host
 
-The approver does not need a new passkey: the same one works for every host, because it belongs to the hub's domain. Each new host only has to be told to trust it.
+One yes on the phone does both things: the hub accepts the host, and the host trusts the approver's passkey.
 
 1. Add the host to the tailnet, with a grant to reach the hub on `tcp:443` and nothing else.
 2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds the only two files that differ, the
    policy and the requesters. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
-3. Accept the host on the hub, after comparing the short code ([section 9](#identity-and-access)). The hub rejects requests that claim another name.
-4. Copy the approver's public keys from a host that already trusts them, over SSH and as admin. Not through the hub: this way the hub is trusted only in the first enrollment.
-5. Add its requesters and write their rules. A new host starts with **none**, so it refuses everything.
-6. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
-   the host. Then approve a test request.
+3. It shows a QR code. Scan it with the phone, read which host asks, and add it with the passkey. The first time, the page asks to create the passkey before. To show the code again, or to add another approver:
+   `sudo nedry approver add NAME`.
+4. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
+   the host. Then approve a test request. A new host without rules refuses everything.
+
+How the host knows that the answer is from its admin and not from the hub or somebody else:
+
+- The link is `https://HUB/pair#SECRET`, with 256 random bits, good for 15 minutes and one use. The part after `#` never travels to the hub, which only knows `id = SHA-256("nedry/v1/pair-id" || 0x00 || SECRET)`.
+- The phone signs, with both keys, the name of the hub, the host, the hash of its token, the approver's name and the id. It also sends an HMAC-SHA256 of its public keys, made with the secret.
+- The hub checks that the passkey was created on it and that the signatures are good, and then accepts the host with that token and that device. A name in use cannot be taken.
+- The host checks **the HMAC and both signatures** again, with its own copy of every field, and only then pins the keys. A hub that puts other keys in their place does not have the secret. If the HMAC is wrong it raises an alert.
+
+**What is left**: the page itself comes from the hub. One that is already compromised could serve a page that reads the secret and uses it for its own keys, so add hosts on a healthy hub. To check afterwards, compare the
+fingerprint of `sudo nedry approver list` between hosts. Somebody who sees the terminal within those 15 minutes also needs a device in `viewers`.
 
 `sudo nedry uninstall` removes everything from the host; the hub forgets it with `nedry-hub host remove HOST`.
 
@@ -1190,8 +1200,8 @@ Notifications work through `nedry-notify`, with Telegram and `webhook`, tested a
 - The page is one response of about 45 KB. Its Content-Security-Policy only allows the hash of its own script and style.
 - Invisible, direction-changing and unusual space characters are shown as red codes such as `U+202E`, and add a warning.
 - The host sends the credential ids of the approvers with each request (header `X-Nedry-Credentials`), so the phone offers the right passkey. They are public, and the host never trusts them back.
-- Enrollment signs the exact bytes of the invitation with its own context, `nedry/v1/enroll`, so that signature is worthless as an approval. The host verifies both signatures before showing the fingerprint: a passkey without PRF never gets there.
-- The fingerprint is 80 bits of SHA-256 over the credential id and both public keys.
+- Creating a passkey and adding a host have their own signature contexts, `nedry/v1/enroll` and `nedry/v1/pair`, so those signatures are worthless as an approval. A passkey without PRF never gets to the hub.
+- The fingerprint is 80 bits of SHA-256 over the credential id and both public keys. The settings and `nedry approver list` show it, to check by eye that both have the same.
 - For now the keys are read again from `approvers.yaml` for each request, so adding or removing a passkey takes effect at once.
 
 Not yet in the prototype, on purpose:

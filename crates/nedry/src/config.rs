@@ -102,7 +102,12 @@ fn token(dir: &Path) -> Result<String, String> {
 
 /// Code of this host, to compare when the hub accepts it.
 pub fn host_code(config: &Config, dir: &Path) -> Result<String, String> {
-    Ok(nedry_core::host_code(&config.host, &nedry_core::hex(&nedry_core::sha256(&[token(dir)?.as_bytes()]))))
+    Ok(nedry_core::host_code(&config.host, &token_hash(dir)?))
+}
+
+/// What the hub keeps of the token of this host.
+pub fn token_hash(dir: &Path) -> Result<String, String> {
+    Ok(nedry_core::hex(&nedry_core::sha256(&[token(dir)?.as_bytes()])))
 }
 
 pub fn policy(dir: &Path) -> Result<Policy, String> {

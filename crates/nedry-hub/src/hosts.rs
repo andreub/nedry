@@ -31,6 +31,12 @@ pub struct Known {
     node: Option<String>,
 }
 
+impl Known {
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
 struct Waiting {
     name: String,
     known: Known,
@@ -49,7 +55,7 @@ pub struct Hosts {
 }
 
 /// SHA-256 of the token of the call.
-fn token(headers: &HeaderMap) -> Option<String> {
+pub fn token(headers: &HeaderMap) -> Option<String> {
     let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
     Some(hex(&sha256(&[token.as_bytes()])))
 }
@@ -105,6 +111,22 @@ impl Hosts {
         })
     }
 
+    /// Somebody added it from the phone. It is fine if it was in already.
+    pub fn welcome(&self, name: &str, new: &Known) -> Result<(), String> {
+        let mut known = lock(&self.known);
+        match known.get(name) {
+            Some(old) if old == new => return Ok(()),
+            Some(_) => return Err(format!("there is already a host called {name}: remove it first")),
+            None => {}
+        }
+        let mut next = known.clone();
+        next.insert(name.to_owned(), new.clone());
+        self.save(&next)?;
+        *known = next;
+        lock(&self.waiting).retain(|w| w.name != name);
+        Ok(())
+    }
+
     fn remove(&self, name: &str) -> Result<String, String> {
         let mut known = lock(&self.known);
         let mut next = known.clone();
@@ -139,6 +161,18 @@ impl Hub {
         }
         Ok((name, known))
     }
+
+    /// A host with that token, and a name of its device that is safe in a terminal. If the token is of a host that is
+    /// already in, it stays as it was accepted.
+    pub async fn newcomer(&self, token: String, peer: Peer) -> (Known, String) {
+        let device = self.identity.identify(peer).await;
+        let (node, device) = device.map_or((None, "unknown device".to_owned()), |d| (Some(d.id), d.name));
+        let device = device.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. ".contains(*c)).take(64).collect();
+        let old = lock(&self.hosts.known).values().find(|k| k.token == token).cloned();
+        // A token that was accepted without a device keeps working without it, and with one only from that one.
+        let same = old.filter(|k| k.node.is_none() || k.node == node);
+        (same.unwrap_or(Known { token, node }), device)
+    }
 }
 
 #[derive(Deserialize)]
@@ -158,16 +192,13 @@ pub async fn join(
     if hub.hosts.file.is_none() || !valid_name(&name) {
         return StatusCode::BAD_REQUEST;
     }
-    let device = hub.identity.identify(peer).await;
-    let (node, device) = device.map_or((None, "unknown device".to_owned()), |d| (Some(d.id), d.name));
-    // Shown in the terminal of the admin.
-    let device = device.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. ".contains(*c)).take(64).collect();
+    let (new, device) = hub.newcomer(token, peer).await;
     let mut waiting = lock(&hub.hosts.waiting);
-    waiting.retain(|w| w.seen.elapsed() < FORGET && w.known.token != token);
+    waiting.retain(|w| w.seen.elapsed() < FORGET && w.known.token != new.token);
     if waiting.len() >= MAX_WAITING {
         waiting.remove(0);
     }
-    waiting.push(Waiting { name, known: Known { token, node }, device, seen: Instant::now() });
+    waiting.push(Waiting { name, known: new, device, seen: Instant::now() });
     StatusCode::ACCEPTED
 }
 

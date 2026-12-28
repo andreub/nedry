@@ -28,6 +28,7 @@ const operations = {
   text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.innerText); },
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
+  gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
   elements: async ({ at }) => (await page.$$(at)).length,
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
   // No real push service here: only what the page does with the answer of the browser.

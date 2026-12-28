@@ -70,64 +70,34 @@ impl Drop for Browser {
     }
 }
 
-/// `nedry approver add`, with the admin at the terminal.
-struct Terminal {
-    process: Child,
-    output: BufReader<ChildStdout>,
-    id: String,
-}
-
-impl Terminal {
-    fn invite(w: &World, device: &str) -> Terminal {
-        let mut process = Command::new(binary("nedry"))
-            .args(["approver", "add", "admin", device, "--config", w.dir.join("host-a").to_str().unwrap()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut output = BufReader::new(process.stdout.take().unwrap());
-        let id = line_with(&mut output, "/enroll/").rsplit('/').next().unwrap().to_owned();
-        Terminal { process, output, id }
-    }
-    fn fingerprint(&mut self) -> String {
-        line_with(&mut self.output, "exactly");
-        self.output.read_line(&mut String::new()).unwrap();
-        let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        line.trim().to_owned()
-    }
-    fn answer(mut self, text: &str) -> bool {
-        writeln!(self.process.stdin.take().unwrap(), "{text}").unwrap();
-        self.process.wait().unwrap().success()
-    }
-}
-
-fn line_with(from: &mut impl BufRead, what: &str) -> String {
-    loop {
-        let mut line = String::new();
-        assert!(from.read_line(&mut line).unwrap() > 0, "{what:?} not found");
-        if line.contains(what) {
-            return line.trim().to_owned();
-        }
-    }
-}
-
+/// From the link of a host to a passkey that the host trusts.
 fn enroll(w: &World, b: &mut Browser) {
-    let mut terminal = Terminal::invite(w, "browser");
-    b.open(&format!("/enroll/{}", terminal.id));
-    b.shot("1-enroll");
+    let terminal = Terminal::add(w, "host-a");
+    b.open(&format!("/pair#{}", terminal.secret));
+    b.shot("1-pair-first");
+    b.click("a.go");
     b.click("button.go");
+    b.shot("2-check");
     b.click("button.go");
-    assert_eq!(b.text(".print"), terminal.fingerprint());
-    b.shot("2-fingerprint");
-    assert!(terminal.answer("yes"));
-    b.phase("succeeded");
+    b.phase("created");
+    b.shot("3-created");
+    b.click("a.go");
+    b.shot("4-pair");
+    b.click("button.go");
+    b.phase("added");
+    b.shot("5-added");
+    let (good, text) = terminal.end();
+    assert!(good && text.contains("Added. admin can approve on host-a with the passkey of my-phone."), "{text}");
+}
+
+fn with_list() -> World {
+    World::with(Setup { list: true, ..Setup::default() })
 }
 
 #[test]
 #[ignore = "needs the browser image"]
 fn from_a_new_passkey_to_an_approved_command() {
-    let w = World::new();
+    let w = with_list();
     let mut b = Browser::new(&w, "es-ES", true);
     enroll(&w, &mut b);
 
@@ -156,7 +126,7 @@ fn from_a_new_passkey_to_an_approved_command() {
 #[test]
 #[ignore = "needs the browser image"]
 fn denying_and_failing_are_shown_in_english() {
-    let w = World::new();
+    let w = with_list();
     let mut b = Browser::new(&w, "en-GB", true);
     b.act(json!({ "op": "dark" }));
     enroll(&w, &mut b);
@@ -298,31 +268,54 @@ fn a_hostile_request_is_shown_as_it_is() {
 #[test]
 #[ignore = "needs the browser image"]
 fn a_passkey_without_the_second_signature_cannot_be_added() {
-    let w = World::new();
+    let w = with_list();
     let mut b = Browser::new(&w, "es-ES", false);
-    let before = std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap();
-    let terminal = Terminal::invite(&w, "browser");
-    b.open(&format!("/enroll/{}", terminal.id));
+    b.open("/passkey");
     b.click("button.go");
     b.click("button.go");
     b.act(json!({ "op": "status", "has": "no pueden hacer la firma post-cuántica" }));
-    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap(), before);
-    let mut terminal = terminal;
-    let _ = terminal.process.kill();
-    let _ = terminal.process.wait();
+    assert!(!w.dir.join("data/passkeys.json").exists());
 }
 
+/// Everything about passkeys, with one that already exists and a second host.
 #[test]
 #[ignore = "needs the browser image"]
-fn an_admin_who_does_not_say_yes_adds_nothing() {
-    let w = World::new();
+fn one_passkey_for_every_host() {
+    let w = with_list();
     let mut b = Browser::new(&w, "en-GB", true);
-    let mut terminal = Terminal::invite(&w, "browser");
-    b.open(&format!("/enroll/{}", terminal.id));
+    b.open("/");
+    assert!(b.text("main").contains("Create your passkey first"));
+    b.shot("6-first-visit");
+    enroll(&w, &mut b);
+    b.open("/");
+    assert!(!b.text("main").contains("Create your passkey first"));
+
+    // The same one on another host, without creating anything.
+    let terminal = Terminal::add(&w, "host-b");
+    b.open(&format!("/pair#{}", terminal.secret));
+    assert!(b.text("h1").contains("Trust your passkey on host-b?"));
     b.click("button.go");
+    b.phase("added");
+    assert!(terminal.end().0);
+
+    // It cannot be created twice on the same phone.
+    b.open("/passkey");
     b.click("button.go");
-    terminal.fingerprint();
-    assert!(!terminal.answer("no"));
-    b.phase("rejected");
-    assert!(!std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap().contains("browser"));
+    b.act(json!({ "op": "status", "has": "You already have a passkey" }));
+    b.open("/pair#nothing");
+    assert!(b.text("h1").contains("not valid"));
+
+    b.open("/settings");
+    assert!(b.text(".passkey").contains("my-phone"));
+    b.shot("7-settings");
+    b.click(".passkey button");
+    b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
+    b.click(".passkey button");
+    b.act(json!({ "op": "gone", "at": ".passkey" }));
+    // The hosts keep it.
+    let asked = w.ask("host-b", &["--", "echo", "still"]);
+    b.open(&format!("/r/{}", asked.id));
+    b.click("button.go");
+    b.phase("succeeded");
+    assert_eq!(asked.end().stdout, "still\n");
 }

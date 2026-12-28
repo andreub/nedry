@@ -5,6 +5,8 @@ mod hosts;
 mod identity;
 mod list;
 mod page;
+mod pairings;
+mod passkeys;
 mod push;
 mod tailscale;
 
@@ -17,12 +19,12 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{Assertion, CREDENTIALS_HEADER, Enrollment, EnrollmentAnswer, HubMessage, MAX_MESSAGE_BYTES, Request, b64};
+use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Request, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -32,7 +34,6 @@ use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 
 const MAX_REQUESTS: usize = 1000;
 const HEARTBEAT: Duration = Duration::from_secs(10);
-const LONG_WAIT: Duration = Duration::from_secs(25);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,13 +84,6 @@ impl Phase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Kind {
-    Request,
-    Enrollment,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 struct Status {
     phase: Phase,
     exit: Option<i32>,
@@ -97,30 +91,20 @@ struct Status {
 
 struct Entry {
     host: String,
-    kind: Kind,
     bytes: Bytes,
     expires_at: u64,
     /// Ids of the passkeys that may answer. Public, and only to offer the right one.
     credentials: Vec<String>,
-    /// For the list. Only requests have one.
-    summary: Option<list::Summary>,
+    /// For the list.
+    summary: list::Summary,
     /// Pages follow it, so they see each change at once.
     status: watch::Sender<Status>,
-    /// Only for enrollments: what the phone sent.
-    answer: watch::Sender<Option<Bytes>>,
 }
 
 impl Entry {
-    fn new(
-        host: String,
-        kind: Kind,
-        bytes: Bytes,
-        expires_at: u64,
-        credentials: Vec<String>,
-        summary: Option<list::Summary>,
-    ) -> Self {
+    fn new(host: String, bytes: Bytes, expires_at: u64, credentials: Vec<String>, summary: list::Summary) -> Self {
         let status = watch::Sender::new(Status { phase: Phase::Pending, exit: None });
-        Entry { host, kind, bytes, expires_at, credentials, summary, status, answer: watch::Sender::new(None) }
+        Entry { host, bytes, expires_at, credentials, summary, status }
     }
     fn phase(&self) -> Phase {
         self.status.borrow().phase
@@ -130,6 +114,8 @@ impl Entry {
 struct Hub {
     page: page::Page,
     hosts: hosts::Hosts,
+    passkeys: passkeys::Passkeys,
+    pairings: pairings::Pairings,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -156,9 +142,6 @@ impl Hub {
     fn answer(&self, id: &str, message: &HubMessage) -> StatusCode {
         let mut requests = lock(&self.requests);
         let Some(entry) = requests.get_mut(id) else { return StatusCode::NOT_FOUND };
-        if entry.kind != Kind::Request {
-            return StatusCode::NOT_FOUND;
-        }
         if entry.phase() != Phase::Pending {
             return StatusCode::CONFLICT;
         }
@@ -186,7 +169,7 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     let credentials: Vec<String> =
         credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
     let summary = list::Summary::new(&request, &bytes);
-    hub.store(request.id, Entry::new(host, Kind::Request, bytes, request.expires_at, credentials, Some(summary)))
+    hub.store(request.id, Entry::new(host, bytes, request.expires_at, credentials, summary))
 }
 
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
@@ -194,7 +177,7 @@ impl Hub {
     fn store(&self, id: String, new: Entry) -> StatusCode {
         let mut requests = lock(&self.requests);
         if let Some(old) = requests.get(&id) {
-            if old.host != new.host || old.bytes != new.bytes || old.kind != new.kind {
+            if old.host != new.host || old.bytes != new.bytes {
                 return StatusCode::CONFLICT;
             }
             // Keeps the pages that are following it.
@@ -205,64 +188,13 @@ impl Hub {
             let oldest = requests.iter().min_by_key(|(_, e)| (!e.phase().is_final(), e.expires_at)).map(|(id, _)| id.clone());
             oldest.and_then(|id| requests.remove(&id));
         }
-        let is_request = new.kind == Kind::Request;
         requests.insert(id, new);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
-        if let (true, Some(push)) = (is_request, &self.push) {
+        if let Some(push) = &self.push {
             push.wake();
         }
         StatusCode::OK
     }
-}
-
-/// Invites a phone to create a passkey for that host.
-async fn invite(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
-    let host = match hub.host(&headers, peer).await {
-        Ok((host, _)) => host,
-        Err(status) => return status,
-    };
-    let Ok(invitation) = serde_json::from_slice::<Enrollment>(&bytes) else { return StatusCode::BAD_REQUEST };
-    if invitation.host != host {
-        return StatusCode::FORBIDDEN;
-    }
-    hub.store(invitation.id, Entry::new(host, Kind::Enrollment, bytes, invitation.expires_at, Vec::new(), None))
-}
-
-/// The phone's new keys. The first answer counts; the host verifies them and its admin compares the fingerprint.
-async fn enroll(State(hub): Shared, Path(id): Path<String>, Json(answer): Json<EnrollmentAnswer>) -> StatusCode {
-    let requests = lock(&hub.requests);
-    let Some(entry) = requests.get(&id).filter(|e| e.kind == Kind::Enrollment) else { return StatusCode::NOT_FOUND };
-    if entry.phase() != Phase::Pending {
-        return StatusCode::CONFLICT;
-    }
-    let Ok(bytes) = serde_json::to_vec(&answer) else { return StatusCode::BAD_REQUEST };
-    hub.set(entry, Phase::Answered, None);
-    entry.answer.send_replace(Some(bytes.into()));
-    StatusCode::OK
-}
-
-/// Waits for the phone's answer for a while. 204 means "not yet, ask again".
-async fn enrolled(
-    State(hub): Shared,
-    ConnectInfo(peer): From,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Response, StatusCode> {
-    let (host, _) = hub.host(&headers, peer).await?;
-    let mut answer = {
-        let requests = lock(&hub.requests);
-        let entry = requests.get(&id).filter(|e| e.host == host && e.kind == Kind::Enrollment);
-        entry.ok_or(StatusCode::NOT_FOUND)?.answer.subscribe()
-    };
-    let bytes = match tokio::time::timeout(LONG_WAIT, answer.wait_for(Option::is_some)).await {
-        Ok(Ok(bytes)) => bytes.clone(),
-        _ => None,
-    };
-    // An explicit length, because our own client needs it.
-    Ok(match bytes {
-        Some(bytes) => (StatusCode::OK, bytes).into_response(),
-        None => (StatusCode::NO_CONTENT, [(header::CONTENT_LENGTH, "0")]).into_response(),
-    })
 }
 
 async fn ping(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> StatusCode {
@@ -317,7 +249,6 @@ async fn stream(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap)
 struct View {
     #[serde(flatten)]
     status: Status,
-    kind: Kind,
     /// The exact bytes to show and sign, in base64url.
     request: String,
     credentials: Vec<String>,
@@ -333,17 +264,13 @@ impl Hub {
         let requests = lock(&self.requests);
         let entry = requests.get(id)?;
         let status = *entry.status.borrow();
-        Some(View { status, kind: entry.kind, request: b64(&entry.bytes), credentials: entry.credentials.clone() })
+        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone() })
     }
 }
 
 /// The page of a request: one response with everything it needs.
 async fn request_page(State(hub): Shared, Path(id): Path<String>) -> Response {
-    hub.page.render(hub.view(&id).filter(|v| v.kind == Kind::Request).as_ref())
-}
-
-async fn enroll_page(State(hub): Shared, Path(id): Path<String>) -> Response {
-    hub.page.render(hub.view(&id).filter(|v| v.kind == Kind::Enrollment && v.status.phase == Phase::Pending).as_ref())
+    hub.page.render(hub.view(&id).as_ref())
 }
 
 /// Pushes each change of state to the page.
@@ -423,6 +350,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hub = Arc::new(Hub {
         page: page::Page::new(),
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
+        passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
+        pairings: pairings::Pairings::default(),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -442,11 +371,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/requests/{id}/deny", post(deny))
         .route("/api/v1/stream", get(stream))
         .route("/api/v1/ping", post(ping))
-        .route("/api/v1/enrollments", post(invite))
-        .route("/api/v1/enrollments/{id}/answer", post(enroll).get(enrolled))
+        .route("/api/v1/passkeys", post(passkeys::add))
+        .route("/api/v1/passkeys/remove", post(passkeys::remove))
         .route("/r/{id}", get(request_page))
         .route("/r/{id}/stream", get(follow))
-        .route("/enroll/{id}", get(enroll_page))
+        .route("/passkey", get(list::passkey))
+        .route("/pair", get(list::pair))
+        .route("/api/v1/pairings", post(pairings::start))
+        .route("/api/v1/pairings/{id}", get(pairings::show).post(pairings::answer))
+        .route("/api/v1/pairings/{id}/answer", get(pairings::result))
         .route("/", get(list::home))
         .route("/api/v1/list/stream", get(list::follow))
         .route("/api/v1/push/{action}", post(list::push))

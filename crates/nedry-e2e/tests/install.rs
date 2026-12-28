@@ -38,8 +38,9 @@ const NOTHING: &str =
 #[ignore = "needs systemd"]
 fn a_host_from_nothing_to_nothing() {
     let w = World::with(Setup { list: true, ..Setup::default() });
+    w.on_443();
     let dir = w.dir.display().to_string();
-    let (bin, hub) = (format!("{dir}/pkg/nedry"), format!("{NAME}:{}", w.hub_port));
+    let (bin, hub) = (format!("{dir}/pkg/nedry"), NAME);
     ok(&format!(
         "echo 127.0.0.1 {NAME} >> /etc/hosts; mkdir -p /etc/ssl/certs; cat {dir}/cert.pem >> /etc/ssl/certs/ca-certificates.crt"
     ));
@@ -70,7 +71,10 @@ fn a_host_from_nothing_to_nothing() {
 
     let text = ok(&install);
     let code = ok("nedry host").trim().to_owned();
-    assert!(text.contains(&format!("nedry-hub host accept host-c {code}")), "{text}");
+    assert!(
+        text.contains(&format!("nedry-hub host accept host-c {code}")) && text.contains("sudo nedry approver add admin"),
+        "{text}"
+    );
     ok(&format!("cmp {dir}/mine/policy.yaml /etc/nedry/policy.yaml; systemctl is-active nedryd && systemctl is-enabled nedryd"));
     // Notifications are installed but off.
     assert_ne!(ok("systemctl is-active nedry-notify || true").trim(), "active");
@@ -79,7 +83,13 @@ fn a_host_from_nothing_to_nothing() {
     assert!(!good && text.contains("has not accepted this host") && text.contains("no passkey yet"), "{text}");
     assert_eq!(text.matches("FAIL").count(), 2, "{text}");
     let hub = format!("NEDRY_HUB_CONFIG={dir}/hub.yaml {}", binary("nedry-hub").display());
-    ok(&format!("{hub} host accept host-c {code}; cp {dir}/host-a/approvers.yaml /etc/nedry/approvers.yaml"));
+    // The phone adds it: one yes, and both sides know each other.
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::start(Path::new("/usr/local/bin/nedry"), Path::new("/etc/nedry"));
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    let (good, said) = terminal.end();
+    assert!(good, "{said}");
+    assert!(ok(&format!("{hub} host list")).contains("accepted  host-c"));
     let text = ok("nedry verify");
     assert!(text.contains("bot can ask") && text.contains("bot cannot ask as reviewer"), "{text}");
 
@@ -93,9 +103,7 @@ fn a_host_from_nothing_to_nothing() {
         Asked::wait(c.env("NEDRY_SOCKET", "/run/nedry/r/bot.sock").spawn().unwrap())
     };
     let approve = |asked: &Asked| {
-        let origin = format!("https://{NAME}:{}", w.hub_port);
-        let signed = w.key.sign(&w.look(&asked.id).1, &origin, NAME, &nedry_testkey::Forge::default());
-        assert_eq!(w.answer(&asked.id, &signed), 200);
+        w.approve(&asked.id);
     };
     std::thread::sleep(Duration::from_millis(2500)); // The daemon asks again every two seconds.
     let asked = ask(&["--", "id", "-u"]);

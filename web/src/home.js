@@ -33,7 +33,10 @@ export async function homePage(app, data) {
   const waiting = el('div'), recent = el('div'), heading = title(''), status = el('p', { class: 'status', role: 'status' });
   const old = section(T.recent, recent);
   old.classList.add('recent');
-  app.replaceChildren(bar(), heading, waiting, status, old);
+  // The first visit: without a passkey nobody can approve.
+  const first = data.passkeys.length ? [] : [section(T.firstVisit, el('p', {}, T.createWhy), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/passkey' }, T.create)))];
+  first[0]?.classList.add('first');
+  app.replaceChildren(bar(), ...first, heading, waiting, status, old);
   let turn = 0;
   const show = async (items) => {
     const mine = ++turn;

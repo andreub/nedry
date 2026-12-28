@@ -3,7 +3,7 @@
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
-    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, EnrollmentAnswer, PendingRequest, Request, challenge, sha256, unb64,
+    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, NewPasskey, PAIR_CONTEXT, PendingRequest, Request, challenge, sha256, unb64,
 };
 use serde::Deserialize;
 
@@ -116,9 +116,19 @@ fn verify(context: &[u8], bytes: &[u8], answer: &Assertion, site: &Site, key: &P
     Ok(())
 }
 
-/// Checks a new passkey before it is pinned: it must have made both signatures over this invitation. A passkey that
-/// cannot derive the post-quantum key fails here, and not on the first request.
-pub fn check_enrollment(bytes: &[u8], answer: &EnrollmentAnswer, approver: &str, site: &Site) -> Result<PinnedKey, Reject> {
+/// Checks a new passkey: it must have made both signatures over the name of the hub. A passkey that cannot derive the
+/// post-quantum key fails here, and not on the first request.
+pub fn check_passkey(answer: &NewPasskey, site: &Site) -> Result<PinnedKey, Reject> {
+    self_signed(ENROLL_CONTEXT, site.rp_id.as_bytes(), answer, "", site)
+}
+
+/// Checks the passkey of somebody who adds a host, over the text of that pairing.
+pub fn check_pairing(text: &str, answer: &NewPasskey, approver: &str, site: &Site) -> Result<PinnedKey, Reject> {
+    self_signed(PAIR_CONTEXT, text.as_bytes(), answer, approver, site)
+}
+
+/// Both signatures, with the keys that come next to them.
+fn self_signed(context: &[u8], bytes: &[u8], answer: &NewPasskey, approver: &str, site: &Site) -> Result<PinnedKey, Reject> {
     let key = PinnedKey {
         approver: approver.to_owned(),
         credential_id: answer.assertion.credential_id.clone(),
@@ -128,7 +138,7 @@ pub fn check_enrollment(bytes: &[u8], answer: &EnrollmentAnswer, approver: &str,
     if unb64(&key.credential_id).is_none_or(|id| id.len() < 16 || id.len() > 1023) {
         return Err(Reject::UnknownCredential);
     }
-    verify(ENROLL_CONTEXT, bytes, &answer.assertion, site, &key)?;
+    verify(context, bytes, &answer.assertion, site, &key)?;
     Ok(key)
 }
 
@@ -254,14 +264,25 @@ mod tests {
     fn a_passkey_is_only_enrolled_with_its_own_two_signatures() {
         let (key, other) = (SoftKey::new(), SoftKey::new());
         let site = Site { origin: ORIGIN, rp_id: RP };
-        let good = key.enroll(b"invitation", ORIGIN, RP);
-        let pinned = check_enrollment(b"invitation", &good, "admin", &site).unwrap();
-        assert_eq!((pinned.credential_id, pinned.approver), (key.id.clone(), "admin".to_string()));
-        assert!(check_enrollment(b"another", &good, "admin", &site).is_err());
-        let swapped = EnrollmentAnswer { es256: nedry_core::b64(&other.es256_public()), ..good.clone() };
-        assert_eq!(check_enrollment(b"invitation", &swapped, "admin", &site).unwrap_err(), Reject::Es256);
-        let swapped = EnrollmentAnswer { mldsa65: nedry_core::b64(&other.mldsa65_public()), ..good };
-        assert_eq!(check_enrollment(b"invitation", &swapped, "admin", &site).unwrap_err(), Reject::MlDsa65);
+        let good = key.enroll(RP.as_bytes(), ORIGIN, RP);
+        let pinned = check_passkey(&good, &site).unwrap();
+        assert_eq!(pinned.credential_id, key.id);
+        assert!(check_passkey(&key.enroll(b"another", ORIGIN, RP), &site).is_err());
+        let swapped = NewPasskey { es256: nedry_core::b64(&other.es256_public()), ..good.clone() };
+        assert_eq!(check_passkey(&swapped, &site).unwrap_err(), Reject::Es256);
+        let swapped = NewPasskey { mldsa65: nedry_core::b64(&other.mldsa65_public()), ..good };
+        assert_eq!(check_passkey(&swapped, &site).unwrap_err(), Reject::MlDsa65);
+    }
+
+    #[test]
+    fn a_pairing_is_signed_for_one_host() {
+        let key = SoftKey::new();
+        let site = Site { origin: ORIGIN, rp_id: RP };
+        let good = key.prove(PAIR_CONTEXT, b"host-a", ORIGIN, RP);
+        assert_eq!(check_pairing("host-a", &good, "admin", &site).unwrap().approver, "admin");
+        assert_eq!(check_pairing("host-b", &good, "admin", &site).unwrap_err(), Reject::ClientData);
+        let other_use = key.prove(ENROLL_CONTEXT, b"host-a", ORIGIN, RP);
+        assert_eq!(check_pairing("host-a", &other_use, "admin", &site).unwrap_err(), Reject::ClientData);
     }
 
     #[test]

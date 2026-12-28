@@ -1,5 +1,6 @@
-// The settings of this device: for now, notifications.
+// The settings: notifications of this device, and the passkeys.
 import { T } from './texts.js';
+import { passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
 import { bar, card, el, post, safe, section, small, title } from './ui.js';
 
@@ -59,5 +60,6 @@ async function notifications(key) {
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
   app.replaceChildren(bar(), title(T.settings), section(T.notifications, ...(await notifications(data.push_key))),
+    passkeyList(data.passkeys),
     section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))));
 }

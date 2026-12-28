@@ -77,10 +77,12 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 It needs systemd, a C library as new as the one of Debian 13, and the hub running. The program comes from the private image, so log in to ghcr.io first. Do it in a folder that no other user can write to, because root is going to run that file:
 
 ```bash
-id=$(docker create ghcr.io/andreub/nedry-host:0.1.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+id=$(docker create ghcr.io/andreub/nedry-host:0.2.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
+
+The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`.
 
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
@@ -88,7 +90,7 @@ For notifications sent by the host, such as Telegram, copy `/nedry-notify` next 
 
 ## Publish a version
 
-Set `version` in `Cargo.toml`, merge, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
+Set `version` in `Cargo.toml`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
 
 To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
 drop-in, only in that container. A real amd64 host does not need it.

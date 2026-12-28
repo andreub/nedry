@@ -1,7 +1,8 @@
 import { T, spanish } from './texts.js';
-import { NoPrf, b64, challenge, createPasskey, hex, join, sha256, sign, unb64 } from './sign.js';
+import { NoPrf, challenge, hex, sign, unb64 } from './sign.js';
 import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
 import { homePage, strangerPage } from './home.js';
+import { pairPage, passkeyPage } from './passkey.js';
 import { settingsPage } from './settings.js';
 
 const app = document.getElementById('app');
@@ -98,39 +99,10 @@ async function approvalPage() {
   follow(r.id, show);
 }
 
-async function enrollPage() {
-  const bytes = unb64(data.request), r = JSON.parse(new TextDecoder().decode(bytes));
-  document.title = `Nedry: ${T.enroll}`;
-  const button = el('button', { class: 'go', type: 'button' }, T.create), status = el('p', { class: 'status', role: 'status' }), result = el('div');
-  app.replaceChildren(bar(), title(T.enroll), section([], card('', el('p', {}, `${T.enrollAs} `, el('strong', {}, ...safe(r.approver)), ` ${T.enrollOn} `, el('strong', {}, ...safe(r.host)), '.'), small(T.enrollSteps)), card('claim', el('p', {}, T.enrollHint))),
-    el('div', { class: 'actions' }, button), status, result);
-  const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
-  let passkey;
-  // Each use of the passkey has its own tap: Safari may refuse a second one without it.
-  const step = (work) => async () => {
-    button.disabled = true; say(T.signing);
-    try { await work(); } catch (e) { button.disabled = false; say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' ? T.cancelled : `${T.failedSend} (${e.message})`, 'bad'); }
-  };
-  button.onclick = step(async () => {
-    passkey = await createPasskey(`${r.approver} (Nedry)`);
-    button.textContent = T.check; button.disabled = false; say('');
-    button.onclick = step(async () => {
-      const { assertion, mldsa65Public } = await sign('nedry/v1/enroll', bytes, [passkey.id]);
-      const print = hex(await sha256(join(new TextEncoder().encode(passkey.id), passkey.es256, mldsa65Public))).slice(0, 20).match(/.{4}/g).join(' ');
-      const answer = await post(`/api/v1/enrollments/${r.id}/answer`, { es256: b64(passkey.es256), mldsa65: b64(mldsa65Public), assertion });
-      if (!answer.ok) throw new Error(String(answer.status));
-      button.hidden = true; say('');
-      result.replaceChildren(card('', el('p', {}, T.compare), el('p', { class: 'print' }, print)));
-    });
-  });
-  follow(r.id, (s) => {
-    document.body.dataset.phase = s.phase;
-    if (s.phase === 'succeeded') { say(T.enrolled, 'good'); } else if (!['pending', 'answered'].includes(s.phase)) { button.disabled = true; say(T.enrollDenied, 'bad'); }
-  });
-}
-
 if (data.kind === 'home') homePage(app, data);
 else if (data.kind === 'settings') settingsPage(app, data);
+else if (data.kind === 'passkey') passkeyPage(app, data);
+else if (data.kind === 'pair') pairPage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
 else if (!data.request) app.replaceChildren(bar(), title(T.gone));
-else (data.kind === 'enrollment' ? enrollPage : approvalPage)();
+else approvalPage();

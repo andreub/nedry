@@ -456,63 +456,6 @@ fn the_log_says_who_what_and_why() {
     assert!(log.contains("ALERT bad approval") && log.contains("UnknownCredential"));
 }
 
-/// Adding an approver without a browser: what the host checks by itself.
-#[test]
-fn only_a_verified_passkey_with_the_admins_yes_is_added() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let w = World::new();
-    let config = text(&w, "host-a");
-    let add = |answer: &dyn Fn(&str, &[u8]) -> nedry_core::EnrollmentAnswer, admin: &str| {
-        let mut p = Command::new(binary("nedry"));
-        p.args(["approver", "add", "admin", "new", "--config", &config]);
-        p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let mut p = p.spawn().unwrap();
-        let mut out = BufReader::new(p.stdout.take().unwrap());
-        let id = loop {
-            let mut line = String::new();
-            assert!(out.read_line(&mut line).unwrap() > 0);
-            if let Some((_, id)) = line.trim().rsplit_once("/enroll/") {
-                break id.to_owned();
-            }
-        };
-        let body = serde_json::to_vec(&answer(&id, &w.look(&id).1)).unwrap();
-        let path = format!("/api/v1/enrollments/{id}/answer");
-        assert_eq!(w.call(None, "POST", &path, &body).0, 200);
-        assert_eq!(w.call(None, "POST", &path, &body).0, 409, "only the first answer counts");
-        assert_eq!(w.call(Some(w.token("host-b")), "GET", &path, b"").0, 404, "another host cannot see it");
-        let _ = writeln!(p.stdin.take().unwrap(), "{admin}");
-        out.read_to_string(&mut String::new()).unwrap();
-        p.wait().unwrap().success()
-    };
-    let key = nedry_testkey::SoftKey::new();
-    let other = nedry_testkey::SoftKey::new();
-    let good = |_: &str, bytes: &[u8]| key.enroll(bytes, ORIGIN, NAME);
-    let mixed = |_: &str, bytes: &[u8]| nedry_core::EnrollmentAnswer {
-        mldsa65: nedry_core::b64(&other.mldsa65_public()),
-        ..good("", bytes)
-    };
-    let elsewhere = |_: &str, bytes: &[u8]| key.enroll(bytes, "https://evil.example", NAME);
-    assert!(!add(&mixed, "yes"));
-    assert!(!add(&elsewhere, "yes"));
-    assert!(!add(&good, "y"));
-    let asked = w.ask("host-a", &["--", "true"]);
-    let bytes = w.look(&asked.id).1;
-    w.answer(&asked.id, &key.sign(&bytes, ORIGIN, NAME, &Forge::default()));
-    assert_eq!(asked.end().code, 123, "nothing was added yet");
-
-    assert!(add(&good, "yes"));
-    let run = |key: &nedry_testkey::SoftKey| {
-        let asked = w.ask("host-a", &["--", "true"]);
-        w.answer(&asked.id, &key.sign(&w.look(&asked.id).1, ORIGIN, NAME, &Forge::default()));
-        asked.end().code
-    };
-    assert_eq!((run(&key), run(&w.key)), (0, 0), "the new one and the old one");
-    let remove =
-        Command::new(binary("nedry")).args(["approver", "remove", "admin", "new", "--config", &config]).output().unwrap();
-    assert!(remove.status.success());
-    assert_eq!((run(&key), run(&w.key)), (123, 0));
-}
-
 #[test]
 fn without_a_passkey_on_the_host_nobody_is_asked() {
     let w = World::new();
@@ -520,30 +463,6 @@ fn without_a_passkey_on_the_host_nobody_is_asked() {
     let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
     assert_eq!(end.status.code(), Some(122));
     assert!(String::from_utf8_lossy(&end.stderr).contains("no approver"));
-}
-
-/// The hub answers "not yet" after 25 seconds, and the terminal must keep waiting. People take longer than that.
-#[test]
-fn a_slow_person_can_still_add_a_passkey() {
-    use std::io::{BufRead, BufReader, Write};
-    let w = World::new();
-    let mut p = Command::new(binary("nedry"));
-    p.args(["approver", "add", "admin", "slow", "--config", &text(&w, "host-a")]);
-    let mut p = p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    let mut out = BufReader::new(p.stdout.take().unwrap());
-    let id = loop {
-        let mut line = String::new();
-        assert!(out.read_line(&mut line).unwrap() > 0);
-        if let Some((_, id)) = line.trim().rsplit_once("/enroll/") {
-            break id.to_owned();
-        }
-    };
-    std::thread::sleep(std::time::Duration::from_secs(27));
-    let key = nedry_testkey::SoftKey::new();
-    let body = serde_json::to_vec(&key.enroll(&w.look(&id).1, ORIGIN, NAME)).unwrap();
-    assert_eq!(w.call(None, "POST", &format!("/api/v1/enrollments/{id}/answer"), &body).0, 200);
-    let _ = writeln!(p.stdin.take().unwrap(), "yes");
-    assert!(p.wait().unwrap().success());
 }
 
 #[test]
