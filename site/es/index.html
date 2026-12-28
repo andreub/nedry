@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="es" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark">
+<title>Nedry: aprueba comandos de root desde tu móvil</title>
+<meta name="description" content="Nedry es un prototipo de guardián para comandos root. Un programa sin privilegios pide, tú lees el comando exacto en tu móvil y lo apruebas con Face ID. Solo entonces el host lo ejecuta, una vez.">
+<link rel="canonical" href="https://andreub.github.io/nedry/es/">
+<link rel="alternate" hreflang="en" href="https://andreub.github.io/nedry/">
+<link rel="alternate" hreflang="es" href="https://andreub.github.io/nedry/es/">
+<link rel="alternate" hreflang="x-default" href="https://andreub.github.io/nedry/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Nedry">
+<meta property="og:title" content="Nedry: aprueba comandos de root desde tu móvil">
+<meta property="og:description" content="Un prototipo de guardián para comandos root. Lees el comando exacto en tu móvil y lo apruebas con Face ID. Solo entonces el host lo ejecuta, una vez.">
+<meta property="og:url" content="https://andreub.github.io/nedry/es/">
+<meta property="og:locale" content="es_ES">
+<meta property="og:locale:alternate" content="en_US">
+<link rel="icon" href="../assets/nedry-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<script src="../app.js" defer></script>
+</head>
+<body>
+
+<header class="site-head wrap">
+  <nav aria-label="sitio">
+    <a href="https://github.com/andreub/nedry">código</a>
+    <a href="../" lang="en" hreflang="en">english</a>
+  </nav>
+</header>
+
+<main>
+
+<section class="hero wrap" aria-labelledby="title">
+  <div class="name">
+    <img class="hero-logo" src="../assets/nedry-logo.svg" width="112" height="112" alt="Logo de Nedry: un operador con gafas, diadema y micrófono, sonriendo con picardía">
+    <h1 id="title" class="wordmark">NEDRY</h1>
+  </div>
+  <p class="tagline">aprueba comandos de root desde tu móvil.</p>
+  <p class="lead">Nedry es un <mark>guardián</mark> para los comandos de root. Un programa sin privilegios, como un agente de IA, pide ejecutar algo como root. Tú lees el <mark>comando exacto</mark> en el móvil y lo apruebas con la <mark>cara o el dedo</mark>. Solo entonces el host lo ejecuta, <mark>una vez</mark>.</p>
+  <p class="warning">prototipo. nadie lo ha auditado. no confíes en él para nada importante todavía.</p>
+
+  <div class="tabs-block">
+    <div role="tablist" aria-label="para empezar" class="tablist" id="hero-tabs">
+      <button type="button" role="tab" id="tab-try" aria-controls="panel-try" aria-selected="true" tabindex="0">probar</button>
+      <button type="button" role="tab" id="tab-install" aria-controls="panel-install" aria-selected="false" tabindex="-1">instalar</button>
+    </div>
+
+    <div role="tabpanel" id="panel-try" aria-labelledby="tab-try" class="tabpanel">
+      <h3 class="panel-title">probar</h3>
+      <p>Necesitas Docker, una cuenta de Tailscale con certificados HTTPS y Tailscale en el móvil. Todo se ejecuta en contenedores, en tu ordenador.</p>
+      <div class="codebox">
+        <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copiar" data-done="copiado">copiar</button></div>
+        <pre><code id="code-try">git clone https://github.com/andreub/nedry &amp;&amp; cd nedry
+demo/demo.sh tour  # guiado, unos 5 minutos
+demo/demo.sh down  # lo borra todo</code></pre>
+      </div>
+    </div>
+
+    <div role="tabpanel" id="panel-install" aria-labelledby="tab-install" class="tabpanel">
+      <h3 class="panel-title">instalar</h3>
+      <p>Para un host Linux con systemd y un hub que ya esté en marcha. Todavía no hay imágenes públicas, así que el programa lo compilas tú. Hazlo en una carpeta donde no pueda escribir ningún otro usuario, porque root ejecuta ese fichero.</p>
+      <div class="codebox">
+        <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copiar" data-done="copiado">copiar</button></div>
+        <pre><code id="code-install">git clone https://github.com/andreub/nedry &amp;&amp; cd nedry
+docker build --target host -t nedry-host .
+id=$(docker create nedry-host /nedry) &amp;&amp; docker cp "$id":/nedry . &amp;&amp; docker rm "$id"
+sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
+sudo nedry verify</code></pre>
+      </div>
+      <p><code>my-host/</code> tiene <code>policy.yaml</code> y <code>requesters.yaml</code>. Sin ellos, el host lo rechaza todo. El <a href="https://github.com/andreub/nedry#readme">README</a> explica el resto (en inglés).</p>
+    </div>
+  </div>
+
+</section>
+
+<section class="block wrap" id="decide" aria-labelledby="h-decide">
+  <aside>
+    <h2 id="h-decide">tú decides</h2>
+    <p>Un agente pide un comando de root. Ves exactamente qué se va a ejecutar, y decides tú.</p>
+    <p>Es una simulación. Nada de esto se ejecuta en tu máquina.</p>
+  </aside>
+  <div class="main">
+    <div class="nojs">
+      <p>La simulación necesita JavaScript. Estas son las tres peticiones que reproduce:</p>
+      <ul>
+        <li><code>nedry run --reason "la configuración ha cambiado, recarga el servicio web" -- systemctl restart web</code></li>
+        <li><code>nedry run --reason "jq lo necesita el script de copias" -- apt-get install -y jq</code></li>
+        <li><code>nedry run --reason "los datos antiguos ya no hacen falta" -- rm -rf /var/lib/postgresql</code></li>
+      </ul>
+    </div>
+
+    <div class="sim" id="sim">
+      <div role="tablist" aria-label="ejemplos" class="tablist" id="sim-tabs">
+        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">reiniciar un servicio</button>
+        <button type="button" role="tab" id="sim-tab-1" data-index="1" aria-controls="sim-panel" aria-selected="false" tabindex="-1">instalar un paquete</button>
+        <button type="button" role="tab" id="sim-tab-2" data-index="2" aria-controls="sim-panel" aria-selected="false" tabindex="-1">borrar datos</button>
+      </div>
+
+      <div class="sim-grid" id="sim-panel" role="tabpanel" aria-label="simulación">
+        <div class="side">
+          <div class="term" id="term" tabindex="0" aria-label="terminal del agente"></div>
+          <p class="sim-status" id="sim-status" aria-live="polite"></p>
+          <button type="button" class="btn small" id="btn-replay">repetir</button>
+        </div>
+
+        <div class="phone" id="phone" data-state="pending">
+          <div class="ph-top">
+            <span class="ph-title" data-field="host"></span>
+            <span class="state" id="ph-state">pendiente</span>
+          </div>
+          <code class="ph-cmd" data-field="argv"></code>
+          <dl class="ph-fields">
+            <div><dt>lo pide</dt><dd data-field="who"></dd></div>
+            <div><dt>como</dt><dd data-field="runAs"></dd></div>
+            <div><dt>motivo que da</dt><dd data-field="reason"></dd></div>
+            <div><dt>avisos</dt><dd data-field="flags"></dd></div>
+            <div><dt>código</dt><dd data-field="code"></dd></div>
+          </dl>
+          <p class="ph-count" data-field="countdown"></p>
+          <div class="ph-actions">
+            <button type="button" class="btn primary" id="btn-approve">aprobar</button>
+            <button type="button" class="btn" id="btn-deny">rechazar</button>
+          </div>
+          <p class="ph-note">En el de verdad, aquí te pide la cara o el dedo.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block wrap" id="attack" aria-labelledby="h-attack">
+  <aside>
+    <h2 id="h-attack">¿y si entran?</h2>
+    <p>Elige quién ha entrado. El diagrama marca la pieza que controla.</p>
+    <p>Cada fila viene de la tabla de amenazas del documento de diseño. Los puntos débiles también aparecen.</p>
+  </aside>
+  <div class="main">
+    <ol class="flow" aria-label="camino de una petición">
+      <li data-node="agent">agente<span class="node-mark">comprometido</span></li>
+      <li data-node="host">host<span class="node-mark">comprometido</span></li>
+      <li data-node="hub">hub<span class="node-mark">comprometido</span></li>
+      <li data-node="phone">móvil<span class="node-mark">comprometido</span></li>
+    </ol>
+
+    <div role="tablist" aria-label="quién ha entrado" class="tablist" id="attack-tabs">
+      <button type="button" role="tab" id="t-agent" data-taken="agent" aria-controls="p-agent" aria-selected="true" tabindex="0">el agente</button>
+      <button type="button" role="tab" id="t-hub" data-taken="hub" aria-controls="p-hub" aria-selected="false" tabindex="-1">el hub</button>
+      <button type="button" role="tab" id="t-phone" data-taken="phone" aria-controls="p-phone" aria-selected="false" tabindex="-1">tu móvil desbloqueado</button>
+    </div>
+
+    <div role="tabpanel" id="p-agent" aria-labelledby="t-agent" class="tabpanel">
+      <h3 class="panel-title">el agente</h3>
+      <p>La pieza comprometida es quien pide: un asistente de IA bajo inyección de prompt, o cualquier programa que pide comandos.</p>
+      <dl class="facts">
+        <dt>puede</dt>
+        <dd>enviar peticiones engañosas o repetidas. Su motivo es solo lo que afirma, y se muestra aparte de los hechos.</dd>
+        <dt>no puede</dt>
+        <dd>ejecutar nada sin una aprobación. No tiene sudo, y no se le da.</dd>
+        <dt>límites</dt>
+        <dd>20 peticiones por hora, y 5 minutos de pausa tras 2 rechazos seguidos, para que no pueda vencerte por cansancio.</dd>
+        <dt>sigue siendo posible</dt>
+        <dd>las marcas de aviso son coincidencias de patrones, y se pueden evadir. Sin marca significa que no se detectó nada, nunca que sea seguro. Quien pide y aún tiene sus propias credenciales puede usar ese servicio sin preguntar, así que retíralas antes.</dd>
+      </dl>
+    </div>
+
+    <div role="tabpanel" id="p-hub" aria-labelledby="t-hub" class="tabpanel">
+      <h3 class="panel-title">el hub</h3>
+      <p>La pieza comprometida es el hub: un servicio web que muestra las peticiones y transmite las respuestas. No tiene ninguna clave que pueda aprobar.</p>
+      <dl class="facts">
+        <dt>puede</dt>
+        <dd>rechazar, retrasar, espiar las peticiones y mostrar una página falsa.</dd>
+        <dt>no puede</dt>
+        <dd>falsificar una aprobación. El host comprueba las dos firmas contra su propia copia de la petición y contra las claves que tiene fijadas. Un hub que roba la clave ML-DSA tampoco puede falsificarla, porque la firma ES256 se mantiene.</dd>
+        <dt>sigue siendo posible</dt>
+        <dd>quien pide y el hub juntos pueden mostrar una página inofensiva para una petición peligrosa. Es un riesgo residual. La segunda vista está para detectarlo, y todavía no está en el prototipo.</dd>
+      </dl>
+    </div>
+
+    <div role="tabpanel" id="p-phone" aria-labelledby="t-phone" class="tabpanel">
+      <h3 class="panel-title">tu móvil desbloqueado</h3>
+      <p>La pieza comprometida es el móvil, con la pantalla abierta.</p>
+      <dl class="facts">
+        <dt>puede</dt>
+        <dd>abrir la página de aprobación.</dd>
+        <dt>no puede</dt>
+        <dd>aprobar sin tu cara, tu huella o el código del dispositivo. La verificación del usuario es obligatoria.</dd>
+        <dt>sigue siendo posible</dt>
+        <dd>quien conozca el código, o controle la cuenta que sincroniza la passkey, puede aprobar. La respuesta es retirar la clave de los hosts que confían en ella, o fijar en su lugar una llave de hardware.</dd>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="block wrap" id="pq" aria-labelledby="h-pq">
+  <aside>
+    <h2 id="h-pq">post-cuántica</h2>
+    <p>Las conexiones de Nedry exigen X25519MLKEM768 y rechazan todo lo clásico. Cada aprobación necesita dos firmas, una de ellas post-cuántica.</p>
+    <p>Lo que sigue siendo clásico también está aquí.</p>
+  </aside>
+  <div class="main">
+    <div class="table-wrap" tabindex="0">
+      <table>
+        <caption class="sr-only">Tramos de la conexión y qué protege cada uno</caption>
+        <thead>
+          <tr><th scope="col">parte</th><th scope="col">qué la protege</th><th scope="col">post-cuántica</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">tu aprobación</th><td data-label="qué la protege">ES256 y ML-DSA-65. Hacen falta las dos: si falta una, se rechaza.</td><td data-label="post-cuántica">sí</td></tr>
+          <tr><th scope="row">del host al hub</th><td data-label="qué la protege">TLS 1.3 con X25519MLKEM768, obligatorio en los dos extremos.</td><td data-label="post-cuántica">sí</td></tr>
+          <tr><th scope="row">del móvil al hub</th><td data-label="qué la protege">TLS 1.3 con X25519MLKEM768, que el hub exige.</td><td data-label="post-cuántica">sí</td></tr>
+          <tr><th scope="row">avisos push a tu móvil</th><td data-label="qué la protege">X25519MLKEM768 hasta el servicio de push. Desde ahí, lo que use el proveedor. El mensaje va vacío.</td><td data-label="post-cuántica">en parte</td></tr>
+          <tr><th scope="row">certificados TLS</th><td data-label="qué la protege">RSA o ECDSA. Las autoridades públicas todavía no los emiten post-cuánticos.</td><td data-label="post-cuántica">no</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Los certificados no debilitan una aprobación, porque no depende de TLS. Hay un caso que sí: un ordenador cuántico junto con un hub que haya robado la clave ML-DSA. El <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">documento de diseño</a> tiene todas las conexiones y sus límites (en inglés).</p>
+  </div>
+</section>
+
+<section class="block wrap" id="policy" aria-labelledby="h-policy">
+  <aside>
+    <h2 id="h-policy">la política</h2>
+    <p>La política dice qué puede pedir cada solicitante. Sin una regla que coincida, la petición se rechaza sin preguntar a nadie.</p>
+  </aside>
+  <div class="main">
+    <pre class="policy"><code># /etc/nedry/policy.yaml
+version: 1
+rules:
+  # "bot": full use, always asking for what matters
+  - id: bot-any
+    who: bot
+    can: any                  # any command
+    run_as: [root]
+    approval: required
+    approvers: [admin]</code></pre>
+    <p>Qué significa:</p>
+    <ul class="list">
+      <li>El solicitante <code>bot</code> puede pedir cualquier comando, pero solo para ejecutarlo como <code>root</code>.</li>
+      <li>Cada una de esas peticiones espera una aprobación de <code>admin</code>, uno de los aprobadores fijados en este host.</li>
+      <li>Se aplica la primera regla que coincide. Lo que no tiene regla se rechaza al momento.</li>
+      <li>La política va antes que la persona: un aprobador no puede aprobar algo que esté fuera de ella.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="block wrap" id="status" aria-labelledby="h-status">
+  <aside>
+    <h2 id="h-status">estado</h2>
+    <p>Qué funciona en el prototipo y qué no.</p>
+  </aside>
+  <div class="main">
+    <h3 class="subhead">funciona</h3>
+    <ul class="list">
+      <li>Cada comando se ejecuta en su propia unidad de systemd, como root o como el usuario que indiques con <code>--as</code>.</li>
+      <li>El host comprueba las dos firmas contra su propia copia de la petición.</li>
+      <li>Un script se ejecuta tal como lo aprobaste, aunque alguien cambie el fichero después.</li>
+      <li>Avisos por push web, Telegram o un webhook, todos opcionales. Ninguno le cuenta el comando a Apple ni a Google.</li>
+    </ul>
+    <h3 class="subhead">todavía no</h3>
+    <ul class="list">
+      <li>Una auditoría de seguridad hecha por otra persona.</li>
+      <li>La segunda vista: una página que sirve el propio host, para comparar lo que te enseña el hub.</li>
+      <li>Leer y subir a git con credenciales que solo tenga Nedry.</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-foot wrap">
+  <p>Software libre, AGPL-3.0-or-later. Copyright (C) 2026 <a href="https://github.com/andreub">andreub</a>.</p>
+  <p class="foot-links"><a href="https://github.com/andreub/nedry">código fuente</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">documento de diseño (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licencia</a></p>
+</footer>
+
+<script type="application/json" id="sim-data">
+{
+ "texts": {
+  "state": {
+   "pending": "pendiente",
+   "approved": "aprobada",
+   "denied": "rechazada",
+   "expired": "caducada"
+  },
+  "left": "{t} restantes",
+  "approvedMsg": "aprobada en el móvil.",
+  "runs": "se ejecuta como {u}, una vez.",
+  "exit": "código de salida {c}.",
+  "deniedMsg": "rechazada en el móvil. no se ha ejecutado nada.",
+  "expiredMsg": "caducada tras 5 minutos. no se ha ejecutado nada.",
+  "idle": "esperando tu respuesta en el móvil."
+ },
+ "scenarios": [
+  {
+   "reason": "la configuración ha cambiado, recarga el servicio web",
+   "host": "web-1",
+   "who": "bot",
+   "runAs": "root",
+   "argv": "systemctl restart web",
+   "flags": "ninguno",
+   "code": "7c1e04a9",
+   "output": [],
+   "exit": 0
+  },
+  {
+   "reason": "jq lo necesita el script de copias",
+   "host": "host-a",
+   "who": "bot",
+   "runAs": "root",
+   "argv": "apt-get install -y jq",
+   "flags": "package-install",
+   "code": "a02f58d3",
+   "output": [
+    "Setting up jq ..."
+   ],
+   "exit": 0
+  },
+  {
+   "reason": "los datos antiguos ya no hacen falta",
+   "host": "host-a",
+   "who": "bot",
+   "runAs": "root",
+   "argv": "rm -rf /var/lib/postgresql",
+   "flags": "ninguno. eso no significa que sea seguro.",
+   "code": "e5b9d210",
+   "output": [],
+   "exit": 0
+  }
+ ]
+}
+</script>
+
+</body>
+</html>

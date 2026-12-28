@@ -72,6 +72,7 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
 | `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
 | `systemd` | Service files for a host, with their sandbox |
+| `site` | The [project page](https://andreub.github.io/nedry/), in English and Spanish |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
 

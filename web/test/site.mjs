@@ -1,0 +1,50 @@
+// Tries the project page (site/) in a browser: the simulation, tabs, keyboard, narrow screens, no errors and nothing from outside.
+//   ./dev.sh --browser node web/test/site.mjs
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { extname, join, normalize } from 'node:path';
+import puppeteer from 'puppeteer-core';
+
+const root = new URL('../../site/', import.meta.url).pathname;
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+// Under /nedry/, as on GitHub Pages.
+const server = createServer(async (req, res) => {
+  try {
+    const path = normalize(new URL(req.url, 'http://x').pathname).replace(/^\/nedry\//, '').replace(/(^|\/)$/, '$1index.html');
+    const data = await readFile(join(root, path));
+    res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'text/plain' }).end(data);
+  } catch { res.writeHead(404).end(); }
+});
+await new Promise((done) => server.listen(0, '127.0.0.1', done));
+const base = `http://127.0.0.1:${server.address().port}/nedry/`;
+const b = await puppeteer.launch({ executablePath: process.env.CHROMIUM ?? '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] });
+let bad = 0; const ok = (c, m) => { if (!c) { bad++; console.log('BAD', m); } };
+for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [1280, 390, 360]) {
+  const p = await b.newPage(); await p.setViewport({ width, height: 900 });
+  p.on('console', (m) => { bad++; console.log('CONSOLE', lang, m.text()); }); p.on('pageerror', (e) => { bad++; console.log('ERROR', e.message); });
+  p.on('request', (r) => { if (!r.url().startsWith(base)) { bad++; console.log('OUTSIDE', r.url()); } });
+  p.on('response', (r) => { if (r.status() >= 400) { bad++; console.log('MISSING', r.url()); } });
+  await p.goto(base + path); await p.evaluate(() => document.fonts.ready);
+  const wide = () => p.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  ok(await wide() <= 0, `${lang} ${width} scrolls sideways ${await wide()}`);
+  ok(await p.evaluate(() => [...document.querySelectorAll('body *')].every((e) => !e.childNodes.length || parseFloat(getComputedStyle(e).fontSize) >= 14)), 'small text');
+  const state = () => p.$eval('#phone', (e) => e.dataset.state), term = () => p.$eval('#term', (e) => e.innerText);
+  await p.click('#btn-approve'); await new Promise((r) => setTimeout(r, 1500));
+  ok(await state() === 'approved' && /echo \$\?\s+0/.test(await term()), 'approve ' + await term());
+  ok(await p.$eval('#btn-deny', (e) => e.disabled), 'deny still on');
+  await p.click('#sim-tab-1'); ok(await state() === 'pending' && /jq/.test(await term()), 'tab');
+  await p.click('#btn-approve'); await new Promise((r) => setTimeout(r, 1500));
+  await p.focus('#sim-tab-1'); await p.keyboard.press('ArrowRight'); ok(/rm -rf/.test(await term()), 'arrow');
+  await p.click('#btn-deny'); ok(await state() === 'denied' && /nedry: denied/.test(await term()), 'deny');
+  await p.click('#btn-replay'); ok(await state() === 'pending', 'replay');
+  for (const w of ['hub', 'phone']) { await p.click('#t-' + w); ok(await p.$eval('.is-taken', (e) => e.dataset.node) === w && await p.$eval('#p-' + w, (e) => !e.hidden) && await p.$eval('#p-agent', (e) => e.hidden), 'attack ' + w); }
+  await p.click('#tab-install'); ok(await p.$eval('#panel-install', (e) => !e.hidden), 'install'); ok(await wide() <= 0, 'install scrolls');
+  await p.click('#panel-install [data-copy]'); await new Promise((r) => setTimeout(r, 200)); ok(/copied|copiado/.test(await p.$eval('#panel-install [data-copy]', (e) => e.textContent)), 'copy');
+  ok(await p.evaluate(() => new Set([...document.querySelectorAll('[id]')].map((e) => e.id)).size === document.querySelectorAll('[id]').length), 'repeated id');
+  await p.close();
+}
+const p = await b.newPage(); await p.setJavaScriptEnabled(false); await p.goto(`${base}es/`);
+ok(await p.$eval('#p-hub', (e) => e.checkVisibility()) && await p.$eval('.nojs', (e) => e.checkVisibility()), 'unreadable without JavaScript');
+await b.close(); server.close();
+console.log(bad ? `${bad} problems` : 'site: all good');
+process.exitCode = bad ? 1 : 0;
