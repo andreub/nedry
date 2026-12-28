@@ -33,7 +33,9 @@ const operations = {
   // No real push service here: only what the page does with the answer of the browser.
   pretendPush: async ({ endpoint }) => page.evaluateOnNewDocument((e) => {
     Notification.requestPermission = async () => 'granted';
-    PushManager.prototype.subscribe = async (o) => { window.pushKey = o.applicationServerKey.length; return { endpoint: e }; };
+    let on = null;
+    PushManager.prototype.subscribe = async () => (on = { endpoint: e, unsubscribe: async () => { on = null; } });
+    PushManager.prototype.getSubscription = async () => on;
   }, endpoint),
   waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },
   dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),

@@ -61,7 +61,8 @@ pub async fn icon_png() -> impl IntoResponse {
 }
 
 pub async fn worker() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/javascript")], WORKER)
+    let policy = "default-src 'none'; connect-src 'self'";
+    ([(header::CONTENT_TYPE, "text/javascript"), (header::CONTENT_SECURITY_POLICY, policy)], WORKER)
 }
 
 pub async fn manifest() -> impl IntoResponse {

@@ -4,17 +4,17 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use nedry_core::{Request, code};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::identity::{Device, Peer};
-use crate::{HEARTBEAT, Hub, Shared, Status, lock, push};
+use crate::{HEARTBEAT, Hub, Phase, Shared, Status, lock, push};
 
 const MAX_FINISHED: usize = 20;
 const MAX_TEXT: usize = 200;
@@ -73,6 +73,10 @@ enum Home {
         items: Vec<Item>,
         push_key: Option<String>,
     },
+    Settings {
+        device: Device,
+        push_key: Option<String>,
+    },
     /// The device is not in `viewers`, or nobody knows who it is.
     Stranger {
         device: Option<Device>,
@@ -120,10 +124,36 @@ pub async fn follow(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) ->
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT)))
 }
 
-/// Keeps where to send push notifications to this device.
-pub async fn subscribe(
+/// The settings of this device.
+pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    match hub.viewer(peer).await {
+        Ok(device) => {
+            let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
+            hub.page.render(Some(&Home::Settings { device, push_key }))
+        }
+        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Home::Stranger { device }))).into_response(),
+    }
+}
+
+/// Hosts with something pending: the phone asks when a push arrives, because the push itself says nothing.
+pub async fn pending(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<String>>, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(hub.items().into_iter().filter(|i| i.status.phase == Phase::Pending).map(|i| i.summary.host).collect()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    On,
+    Off,
+    Test,
+}
+
+/// Turns push on or off for this device, or sends it a test.
+pub async fn push(
     State(hub): Shared,
     ConnectInfo(peer): ConnectInfo<Peer>,
+    Path(action): Path<Action>,
     headers: HeaderMap,
     Json(wanted): Json<push::Wanted>,
 ) -> StatusCode {
@@ -133,8 +163,10 @@ pub async fn subscribe(
         return StatusCode::FORBIDDEN;
     }
     let Ok(device) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
-    match &hub.push {
-        None => StatusCode::NOT_FOUND,
-        Some(push) => push.subscribe(device.id, wanted),
+    let Some(push) = &hub.push else { return StatusCode::NOT_FOUND };
+    match action {
+        Action::On => push.subscribe(device.id, wanted),
+        Action::Off => push.unsubscribe(&device.id, &wanted),
+        Action::Test => push.test(&device.id, wanted),
     }
 }

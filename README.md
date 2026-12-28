@@ -37,7 +37,7 @@ demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of your
 demo/demo.sh down      # removes everything
 ```
 
-The address without a path (`https://nedry-demo…`) lists every request, live. Add it to the home screen to get push notifications: Telegram is not needed.
+The address without a path (`https://nedry-demo…`) lists every request, live. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
 

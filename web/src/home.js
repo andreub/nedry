@@ -1,7 +1,7 @@
-// Every request, live, and the switch for push notifications.
+// Every request, live.
 import { T } from './texts.js';
-import { unb64 } from './sign.js';
-import { card, command, el, hostColour, post, safe, section, small, bar, title } from './ui.js';
+import { refreshPush } from './settings.js';
+import { card, command, el, hostColour, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
@@ -21,37 +21,6 @@ function clocks() {
   }
 }
 
-function pushSwitch(key) {
-  const phone = /iPhone|iPad/.test(navigator.userAgent), installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-  const box = el('section');
-  if (!key) return box;
-  if (!('PushManager' in window) || !('serviceWorker' in navigator)) {
-    if (phone && !installed) box.append(small(T.install));
-    return box;
-  }
-  const button = el('button', { class: 'go wide', type: 'button', id: 'push' }, T.pushOn), say = small('');
-  const register = async () => {
-    await navigator.serviceWorker.register('/sw.js');
-    const worker = await navigator.serviceWorker.ready;
-    const subscription = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64(key) });
-    if (!(await post('/api/v1/push', { endpoint: subscription.endpoint })).ok) throw new Error('refused');
-    button.hidden = true;
-    say.textContent = T.pushDone;
-  };
-  button.onclick = async () => {
-    button.disabled = true;
-    try {
-      if ((await Notification.requestPermission()) !== 'granted') say.textContent = T.pushBlocked;
-      else await register();
-    } catch { say.textContent = T.pushFailed; }
-    button.disabled = false;
-  };
-  box.append(button, say);
-  // Again on each visit: the address may change, and the hub may have lost it.
-  if (Notification.permission === 'granted') register().catch(() => { say.textContent = T.pushFailed; });
-  return box;
-}
-
 export async function homePage(app, data) {
   if (location.search === '?next') {
     const pending = data.items.filter((i) => i.phase === 'pending');
@@ -61,7 +30,7 @@ export async function homePage(app, data) {
   const waiting = el('div'), recent = el('div'), status = el('p', { class: 'status', role: 'status' });
   const old = section(T.recent, recent);
   old.classList.add('recent');
-  app.replaceChildren(bar(), title(T.waiting), el('section', {}, waiting), status, pushSwitch(data.push_key), old);
+  app.replaceChildren(bar(), title(T.waiting), el('section', {}, waiting), status, old);
   let turn = 0;
   const show = async (items) => {
     const mine = ++turn;
@@ -79,6 +48,7 @@ export async function homePage(app, data) {
   const events = new EventSource('/api/v1/list/stream');
   events.onmessage = (e) => { status.textContent = ''; show(JSON.parse(e.data)); };
   events.onerror = () => { status.textContent = T.lost; };
+  if (data.push_key) refreshPush();
   // iOS freezes the page in the background and may show an old one later.
   addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 }

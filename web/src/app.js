@@ -2,6 +2,7 @@ import { T, spanish } from './texts.js';
 import { NoPrf, b64, challenge, createPasskey, hex, join, sha256, sign, unb64 } from './sign.js';
 import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
 import { homePage, strangerPage } from './home.js';
+import { settingsPage } from './settings.js';
 
 const app = document.getElementById('app');
 const data = JSON.parse(document.getElementById('data').textContent);
@@ -124,6 +125,7 @@ async function enrollPage() {
 }
 
 if (data.kind === 'home') homePage(app, data);
+else if (data.kind === 'settings') settingsPage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
 else if (!data.request) app.replaceChildren(bar(), title(T.gone));
 else (data.kind === 'enrollment' ? enrollPage : approvalPage)();

@@ -61,7 +61,8 @@ pub struct Push {
     services: Vec<String>,
     file: PathBuf,
     subscriptions: Arc<Mutex<Subscriptions>>,
-    bell: SyncSender<()>,
+    /// `None` rings every device, and `Some` only one address.
+    bell: SyncSender<Option<String>>,
 }
 
 type Failure = Box<dyn std::error::Error>;
@@ -91,7 +92,7 @@ impl Push {
         // A device that is no longer a viewer stops getting them.
         known.retain(|_, device| viewers.contains(device));
         let subscriptions = Arc::new(Mutex::new(known));
-        let (bell, rings) = sync_channel(1);
+        let (bell, rings) = sync_channel(4);
         let push = Push {
             public_key: b64(key.public_key().as_ref()),
             services: config.services,
@@ -111,7 +112,23 @@ impl Push {
 
     /// Does not wait. Several requests at once may become one notification.
     pub fn wake(&self) {
-        let _ = self.bell.try_send(());
+        let _ = self.bell.try_send(None);
+    }
+
+    /// Only an address that this device turned on before.
+    pub fn test(&self, device: &str, wanted: Wanted) -> StatusCode {
+        if lock(&self.subscriptions).get(&wanted.endpoint).is_none_or(|d| d != device) {
+            return StatusCode::NOT_FOUND;
+        }
+        self.bell.try_send(Some(wanted.endpoint)).map_or(StatusCode::TOO_MANY_REQUESTS, |()| StatusCode::OK)
+    }
+
+    pub fn unsubscribe(&self, device: &str, wanted: &Wanted) -> StatusCode {
+        let mut all = lock(&self.subscriptions);
+        if all.get(&wanted.endpoint).is_some_and(|d| d == device) {
+            all.remove(&wanted.endpoint);
+        }
+        save(&self.file, &all)
     }
 
     pub fn subscribe(&self, device: String, wanted: Wanted) -> StatusCode {
@@ -149,9 +166,9 @@ struct Sender {
 }
 
 impl Sender {
-    fn work(mut self, rings: &Receiver<()>, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
-        while rings.recv().is_ok() {
-            let endpoints: Vec<String> = lock(subscriptions).keys().cloned().collect();
+    fn work(mut self, rings: &Receiver<Option<String>>, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
+        while let Ok(only) = rings.recv() {
+            let endpoints: Vec<String> = only.map_or_else(|| lock(subscriptions).keys().cloned().collect(), |one| vec![one]);
             for endpoint in endpoints {
                 match self.send(&endpoint) {
                     Ok(200..=299) => {}

@@ -36,7 +36,16 @@ export async function hostColour(name) {
   return `oklch(42% 0.11 ${Math.round((a * 256 + b) / 65536 * 360)})`;
 }
 
-/** The bar of every page. It leads to the list of requests. */
-export const bar = () => el('a', { class: 'bar', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 }), el('span', {}, 'Nedry'));
+function slidersIcon() {
+  const svg = (tag, attributes) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attributes)) n.setAttribute(k, v); return n; };
+  const icon = svg('svg', { viewBox: '0 0 24 24', width: 24, height: 24, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'aria-hidden': 'true' });
+  icon.append(svg('path', { d: 'M4 8h7M17 8h3M4 16h3M13 16h7' }), svg('circle', { cx: 14, cy: 8, r: 2.6 }), svg('circle', { cx: 10, cy: 16, r: 2.6 }));
+  return icon;
+}
+
+/** The bar of every page: the logo leads to the list of requests, and the button to the settings. */
+export const bar = () => el('nav', { class: 'bar' },
+  el('a', { class: 'brand', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 }), el('span', {}, 'Nedry')),
+  el('a', { class: 'gear', href: '/settings', 'aria-label': T.settings }, slidersIcon()));
 
 export const title = (text) => el('h1', { class: 'title' }, text);

@@ -187,9 +187,25 @@ fn the_list_is_live() {
     b.act(json!({ "op": "pretendPush", "endpoint": endpoint }));
     b.open("/");
     assert!(b.text("main").contains("No hay nada pendiente"));
+    b.click(".gear");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=false]" }));
+    assert!(b.text("main").contains("my-phone"));
     b.click("#push");
-    b.act(json!({ "op": "text", "at": "#push[hidden]" }));
-    assert!(b.text("main").contains("están activados"));
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    b.shot("9-settings");
+    let push = w.push.as_ref().unwrap();
+    b.click("#test");
+    push.wait(1);
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=false]" }));
+    // Off: the next request does not reach the push service.
+    let quiet = w.ask("host-a", &["--", "true"]);
+    w.deny(&quiet.id);
+    quiet.end();
+    assert_eq!(push.calls.lock().unwrap().len(), 1);
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    b.click(".brand");
 
     let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
     b.act(json!({ "op": "waiting", "is": 1 }));
@@ -202,7 +218,7 @@ fn the_list_is_live() {
     b.open("/");
     let two = w.ask("host-b", &["--step", "echo dos \u{202e}", "--step", "true"]);
     b.act(json!({ "op": "waiting", "is": 2 }));
-    w.push.as_ref().unwrap().wait(1);
+    push.wait(2);
     b.open("/?next");
     b.act(json!({ "op": "waiting", "is": 2 }));
     let seen = b.text("main");
@@ -214,7 +230,7 @@ fn the_list_is_live() {
     b.click(&format!("a[href='/r/{}']", one.id));
     b.click("button.no");
     b.phase("denied");
-    b.click(".bar");
+    b.click(".brand");
     b.act(json!({ "op": "waiting", "is": 1 }));
     assert!(b.text(".recent").contains("Rechazada"));
     w.deny(&two.id);

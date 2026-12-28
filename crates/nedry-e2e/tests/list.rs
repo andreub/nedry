@@ -14,10 +14,17 @@ fn world() -> World {
 }
 
 fn subscribe(w: &World, origin: &str, endpoint: &str) -> u16 {
+    push(w, "on", origin, endpoint)
+}
+
+fn push(w: &World, action: &str, origin: &str, endpoint: &str) -> u16 {
     let client = w.client(None);
     let mut conn = client.connect(Duration::from_secs(5)).unwrap();
     let body = serde_json::json!({ "endpoint": endpoint }).to_string();
-    client.send_with(&mut conn, "POST", "/api/v1/push", &[("Origin", origin)], body.as_bytes(), 1 << 20).unwrap().status
+    client
+        .send_with(&mut conn, "POST", &format!("/api/v1/push/{action}"), &[("Origin", origin)], body.as_bytes(), 1 << 20)
+        .unwrap()
+        .status
 }
 
 fn home(w: &World) -> (u16, String) {
@@ -36,7 +43,10 @@ fn only_the_devices_of_the_configuration_see_the_list() {
         let (status, page) = home(&w);
         assert!(status == 403 && !page.contains("SECRETCOMMAND"), "{device:?}");
         assert_eq!(w.call(None, "GET", "/api/v1/list/stream", b"").0, 403);
-        assert_eq!(subscribe(&w, ORIGIN, &endpoint), 403);
+        for action in ["on", "off", "test"] {
+            assert_eq!(push(&w, action, ORIGIN, &endpoint), 403);
+        }
+        assert_eq!((w.call(None, "GET", "/settings", b"").0, w.call(None, "GET", "/api/v1/pending", b"").0), (403, 403));
     }
     // The link to one request still works for everybody.
     assert_eq!(w.look(&asked.id).0, "pending");
@@ -118,4 +128,20 @@ fn subscriptions_and_the_key_survive_a_restart() {
     w.push.as_ref().unwrap().wait(1);
     w.deny(&asked.id);
     asked.end();
+}
+
+#[test]
+fn a_test_only_goes_to_an_address_that_is_on() {
+    let w = world();
+    let platform = w.push.as_ref().unwrap();
+    let endpoint = format!("https://localhost:{}/sub", platform.port);
+    assert_eq!(push(&w, "test", ORIGIN, &endpoint), 404);
+    assert_eq!(subscribe(&w, ORIGIN, &endpoint), 200);
+    assert_eq!(push(&w, "test", "https://evil.example", &endpoint), 403);
+    assert_eq!(push(&w, "test", ORIGIN, &endpoint), 200);
+    platform.wait(1);
+    assert_eq!(push(&w, "off", "https://evil.example", &endpoint), 403);
+    assert_eq!(push(&w, "off", ORIGIN, &endpoint), 200);
+    assert_eq!(push(&w, "test", ORIGIN, &endpoint), 404);
+    assert_eq!(platform.calls.lock().unwrap().len(), 1);
 }
