@@ -466,3 +466,27 @@ fn without_a_passkey_on_the_host_nobody_is_asked() {
     assert_eq!(end.status.code(), Some(122));
     assert!(String::from_utf8_lossy(&end.stderr).contains("no approver"));
 }
+
+/// The hub answers "not yet" after 25 seconds, and the terminal must keep waiting. People take longer than that.
+#[test]
+fn a_slow_person_can_still_add_a_passkey() {
+    use std::io::{BufRead, BufReader, Write};
+    let w = World::new();
+    let mut p = Command::new(binary("nedry"));
+    p.args(["approver", "add", "admin", "slow", "--config", &text(&w, "host-a")]);
+    let mut p = p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(p.stdout.take().unwrap());
+    let id = loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0);
+        if let Some((_, id)) = line.trim().rsplit_once("/enroll/") {
+            break id.to_owned();
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_secs(27));
+    let key = nedry_testkey::SoftKey::new();
+    let body = serde_json::to_vec(&key.enroll(&w.look(&id).1, ORIGIN, NAME)).unwrap();
+    assert_eq!(w.call(None, "POST", &format!("/api/v1/enrollments/{id}/answer"), &body).0, 200);
+    let _ = writeln!(p.stdin.take().unwrap(), "yes");
+    assert!(p.wait().unwrap().success());
+}

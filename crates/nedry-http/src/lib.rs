@@ -111,7 +111,8 @@ impl Client {
         conn.io.get_mut().write_all(&message)?;
         conn.io.get_mut().flush()?;
         let (status, length) = conn.read_head()?;
-        let length = length.ok_or_else(|| bad("answer without a length"))?;
+        // 204 never has a body, so servers leave the length out.
+        let length = if status == 204 { 0 } else { length.ok_or_else(|| bad("answer without a length"))? };
         if length > max {
             return Err(bad("answer too long"));
         }
