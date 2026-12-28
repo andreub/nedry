@@ -22,7 +22,7 @@ export async function refreshPush() {
 /** What happened before turning them on is not news. The worker reads this mark. */
 async function markSeen() {
   const [last] = await (await fetch('/api/v1/news')).json();
-  if (last) await (await caches.open('news')).put('/seen', new Response(JSON.stringify(last)));
+  await (await caches.open('news')).put('/seen', new Response(last ? JSON.stringify(last) : 'none'));
 }
 
 async function notifications(key) {

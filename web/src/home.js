@@ -20,7 +20,9 @@ function row(item) {
 /** A host that shows its QR code. It opens nothing: the secret of the link is only in that terminal. */
 const joinCard = ({ host, device, expires_at }) => el('div', { class: 'item ask' },
   el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(host)), el('span', { class: 'clock state', 'data-expires': expires_at }, '')),
-  el('div', { class: 'run' }, el('p', {}, T.scan)), el('div', { class: 'foot' }, el('span', {}, `${T.from} `, ...safe(device))));
+  el('div', { class: 'run' }, el('p', {}, T.scan)),
+  // The hub does not know the device of a host without its own Tailscale node.
+  ...(device === 'unknown device' ? [] : [el('div', { class: 'foot' }, el('span', {}, `${T.from} `, ...safe(device)))]));
 
 /** A host or a passkey that came in or left, with the same look as a finished request. */
 function eventRow({ at, what, name, from }) {

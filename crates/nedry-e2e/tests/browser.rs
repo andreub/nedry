@@ -291,11 +291,11 @@ fn a_notification_says_who_came_in() {
     b.open("/settings");
     b.click("#push");
     b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
-    assert_eq!(ring(&mut b), json!(["pending: Notifications work. Nothing is waiting."]), "before turning them on");
+    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]), "before turning them on");
 
     let terminal = Terminal::add(&w, "host-a");
     push.wait(1);
-    assert_eq!(ring(&mut b), json!(["join: host-a: scan the QR code in its terminal to add it."]));
+    assert_eq!(ring(&mut b), json!(["join: Add host-a? | Scan the QR code in its terminal. It is not added until then."]));
     b.open("/");
     b.act(json!({ "op": "waiting", "is": 1 }));
     assert!(b.text(".item.ask").contains("Scan the QR code"));
@@ -308,18 +308,24 @@ fn a_notification_says_who_came_in() {
     assert_eq!(
         ring(&mut b),
         json!([
-            "news: Passkey added to the host: host-a, from my-phone. Was it not you? Check it now.",
-            "pending: host-b is waiting for your answer."
+            "news: Passkey added to the host: host-a | From my-phone, TIME. Was it not you? Check it now.",
+            "pending: host-b is waiting for your answer | "
         ])
     );
-    assert_eq!(ring(&mut b), json!(["pending: host-b is waiting for your answer."]), "only once");
+    assert_eq!(ring(&mut b), json!(["pending: host-b is waiting for your answer | "]), "only once");
     w.deny(&asked.id);
     asked.end();
 
     let second = SoftKey::new();
     assert_eq!(w.register(&second), 200);
     assert_eq!(w.post(ORIGIN, "/api/v1/passkeys/remove", &json!({ "id": second.id })), 200);
-    assert_eq!(ring(&mut b), json!(["news: 2 changes in the hosts or passkeys. Open it to see them."]));
+    assert_eq!(ring(&mut b), json!(["news: 2 changes in the hosts or passkeys | Open it to see them."]));
+
+    // A device that turned them on with an older version has no mark: what is old is not told as new.
+    b.act(json!({ "op": "forgetNews" }));
+    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
+    assert_eq!(w.register(&SoftKey::new()), 200);
+    assert_eq!(ring(&mut b), json!(["news: Passkey created: my-phone | From my-phone, TIME. Was it not you? Check it now."]));
 }
 
 /// Everything about passkeys, with one that already exists and a second host.

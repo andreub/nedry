@@ -18,25 +18,29 @@ async function joining() {
   await box.put('/joining', new Response(JSON.stringify(hosts.map((h) => h.id))));
   return hosts.filter((h) => !told.includes(h.id)).map((h) => h.host);
 }
-const joinText = (hosts) => (es ? `${hosts.join(', ')}: escanea el QR de su terminal para añadirlo.` : `${hosts.join(', ')}: scan the QR code in its terminal to add it.`);
-/** Hosts and passkeys that came in or left and were not notified yet. The settings write the same mark. */
+const joinText = (hosts) => (es ? [`¿Añadir ${hosts.join(', ')}?`, 'Escanea el QR de su terminal. Hasta entonces no se añade.'] : [`Add ${hosts.join(', ')}?`, 'Scan the QR code in its terminal. It is not added until then.']);
+/** Hosts and passkeys that came in or left and were not notified yet. The settings write the first mark; without one,
+ * it is not known what is new, so nothing old is told as if it were. */
 async function unseen() {
   const news = await ask('/api/v1/news'), box = await caches.open('news');
   const mark = await (await box.match('/seen'))?.text(), known = news.findIndex((e) => JSON.stringify(e) === mark);
-  if (news.length) await box.put('/seen', new Response(JSON.stringify(news[0])));
+  await box.put('/seen', new Response(news.length ? JSON.stringify(news[0]) : 'none'));
+  if (mark === undefined) return [];
   return known < 0 ? news : news.slice(0, known);
 }
+// Each text is the title and the body.
 function newsText([one, ...more]) {
-  if (more.length) return es ? `${more.length + 1} cambios en los servidores o las passkeys. Ábrelo para verlos.` : `${more.length + 1} changes in the hosts or passkeys. Open it to see them.`;
-  const where = one.from ? (es ? `, desde ${one.from}` : `, from ${one.from}`) : (es ? ', en el propio hub' : ', on the hub itself');
-  return `${WHAT[one.what] ?? one.what}: ${one.name}${where}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`;
+  if (more.length) return es ? [`${more.length + 1} cambios en los servidores o las passkeys`, 'Ábrelo para verlos.'] : [`${more.length + 1} changes in the hosts or passkeys`, 'Open it to see them.'];
+  const time = new Date(one.at * 1000).toLocaleTimeString(es ? 'es' : 'en', { timeStyle: 'short' });
+  const where = one.from ? (es ? `Desde ${one.from}` : `From ${one.from}`) : (es ? 'En el propio hub' : 'On the hub itself');
+  return [`${WHAT[one.what] ?? one.what}: ${one.name}`, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
 }
 function pendingText(hosts) {
-  if (!hosts.length) return es ? 'Los avisos funcionan. No hay nada pendiente.' : 'Notifications work. Nothing is waiting.';
-  if (hosts.length > 1) return es ? `${hosts.length} peticiones esperan tu respuesta.` : `${hosts.length} requests are waiting for your answer.`;
-  return es ? `${hosts[0]} espera tu respuesta.` : `${hosts[0]} is waiting for your answer.`;
+  if (!hosts.length) return es ? ['No hay nada pendiente', 'Los avisos funcionan.'] : ['Nothing is waiting', 'Notifications work.'];
+  if (hosts.length > 1) return es ? [`${hosts.length} peticiones esperan tu respuesta`, ''] : [`${hosts.length} requests are waiting for your answer`, ''];
+  return es ? [`${hosts[0]} espera tu respuesta`, ''] : [`${hosts[0]} is waiting for your answer`, ''];
 }
-const show = (tag, body, renotify) => self.registration.showNotification('Nedry', { body, icon: '/icon.png', tag, renotify });
+const show = (tag, [title, body], renotify) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify });
 /** Always shows something, because iOS takes the permission away from a page that does not. */
 async function notify() {
   try {
@@ -49,7 +53,7 @@ async function notify() {
     const other = news.length || joins.length;
     // One push may be about everything.
     if (hosts.length || !other) await show('pending', pendingText(hosts), !other);
-  } catch { await show('pending', es ? 'Hay algo nuevo. Ábrelo para verlo.' : 'There is something new. Open it to see it.', true); }
+  } catch { await show('pending', es ? ['Hay algo nuevo', 'Ábrelo para verlo.'] : ['There is something new', 'Open it to see it.'], true); }
 }
 self.addEventListener('push', (e) => e.waitUntil(notify()));
 // The notification does not know which request it is about, so the home page decides: /?next opens the only one waiting.
