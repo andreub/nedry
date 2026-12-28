@@ -373,9 +373,9 @@ mod tests {
         // Somebody removes the first one on the terminal just when an order arrives: it must not come back.
         let (new, held) = (order(&SoftKey::new(), &thief, now), config::lock_keys(&dir).unwrap());
         std::thread::scope(|s| {
+            let mut keys = config::key_file(&dir).unwrap();
             let accepted = s.spawn(|| trusted.accept(&new));
             std::thread::sleep(Duration::from_millis(300));
-            let mut keys = config::key_file(&dir).unwrap();
             keys.get_mut("admin").unwrap().remove(0);
             config::write_key_file(&dir, &keys).unwrap();
             drop(held);

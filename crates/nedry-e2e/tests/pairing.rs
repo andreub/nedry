@@ -502,8 +502,23 @@ fn two_removals_at_once_do_not_take_the_last_two() {
         assert_eq!((w.register(&new), w.endorse(&new, &keys[0]).1.len()), (200, 1), "round {round}");
         keys.push(new);
         w.stop_host("host-a");
+        // Signed and connected before, so that they really arrive together.
+        let file: serde_json::Value = serde_json::from_slice(&std::fs::read(w.dir.join("data/passkeys.json")).unwrap()).unwrap();
+        let created = |key: &SoftKey| {
+            let mine = |p: &&serde_json::Value| p["passkey"]["assertion"]["credential_id"] == key.id.as_str();
+            file.as_array().unwrap().iter().find(mine).unwrap()["created_at"].as_u64().unwrap()
+        };
+        let start = std::sync::Barrier::new(2);
+        let both = |key: &SoftKey| {
+            let body = serde_json::to_vec(&removal(&key.id, created(key), key, ORIGIN, NAME)).unwrap();
+            let client = w.client(None);
+            let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+            start.wait();
+            let headers = [("Origin", ORIGIN)];
+            client.send_with(&mut conn, "POST", "/api/v1/passkeys/remove", &headers, &body, 1 << 20).unwrap().status
+        };
         let codes: Vec<u16> = std::thread::scope(|s| {
-            let all: Vec<_> = keys.iter().map(|k| s.spawn(|| w.forget(&k.id, k))).collect();
+            let all: Vec<_> = keys.iter().map(|k| s.spawn(|| both(k))).collect();
             all.into_iter().map(|t| t.join().unwrap()).collect()
         });
         let left = keys.remove(if codes[0] == 409 { 0 } else { 1 });
