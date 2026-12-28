@@ -1,5 +1,7 @@
 # Nedry
 
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+
 <img src="docs/assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="140">
 
 **Approve root commands from your phone.** A program without privileges, such as an AI assistant, asks to run something as root. You see exactly what will run, approve it with Face ID, and
@@ -89,3 +91,9 @@ For notifications sent by the host, such as Telegram, copy `/nedry-notify` next 
 ## Publish a version
 
 Set `version` in `Cargo.toml`, merge, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
+
+## License
+
+Copyright (C) 2026 [andreub](https://github.com/andreub)
+
+Nedry is free software: you can redistribute it and modify it under the terms of the [GNU Affero General Public License](LICENSE), version 3 or any later version. It comes without any warranty. If others use your modified version over a network, you have to offer them its source code.
