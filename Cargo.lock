@@ -576,6 +576,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nedry-notify"
+version = "0.0.1"
+dependencies = [
+ "nedry-core",
+ "nedry-http",
+ "rustix",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+]
+
+[[package]]
 name = "nedry-policy"
 version = "0.0.1"
 dependencies = [

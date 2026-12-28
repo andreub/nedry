@@ -22,6 +22,9 @@ pub struct Config {
     pub hub_address: String,
     pub origin: String,
     pub hub_ca: String,
+    /// Where `nedry-notify` listens. Without it there are no notifications.
+    #[serde(default)]
+    pub notify_socket: Option<String>,
     #[serde(default)]
     pub limits: Limits,
 }

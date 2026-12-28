@@ -103,6 +103,10 @@ fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
     loop {
         match serde_json::from_str(&nedry_http::read_line(&mut reader, MAX_MESSAGE_BYTES)?)? {
             CliEvent::Pending { code, url, .. } => eprintln!("nedry: waiting for approval, code {code}\nnedry: {url}"),
+            CliEvent::Notified { channel, ok: true } => eprintln!("nedry: notification sent through {channel}"),
+            CliEvent::Notified { channel, ok: false } => {
+                eprintln!("nedry: no notification through {channel}, use the link");
+            }
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

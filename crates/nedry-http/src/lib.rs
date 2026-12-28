@@ -23,6 +23,8 @@ fn bad(e: impl std::fmt::Display) -> Error {
     Error::new(ErrorKind::InvalidData, e.to_string())
 }
 
+pub type ClientTls = ClientConfig;
+
 pub fn client_config(ca_pem: &[u8]) -> Result<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_slice_iter(ca_pem) {
@@ -68,8 +70,19 @@ pub struct Response {
 
 impl Client {
     pub fn connect(&self, read_timeout: Duration) -> Result<Connection> {
-        let address = self.address.to_socket_addrs()?.next().ok_or_else(|| bad("the hub has no address"))?;
-        let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+        // A name may have several addresses, and not all of them reachable from here (IPv6, for example).
+        let mut last = bad("the name has no address");
+        let mut tcp = None;
+        for address in self.address.to_socket_addrs()? {
+            match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+                Ok(open) => {
+                    tcp = Some(open);
+                    break;
+                }
+                Err(e) => last = e,
+            }
+        }
+        let tcp = tcp.ok_or(last)?;
         tcp.set_nodelay(true)?;
         tcp.set_read_timeout(Some(read_timeout))?;
         tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -119,6 +132,31 @@ impl Client {
         let mut body = vec![0; length];
         conn.io.read_exact(&mut body)?;
         Ok(Response { status, body })
+    }
+
+    /// Uses the connection in `slot` if there is one, and leaves it open for the next time. An idle connection may have
+    /// been closed by the other side: in that case, one more try with a new one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_reusing(
+        &self,
+        slot: &mut Option<Connection>,
+        timeout: Duration,
+        method: &str,
+        path: &str,
+        extra: Option<(&str, &str)>,
+        body: &[u8],
+        max: usize,
+    ) -> Result<Response> {
+        if let Some(mut conn) = slot.take()
+            && let Ok(answer) = self.send_with(&mut conn, method, path, extra, body, max)
+        {
+            *slot = Some(conn);
+            return Ok(answer);
+        }
+        let mut conn = self.connect(timeout)?;
+        let answer = self.send_with(&mut conn, method, path, extra, body, max)?;
+        *slot = Some(conn);
+        Ok(answer)
     }
 
     /// Opens a stream that never ends. HTTP/1.0 makes the server send plain lines instead of chunks.

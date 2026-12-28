@@ -19,6 +19,9 @@ pub const NAME: &str = "nedry.example.com";
 pub const ORIGIN: &str = "https://nedry.example.com";
 pub const BOT: u32 = 1002;
 pub const REVIEWER: u32 = 1003;
+/// Runs `nedry-notify`.
+pub const NOTIFY: u32 = 1005;
+pub const BOT_TOKEN: &str = "12345:abc_DEF-secret";
 /// Has a socket but no rule.
 pub const STRANGER: u32 = 1004;
 
@@ -55,6 +58,7 @@ pub struct World {
     pub hub_port: u16,
     hub: Option<Process>,
     hosts: BTreeMap<&'static str, Process>,
+    notify: Option<Process>,
 }
 
 /// What to change from the usual setup.
@@ -78,13 +82,13 @@ fn private(path: &Path, text: &str) {
 }
 
 /// Starts a program and waits until it says that it is ready.
-fn start(program: &str, args: &[&str]) -> Process {
-    let mut child = Command::new(binary(program)).args(args).stderr(Stdio::piped()).spawn().unwrap();
+fn start(program: &str, args: &[&str], uid: u32) -> Process {
+    let mut child = Command::new(binary(program)).args(args).uid(uid).gid(uid).stderr(Stdio::piped()).spawn().unwrap();
     let mut log = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     while !line.contains("ready") {
-        line.clear();
-        assert!(log.read_line(&mut line).unwrap() > 0, "{program} did not start");
+        let before = std::mem::take(&mut line);
+        assert!(log.read_line(&mut line).unwrap() > 0, "{program} did not start: {before}");
     }
     // Keep reading, or the program would block when the pipe is full.
     let kept = Log::default();
@@ -166,9 +170,10 @@ impl World {
             private(
                 &etc.join("nedryd.yaml"),
                 &format!(
-                    "host: {host}\nrun_dir: {}\nhub_name: {NAME}\nhub_address: 127.0.0.1:{address}\norigin: {ORIGIN}\nhub_ca: {}\nlimits: {limits}\n",
+                    "host: {host}\nrun_dir: {}\nhub_name: {NAME}\nhub_address: 127.0.0.1:{address}\norigin: {ORIGIN}\nhub_ca: {}\nnotify_socket: {}\nlimits: {limits}\n",
                     dir.join(format!("run-{host}")).display(),
-                    dir.join("cert.pem").display()
+                    dir.join("cert.pem").display(),
+                    dir.join(format!("notify-{host}/notify.sock")).display()
                 ),
             );
             private(&etc.join("hub-token"), &token);
@@ -195,11 +200,11 @@ impl World {
                 dir.display()
             ),
         );
-        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new() };
+        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None };
         world.start_hub();
         for host in ["host-a", "host-b"] {
             let etc = world.dir.join(host);
-            world.hosts.insert(host, start("nedry", &["daemon", etc.to_str().unwrap()]));
+            world.hosts.insert(host, start("nedry", &["daemon", etc.to_str().unwrap()], 0));
         }
         // The stream of each host connects in the background.
         std::thread::sleep(Duration::from_millis(150) + setup.delay * 8);
@@ -207,10 +212,39 @@ impl World {
     }
 
     pub fn start_hub(&mut self) {
-        self.hub = Some(start("nedry-hub", &[self.dir.join("hub.yaml").to_str().unwrap()]));
+        self.hub = Some(start("nedry-hub", &[self.dir.join("hub.yaml").to_str().unwrap()], 0));
     }
     pub fn stop_hub(&mut self) {
         self.hub = None;
+    }
+
+    /// Starts `nedry-notify` on host A as its own user. `{api}` in the channels is the address of the platform.
+    pub fn start_notify(&mut self, platform: &Platform, channels: &str) {
+        self.start_notify_with(platform, channels, &[]);
+    }
+    pub fn start_notify_with(&mut self, platform: &Platform, channels: &str, others: &[&Platform]) {
+        let (etc, run) = (self.dir.join("notify-etc"), self.dir.join("notify-host-a"));
+        std::fs::create_dir_all(&etc).unwrap();
+        if !run.exists() {
+            std::fs::create_dir(&run).unwrap();
+            chown(&run, Some(NOTIFY), Some(NOTIFY)).unwrap();
+        }
+        let ca = self.dir.join("platform.pem");
+        std::fs::write(&ca, others.iter().fold(platform.ca.clone(), |all, p| all + &p.ca)).unwrap();
+        let channels = channels.replace("{api}", &format!("https://localhost:{}", platform.port));
+        for (name, text) in [
+            ("channels.yaml", format!("version: 1\nca: {}\nchannels:\n{channels}", ca.display())),
+            ("telegram-token", format!("{BOT_TOKEN}\n")),
+        ] {
+            std::fs::write(etc.join(name), text).unwrap();
+            std::fs::set_permissions(etc.join(name), PermissionsExt::from_mode(0o640)).unwrap();
+            chown(etc.join(name), Some(0), Some(NOTIFY)).unwrap();
+        }
+        let socket = run.join("notify.sock");
+        self.notify = Some(start("nedry-notify", &[etc.to_str().unwrap(), socket.to_str().unwrap()], NOTIFY));
+    }
+    pub fn notify_log(&self) -> String {
+        self.notify.as_ref().unwrap().1.lock().unwrap().clone()
     }
 
     /// Memory in use by a host's daemon, in KiB.
@@ -331,5 +365,70 @@ impl Asked {
         self.child.stdout.take().unwrap().read_to_string(&mut stdout).unwrap();
         self.stderr.read_to_string(&mut stderr).unwrap();
         Ended { code: self.child.wait().unwrap().code().unwrap(), stdout, stderr }
+    }
+}
+
+/// A pretend platform (Telegram, or any webhook) that keeps what it receives.
+pub struct Platform {
+    pub port: u16,
+    ca: String,
+    pub calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    /// What to answer to the next calls, before going back to a good answer.
+    pub answers: Arc<Mutex<std::collections::VecDeque<(u16, String)>>>,
+}
+
+impl Platform {
+    pub fn new() -> Platform {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let (ca, key) = (cert.cert.pem(), cert.signing_key.serialize_pem());
+        let tls = nedry_http::server_config(ca.as_bytes(), key.as_bytes()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let platform = Platform { port, ca, calls: Arc::default(), answers: Arc::default() };
+        let (calls, answers) = (platform.calls.clone(), platform.answers.clone());
+        std::thread::spawn(move || {
+            for tcp in listener.incoming().flatten() {
+                let (tls, calls, answers) = (tls.clone(), calls.clone(), answers.clone());
+                std::thread::spawn(move || {
+                    let stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls).unwrap(), tcp);
+                    let mut io = BufReader::new(stream);
+                    loop {
+                        let mut head = String::new();
+                        while !head.ends_with("\r\n\r\n") {
+                            if !matches!(io.read_line(&mut head), Ok(1..)) {
+                                return;
+                            }
+                        }
+                        let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
+                        let mut body = vec![0; length];
+                        io.read_exact(&mut body).unwrap();
+                        let number = {
+                            let mut calls = calls.lock().unwrap();
+                            calls.push((head, serde_json::from_slice(&body).unwrap()));
+                            calls.len()
+                        };
+                        let good = (200, format!(r#"{{"ok":true,"result":{{"message_id":{number}}}}}"#));
+                        let (status, text) = answers.lock().unwrap().pop_front().unwrap_or(good);
+                        let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{text}", text.len());
+                        io.get_mut().write_all(answer.as_bytes()).unwrap();
+                        io.get_mut().flush().unwrap();
+                    }
+                });
+            }
+        });
+        platform
+    }
+
+    /// Waits until there are `count` calls and returns them.
+    pub fn wait(&self, count: usize) -> Vec<(String, serde_json::Value)> {
+        let start = Instant::now();
+        loop {
+            let calls = self.calls.lock().unwrap().clone();
+            if calls.len() >= count {
+                return calls;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "only {} calls: {calls:?}", calls.len());
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

@@ -13,22 +13,25 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nedry_approval::{AuthorizedRequest, Site, authorize};
 use nedry_core::{
-    Ask, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, HostFacts, MAX_MESSAGE_BYTES, PendingRequest,
-    Requester, b64, build, check, code,
+    Ask, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts, MAX_MESSAGE_BYTES,
+    PendingRequest, Requester, b64, build, check, code,
 };
 use nedry_policy::{Decision, flags, refused_program};
 
 use crate::config::{self, Config};
 use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
+use crate::notifier::Notifier;
 use crate::runner;
 
 const MAX_CONNECTIONS: usize = 8;
+const BAD_APPROVAL: &str = "the approval did not verify";
 
 struct Daemon {
     dir: PathBuf,
     config: Config,
     hub: Hub,
+    notifier: Notifier,
     limiter: Limiter,
 }
 
@@ -73,7 +76,8 @@ fn start(dir: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(run_dir.join("jobs"));
     make("jobs", 0o700)?;
 
-    let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, hub: hub.clone(), limiter: Limiter::default() });
+    let notifier = Notifier::new(config.notify_socket.clone());
+    let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default() });
     for (name, uid) in requesters {
         let listener =
             listen(&run_dir.join("r").join(format!("{name}.sock")), uid).map_err(|e| format!("socket of {name}: {e}"))?;
@@ -133,7 +137,7 @@ impl Daemon {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let Ok(writer) = stream.try_clone() else { return };
-        let cli = Cli(Mutex::new(Some(writer)));
+        let cli = Arc::new(Cli(Mutex::new(Some(writer))));
         let result = self.handle(&stream, &cli, who);
         match result {
             Ok(exit) => cli.send(&CliEvent::Done { exit }),
@@ -145,7 +149,7 @@ impl Daemon {
         let _ = stream.shutdown(Shutdown::Both);
     }
 
-    fn handle(&self, stream: &UnixStream, cli: &Cli, who: &Requester) -> Result<i32, Stop> {
+    fn handle(&self, stream: &UnixStream, cli: &Arc<Cli>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
@@ -172,19 +176,32 @@ impl Daemon {
             HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as: "root".into(), rule, flags, now: now() };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
+        let event = Event {
+            v: 1,
+            kind: EventKind::Pending,
+            id: id.clone(),
+            host: self.config.host.clone(),
+            code: code(pending.bytes()),
+            expires_at: pending.request().expires_at,
+            approve_url: format!("{}/r/{id}", self.config.origin),
+            only: None,
+        };
+        let tell = |kind| self.notifier.send(Event { kind, ..event.clone() }, |_| {});
 
-        let answer = self.wait_answer(stream, cli, &pending, &credentials);
+        let answer = self.wait_answer(stream, cli, &pending, &credentials, &event);
         self.hub.forget(&id);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
         drop(slot);
         let job = match authorized {
             Ok(job) => job,
             Err((exit, why)) => {
-                let state = match exit {
-                    EXIT_DENIED => "denied",
-                    EXIT_EXPIRED => "expired",
-                    _ => "rejected",
+                let (state, kind) = match exit {
+                    EXIT_DENIED => ("denied", EventKind::Denied),
+                    EXIT_EXPIRED => ("expired", EventKind::Expired),
+                    _ if why == BAD_APPROVAL => ("rejected", EventKind::Rejected),
+                    _ => ("rejected", EventKind::Denied),
                 };
+                tell(kind);
                 self.hub.report(&id, state, None);
                 return Err((exit, why));
             }
@@ -193,11 +210,13 @@ impl Daemon {
         // Written before the command starts.
         audit("run", &self.config.host, who, serde_json::json!({ "id": id, "by": job.by(), "steps": job.request().steps }));
         self.hub.report(&id, "running", None);
+        tell(EventKind::Running);
         let jobs = Path::new(&self.config.run_dir).join("jobs");
         let exit = runner::run(&job, &jobs, Duration::from_secs(limits.command_seconds), |err, bytes| {
             cli.send(&CliEvent::Output { err, data: b64(bytes) });
         });
         audit("done", &self.config.host, who, serde_json::json!({ "id": id, "exit": exit }));
+        tell(if exit == 0 { EventKind::Done } else { EventKind::Failed });
         self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
         Ok(exit)
     }
@@ -205,17 +224,19 @@ impl Daemon {
     fn wait_answer(
         &self,
         stream: &UnixStream,
-        cli: &Cli,
+        cli: &Arc<Cli>,
         pending: &PendingRequest,
         credentials: &[String],
+        event: &Event,
     ) -> Result<Answer, Stop> {
         let request = pending.request();
         let (tx, rx) = channel();
         self.hub
             .publish(&request.id, pending.bytes(), credentials, tx.clone())
             .map_err(|e| (EXIT_UNAVAILABLE, format!("hub not available: {e}")))?;
-        let url = format!("{}/r/{}", self.config.origin, request.id);
-        cli.send(&CliEvent::Pending { id: request.id.clone(), code: code(pending.bytes()), url });
+        cli.send(&CliEvent::Pending { id: request.id.clone(), code: event.code.clone(), url: event.approve_url.clone() });
+        let to = cli.clone();
+        self.notifier.send(event.clone(), move |r| to.send(&CliEvent::Notified { channel: r.channel, ok: r.ok }));
 
         // Ends when the CLI closes its side: nobody waits for the result any more.
         if let Ok(mut reader) = stream.try_clone() {
@@ -264,7 +285,7 @@ impl Daemon {
                     who,
                     serde_json::json!({ "id": id, "why": format!("{reject:?}") }),
                 );
-                Err((EXIT_UNAVAILABLE, "the approval did not verify".into()))
+                Err((EXIT_UNAVAILABLE, BAD_APPROVAL.into()))
             }
         }
     }

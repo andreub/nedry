@@ -6,6 +6,7 @@ mod config;
 mod daemon;
 mod hub;
 mod limiter;
+mod notifier;
 mod runner;
 
 use std::process::ExitCode;
@@ -15,6 +16,7 @@ fn main() -> ExitCode {
     let code = match args.first().map(String::as_str) {
         Some("daemon") => daemon::main(args.get(1).map_or("/etc/nedry", String::as_str)),
         Some("approver") => approver::main(args.get(1..).unwrap_or_default()),
+        Some("notify") => notifier::main(args.get(1..).unwrap_or_default()),
         Some("run") => cli::run(args.get(1..).unwrap_or_default()),
         _ => {
             eprintln!("{}", cli::USAGE);

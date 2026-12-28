@@ -7,6 +7,7 @@ const en = {
   gone: 'This request does not exist, or it finished some time ago.',
   offline: 'The host is not connected. Try again in a moment.', already: 'It already has an answer.', failedSend: 'It could not be sent. Check the connection and try again.',
   cancelled: 'The passkey was not used. You can try again.', noPrf: 'This passkey or browser cannot make the post-quantum signature. Use the iCloud Keychain passkey, with an up-to-date browser.',
+  openSafari: 'Open in Safari', embedded: 'If the passkey does not work inside another app, open this page in the browser.',
   unknownFlag: 'Warning unknown to this page',
   flags: {
     guardrail: 'It touches the security of the machine: Nedry, users, keys or permissions.',
@@ -31,6 +32,7 @@ const es = {
   gone: 'Esta petición no existe, o terminó hace tiempo.',
   offline: 'El servidor no está conectado. Inténtalo otra vez en un momento.', already: 'Ya tiene respuesta.', failedSend: 'No se ha podido enviar. Revisa la conexión e inténtalo otra vez.',
   cancelled: 'No se ha usado la passkey. Puedes intentarlo otra vez.', noPrf: 'Esta passkey o este navegador no pueden hacer la firma post-cuántica. Usa la passkey del Llavero de iCloud, con un navegador actualizado.',
+  openSafari: 'Abrir en Safari', embedded: 'Si la passkey no funciona dentro de otra app, abre esta página en el navegador.',
   unknownFlag: 'Aviso que esta página no conoce',
   flags: {
     guardrail: 'Toca la seguridad de la máquina: Nedry, usuarios, claves o permisos.',

@@ -2,6 +2,7 @@
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes it.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
 #   demo/demo.sh ask HOST CMD…  ask as the user "bot" on host-a or host-b
+#   demo/demo.sh telegram       also get the links in Telegram, with a bot of yours
 #   demo/demo.sh down           remove everything, including the Tailscale node
 set -eu
 cd "$(dirname "$0")/.."
@@ -48,7 +49,7 @@ start() {
     docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e TOKEN="$token" -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
       umask 077; mkdir -p /etc/nedry; cd /etc/nedry
       printf %s "$TOKEN" > hub-token
-      printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
+      printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
       printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
       printf "bot:\n  user: bot\n" > requesters.yaml
       echo "{}" > approvers.yaml
@@ -68,6 +69,29 @@ ask() {
   docker exec -u bot -w /home/bot "nedry-demo-$host" nedry run "$@"
 }
 
+telegram() {
+  echo "You need a bot (create one with @BotFather) and the id of your chat with it."
+  printf "Bot token (it is not shown): "; stty -echo; read -r bot; stty echo; echo
+  printf "Chat id: "; read -r chat
+  printf "Topic id, only for groups with topics (or Enter): "; read -r topic
+  printf "Language, en or es: "; read -r language
+  case "$chat$topic" in *[!0-9-]* | "") echo "The ids are numbers"; exit 1 ;; esac
+  [ "$language" = es ] || language=en
+  for host in host-a host-b; do
+    # The token goes in through standard input, so it does not appear in any command line.
+    printf '%s' "$bot" | docker exec -i "nedry-demo-$host" sh -c 'umask 027
+      mkdir -p /etc/nedry-notify /run/nedry-notify; cat > /etc/nedry-notify/telegram-token
+      printf "version: 1\nchannels:\n  - id: telegram\n    type: telegram\n    language: %s\n    chat_id: %s\n%s    secret_file: telegram-token\n" "$1" "$2" "${3:+    thread_id: $3
+}" > /etc/nedry-notify/channels.yaml
+      chgrp -R nedry-notify /etc/nedry-notify; chown nedry-notify /run/nedry-notify' - "$language" "$chat" "$topic"
+    docker exec "nedry-demo-$host" pkill -x nedry-notify 2>/dev/null || true
+    docker exec -d -u nedry-notify "nedry-demo-$host" nedry-notify /etc/nedry-notify /run/nedry-notify/notify.sock
+  done
+  sleep 1
+  docker exec nedry-demo-host-a nedry notify test
+  echo "Now try: demo/demo.sh ask host-a -- id"
+}
+
 case "${1:-}" in
   tour)
     start
@@ -80,6 +104,7 @@ case "${1:-}" in
     say "Try more, for example:"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
     echo "  demo/demo.sh down" ;;
+  telegram) telegram ;;
   ask) shift; ask "$@" ;;
   down)
     docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock logout 2>/dev/null || true
@@ -88,5 +113,5 @@ case "${1:-}" in
     docker network rm nedry-demo >/dev/null 2>&1 || true
     docker image rm nedry-demo >/dev/null 2>&1 || true
     echo "Removed. Delete the passkey for nedry-demo from your phone." ;;
-  *) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,6s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

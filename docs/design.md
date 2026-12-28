@@ -544,29 +544,27 @@ flowchart LR
 ```json
 {
   "v": 1,
-  "type": "request.pending",
+  "kind": "pending",
   "id": "<request id>",
   "host": "host-a",
   "code": "9f2c41ab",
-  "expires_at": "<RFC 3339>",
-  "approve_url": "https://nedry.example.com/r/<id>",
-  "view_url": "https://nedry-host-a.example.com/r/<id>"
+  "expires_at": 1798456200,
+  "approve_url": "https://nedry.example.com/r/<id>"
 }
 ```
 
-Types: `request.pending`, `request.denied`, `request.expired`, `request.done`, `request.failed`. Channels ignore types they do not know.
+Kinds: `pending`, `running`, `done`, `failed`, `denied`, `expired`, `rejected` (an approval arrived and did not verify) and `test`. The second view will add its own address.
+`nedry-notify` only takes events from root, and answers with the result of each channel.
 
 **A channel** is a small Rust module that implements one trait:
 
 ```rust
 trait Channel {
-    /// Sends an event. Returns a reference to the message if the platform gives one.
-    fn send(&self, event: &Event) -> Result<Option<MessageRef>, SendError>;
+    /// Returns a reference to the message, if the platform gives one.
+    fn send(&mut self, message: &Message) -> Result<Option<String>, SendError>;
 
-    /// Edits an earlier message ("pending" becomes "done"). By default, sends a new one.
-    fn update(&self, _message: &MessageRef, event: &Event) -> Result<(), SendError> {
-        self.send(event).map(|_| ())
-    }
+    /// Changes an earlier message, silently ("pending" becomes "done"). By default the platform cannot.
+    fn update(&mut self, reference: &str, message: &Message) -> Result<(), SendError> { Ok(()) }
 }
 ```
 
@@ -575,14 +573,15 @@ The interface only sends. There is deliberately no way to receive an answer, so 
 **Configuration** is per host. Any number of channels can be active at once, also several of the same type:
 
 ```yaml
-# /etc/nedry/channels.yaml
+# /etc/nedry-notify/channels.yaml: root owns it, and the group of nedry-notify can read it
 version: 1
 channels:
   - id: phone
     type: telegram
     language: es
-    events: [pending, done, failed]
-    chat_id: "<id>"
+    events: [pending, done, failed]   # what sends a new message; earlier ones are always updated
+    chat_id: -1001234567890
+    thread_id: 7                      # optional: topic of a group
     secret_file: telegram-token
   - id: team            # future example
     type: slack
@@ -591,11 +590,14 @@ channels:
     secret_file: slack-webhook-url
 ```
 
+**Notifications are optional.** Without `nedry-notify`, the link is still in the terminal, and the live list (phase 2) shows every pending request.
+
 Common behaviour, written once and not in each channel:
 
 - **Independent**: each channel has its own bounded queue and timeout. One that fails does not delay the others, nor the request.
 - **Retries** stop when the request expires. The CLI prints which channels accepted the notification, and always the link.
-- **Texts** (EN, ES), rate limit and TLS client are shared. The TLS client only offers X25519MLKEM768. A platform without it is refused, unless the channel sets
+- **Embedded browsers**: Telegram may open links in its own browser, where passkeys may not work. The page then offers to open itself in the real one.
+- **Texts** (EN, ES) and TLS client are shared. The TLS client only offers X25519MLKEM768. A platform without it is refused, unless the channel sets
   `allow_classical: true`; no command is exposed, but it is a visible decision.
 - `sudo nedry notify test <id>` sends a test event.
 
@@ -1038,7 +1040,7 @@ Automatic approval has no phase yet. It needs named actions (phase 3), some mont
 **Phase 0 so far.** Works: the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
-The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (pending). What they settled:
+The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done on an iPhone, 2026-12-28). Notifications work through `nedry-notify`, with Telegram and `webhook`, tested against a pretend platform. What all this settled:
 
 - The page is one response of about 45 KB. Its Content-Security-Policy only allows the hash of its own script and style.
 - Invisible, direction-changing and unusual space characters are shown as red codes such as `U+202E`, and add a warning.
@@ -1054,7 +1056,8 @@ Not yet in the prototype, on purpose:
 | Transient systemd units | A child process with a clean environment, its own process group and a time limit |
 | Accepting a host on the hub, Tailscale identity, history on disk | A file with the hash of each host's token; everything in memory |
 | The live list, history and installing the page as an app | One page for each request |
-| `nedry-notify`, second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
+| Channels without post-quantum TLS (`allow_classical`), and other platforms than Telegram and `webhook` | They are refused |
+| Second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
 | Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
 
 The format and the hub support several hosts from phase 0; phase 3 only installs them. Independent of the phases: moving the hub to its own VM, with the same name.

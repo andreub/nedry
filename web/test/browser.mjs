@@ -29,6 +29,7 @@ const operations = {
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
   elements: async ({ at }) => (await page.$$(at)).length,
+  noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
   dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),
   shot: async ({ path }) => { await page.screenshot({ path, fullPage: true }); },
   problems: async () => problems,

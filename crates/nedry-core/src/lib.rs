@@ -310,10 +310,66 @@ pub enum HubMessage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum CliEvent {
-    Pending { id: String, code: String, url: String },
-    Output { err: bool, data: String },
-    Done { exit: i32 },
-    Refused { exit: i32, why: String },
+    Pending {
+        id: String,
+        code: String,
+        url: String,
+    },
+    /// How a notification channel went.
+    Notified {
+        channel: String,
+        ok: bool,
+    },
+    Output {
+        err: bool,
+        data: String,
+    },
+    Done {
+        exit: i32,
+    },
+    Refused {
+        exit: i32,
+        why: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventKind {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Denied,
+    Expired,
+    /// An approval arrived and did not verify. Nothing ran.
+    Rejected,
+    Test,
+}
+
+/// What `nedryd` tells `nedry-notify`. It has no field for the command, its output, the reason or the requester, so no
+/// channel can leak them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub v: u32,
+    pub kind: EventKind,
+    pub id: String,
+    pub host: String,
+    pub code: String,
+    pub expires_at: u64,
+    pub approve_url: String,
+    /// Only through this channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyReply {
+    pub channel: String,
+    pub ok: bool,
+    pub why: Option<String>,
 }
 
 pub const EXIT_DENIED: i32 = 120;

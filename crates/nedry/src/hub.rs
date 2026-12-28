@@ -130,15 +130,5 @@ impl Hub {
 
 fn post(client: &Client, slot: &Slot, path: &str, extra: Option<(&str, &str)>, body: &[u8]) -> Result<u16> {
     let mut slot = lock(slot);
-    // An idle connection may have been closed by the other side: in that case, one more try with a new one.
-    if let Some(mut conn) = slot.take()
-        && let Ok(answer) = client.send_with(&mut conn, "POST", path, extra, body, MAX_ANSWER)
-    {
-        *slot = Some(conn);
-        return Ok(answer.status);
-    }
-    let mut conn = client.connect(Duration::from_secs(10))?;
-    let answer = client.send_with(&mut conn, "POST", path, extra, body, MAX_ANSWER)?;
-    *slot = Some(conn);
-    Ok(answer.status)
+    client.send_reusing(&mut slot, Duration::from_secs(10), "POST", path, extra, body, MAX_ANSWER).map(|a| a.status)
 }

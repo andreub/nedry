@@ -31,8 +31,9 @@ What makes it different from an "Approve" button in a chat:
 Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificates enabled, and Tailscale on the phone. Everything runs in containers on your computer.
 
 ```bash
-demo/demo.sh tour    # about 5 minutes: it guides you step by step
-demo/demo.sh down    # removes everything
+demo/demo.sh tour      # about 5 minutes: it guides you step by step
+demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
+demo/demo.sh down      # removes everything
 ```
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
@@ -59,5 +60,6 @@ docker build -t nedry-browser -f browser.Dockerfile .
 | `crates/nedry-approval` | Verifies the two signatures. The only code that can authorize a request |
 | `crates/nedry-policy` | Who may ask for what, and warnings |
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
+| `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |

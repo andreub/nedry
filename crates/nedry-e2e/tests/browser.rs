@@ -178,6 +178,23 @@ fn denying_and_failing_are_shown_in_english() {
     b.no_problems();
 }
 
+/// Some apps open links in their own browser, without passkeys.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_browser_without_passkeys_says_what_to_do() {
+    let w = World::new();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let asked = w.ask("host-a", &["--", "true"]);
+    b.open(&format!("/r/{}", asked.id));
+    assert!(!b.text("main").contains("dentro de otra app"));
+    b.act(json!({ "op": "noPasskeys" }));
+    b.open(&format!("/r/{}", asked.id));
+    assert!(b.text("main").contains("dentro de otra app"));
+    b.click("button.no");
+    b.phase("denied");
+    assert_eq!(asked.end().code, 120);
+}
+
 /// Everything in the request is text written by someone who may want to deceive.
 #[test]
 #[ignore = "needs the browser image"]

@@ -30,6 +30,7 @@ pre { font-size: .85rem; }
 .odd { background: var(--bad); color: var(--card); border-radius: 3px; padding: 0 .15em; font-family: var(--mono); font-size: .85em; }
 .warn { background: var(--bad-paper); border-color: var(--bad); }
 .warn strong { color: var(--bad); }
+.help { margin-top: 1rem; } .help a { color: inherit; font-weight: 600; display: inline-block; padding: .6rem 0; }
 .claim { border-style: dashed; }
 .actions { display: grid; gap: .6rem; margin-top: 1.5rem; }
 button { min-height: 54px; border-radius: 14px; font-family: inherit; font-size: 1.15rem; font-weight: 600; cursor: pointer; border: 1px solid transparent; }

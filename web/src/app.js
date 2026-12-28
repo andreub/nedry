@@ -46,6 +46,12 @@ function fileCard(file) {
   return card('', el('p', { class: 'cmd' }, el('b', {}, ...safe(file.name))), content, small(`SHA-256 ${file.sha256.slice(0, 16)}…, ${bytes.length} bytes`));
 }
 
+/** Apps such as Telegram may open links in their own browser, where passkeys do not work. */
+function browserHelp() {
+  const phone = /iPhone|iPad/.test(navigator.userAgent);
+  return card('help', el('p', {}, T.embedded), ...(phone ? [el('a', { href: `x-safari-${location.href}` }, T.openSafari)] : []));
+}
+
 /** Follows the state that the hub pushes. */
 function follow(id, onChange) {
   const events = new EventSource(`/r/${id}/stream`);
@@ -66,7 +72,8 @@ async function approvalPage() {
     ? flags.map((f) => card('warn', el('strong', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f)))))
     : [small(T.none)];
 
-  const clock = el('span'), status = el('p', { class: 'status', role: 'status' });
+  const clock = el('span'), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
+  help.hidden = Boolean(window.PublicKeyCredential);
   const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
   const header = el('header', { class: 'host' }, el('p', {}, T.title), el('h1', {}, ...safe(r.host)),
     el('p', {}, el('strong', {}, ...safe(r.requester.name)), ` ${T.wants} `, el('strong', {}, ...safe(r.run_as))),
@@ -74,7 +81,7 @@ async function approvalPage() {
   header.style.setProperty('--host', await hostColour(r.host));
   app.replaceChildren(header, section(T.commands, ...commands, ...env), ...(files.length ? [section(T.files, ...files, small(T.filesNote))] : []),
     section(T.warnings, ...warnings), section([`${T.reason} `, ...safe(r.requester.name)], card('claim', el('p', {}, ...reason))),
-    el('div', { class: 'actions' }, approve, deny), status);
+    el('div', { class: 'actions' }, approve, deny), status, help);
 
   let phase = 'pending';
   const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
@@ -84,6 +91,7 @@ async function approvalPage() {
     document.body.dataset.phase = phase;
     if (phase === 'pending') return;
     lock(true);
+    help.hidden = true;
     approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);
     const bad = ['failed', 'rejected', 'expired'].includes(phase);
     say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), bad ? 'bad' : phase === 'succeeded' ? 'good' : '');
@@ -94,6 +102,7 @@ async function approvalPage() {
     try { const answer = await work(); if (!answer.ok) refused(answer.status); } catch (e) {
       if (phase !== 'pending') return;
       lock(false);
+      help.hidden = false;
       say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : T.failedSend, 'bad');
     }
   };
