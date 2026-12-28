@@ -89,3 +89,6 @@ For notifications sent by the host, such as Telegram, copy `/nedry-notify` next 
 ## Publish a version
 
 Set `version` in `Cargo.toml`, merge, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
+
+To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
+drop-in, only in that container. A real amd64 host does not need it.
