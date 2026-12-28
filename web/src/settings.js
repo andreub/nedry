@@ -19,6 +19,12 @@ export async function refreshPush() {
   } catch { /* Settings shows it. */ }
 }
 
+/** What happened before turning them on is not news. The worker reads this mark. */
+async function markSeen() {
+  const [last] = await (await fetch('/api/v1/news')).json();
+  if (last) await (await caches.open('news')).put('/seen', new Response(JSON.stringify(last)));
+}
+
 async function notifications(key) {
   const phone = /iPhone|iPad/.test(navigator.userAgent), installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   if (!key) return [small(T.pushNotHere)];
@@ -49,6 +55,7 @@ async function notifications(key) {
     await navigator.serviceWorker.register('/sw.js');
     const worker = await navigator.serviceWorker.ready;
     const fresh = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64(key) });
+    await markSeen().catch(() => {});
     await tell('on', fresh);
     subscription = fresh;
   });

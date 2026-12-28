@@ -618,7 +618,8 @@ would run unreviewed code next to the tokens.
 
 **Web push is the exception**: its subscriptions are created by the hub's page, so the hub sends it, only to devices with the `viewer` role.
 
-- **It has no content.** The phone asks the hub which hosts are waiting, over its own private connection, and shows that; without an answer it shows a fixed text ("a request is waiting"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
+- **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for 5 minutes. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
+- **It has no content.** The phone asks the hub which hosts are waiting, and what came in or left, over its own private connection, and shows that; without an answer it shows a fixed text ("there is something new"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
   only learns the moment.
 - The connection to the push service requires X25519MLKEM768: Apple, Google and Mozilla negotiate it (checked 2026-12-28), Windows does not and is refused.
 - The hub only calls the services in its configuration. Otherwise, a device could make it call any address.
@@ -707,7 +708,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 
 ### Against tired approvals
 
-- One pending request per requester and host, 20 per hour.
+- At most 10 requests waiting at once and 20 per hour, for each requester and host (`limits` in `nedryd.yaml`). They are answered in any order, and each one has its own 5 minutes.
 - After 2 denials in a row, 5 minutes without new requests.
 - `sudo nedry lock` stops a host at once; `unlock` needs the admin user. Stopping the hub stops all of them.
 

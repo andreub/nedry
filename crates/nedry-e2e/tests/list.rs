@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use common::*;
-use nedry_core::unb64;
+use nedry_core::{ENROLL_CONTEXT, unb64};
+use nedry_testkey::SoftKey;
 
 fn world() -> World {
     World::with(Setup { list: true, ..Setup::default() })
@@ -111,6 +112,27 @@ fn push_says_nothing_and_goes_only_to_known_services() {
         w.deny(&asked.id);
         asked.end();
     }
+}
+
+#[test]
+fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
+    let w = world();
+    let platform = w.push.as_ref().unwrap();
+    assert_eq!(subscribe(&w, ORIGIN, &format!("https://localhost:{}/sub", platform.port)), 200);
+    let bad = SoftKey::new().prove(ENROLL_CONTEXT, NAME.as_bytes(), "https://evil.example", NAME);
+    assert_eq!(w.post(ORIGIN, "/api/v1/passkeys", &bad), 400);
+    assert_eq!(w.register(&w.key), 200);
+    let (head, body) = platform.wait(1).remove(0);
+    assert!(head.contains("TTL: 86400\r\n") && head.contains("Content-Length: 0\r\n") && body.is_null(), "{head}");
+    let news = || w.call(None, "GET", "/api/v1/news", b"");
+    let (status, text) = news();
+    assert!(status == 200 && String::from_utf8(text).unwrap().contains(r#""what":"passkey-created","name":"my-phone""#));
+    let asked = w.ask("host-a", &["--", "true"]);
+    assert!(platform.wait(2).remove(1).0.contains("TTL: 300\r\n"));
+    w.deny(&asked.id);
+    asked.end();
+    *w.device.lock().unwrap() = Some("another-id");
+    assert_eq!(news().0, 403);
 }
 
 #[test]

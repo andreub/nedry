@@ -38,6 +38,24 @@ const operations = {
     PushManager.prototype.subscribe = async () => (on = { endpoint: e, unsubscribe: async () => { on = null; } });
     PushManager.prototype.getSubscription = async () => on;
   }, endpoint),
+  // Delivers a push to the worker, like the browser does, and says which notifications it shows.
+  ring: async () => {
+    await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
+    const worker = await page.createCDPSession();
+    const found = new Promise((done) => worker.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: [r] }) => r && done(r.registrationId)));
+    await worker.send('ServiceWorker.enable');
+    const all = () => page.evaluate(async () => {
+      const list = await (await navigator.serviceWorker.ready).getNotifications();
+      return list.map((n) => `${n.tag}: ${n.body}`).sort();
+    });
+    await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
+    await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId: await found, data: '' });
+    let shown = [];
+    for (let i = 0; i < 50 && !shown.length; i++) { await new Promise((r) => setTimeout(r, 100)); shown = await all(); }
+    await new Promise((r) => setTimeout(r, 300));
+    await worker.detach();
+    return all();
+  },
   waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },
   dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),
   shot: async ({ path }) => { await page.screenshot({ path, fullPage: true }); },

@@ -188,6 +188,12 @@ pub async fn pending(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -
     Ok(Json(hub.items().into_iter().filter(|i| i.status.phase == Phase::Pending).map(|i| i.summary.host).collect()))
 }
 
+/// Hosts and passkeys that came in or left lately, for the same moment.
+pub async fn news(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<history::Event>>, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(hub.history.news()))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {

@@ -19,8 +19,10 @@ use serde::Deserialize;
 use crate::lock;
 
 const MAX_SUBSCRIPTIONS: usize = 50;
-/// As long as a request lasts.
-const TTL: &str = "300";
+/// How long the push service keeps it for a phone that is off: as long as a request lasts.
+const REQUEST_LASTS: &str = "300";
+/// Somebody has to know that a host or a passkey came in, also after a night without the phone.
+const NEWS_LASTS: &str = "86400";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,8 +61,13 @@ pub struct Push {
     services: Vec<String>,
     file: PathBuf,
     subscriptions: Arc<Mutex<Subscriptions>>,
-    /// `None` rings every device, and `Some` only one address.
-    bell: SyncSender<Option<String>>,
+    bell: SyncSender<Ring>,
+}
+
+struct Ring {
+    /// Only this address, or every device.
+    only: Option<String>,
+    lasts: &'static str,
 }
 
 type Failure = Box<dyn std::error::Error>;
@@ -108,9 +115,14 @@ impl Push {
         &self.public_key
     }
 
-    /// Does not wait. Several requests at once may become one notification.
+    /// A request is waiting. Does not wait. Several at once may become one notification.
     pub fn wake(&self) {
-        let _ = self.bell.try_send(None);
+        let _ = self.bell.try_send(Ring { only: None, lasts: REQUEST_LASTS });
+    }
+
+    /// A host or a passkey came in or left.
+    pub fn news(&self) {
+        let _ = self.bell.try_send(Ring { only: None, lasts: NEWS_LASTS });
     }
 
     /// Only an address that this device turned on before.
@@ -118,7 +130,8 @@ impl Push {
         if lock(&self.subscriptions).get(&wanted.endpoint).is_none_or(|d| d != device) {
             return StatusCode::NOT_FOUND;
         }
-        self.bell.try_send(Some(wanted.endpoint)).map_or(StatusCode::TOO_MANY_REQUESTS, |()| StatusCode::OK)
+        let ring = Ring { only: Some(wanted.endpoint), lasts: REQUEST_LASTS };
+        self.bell.try_send(ring).map_or(StatusCode::TOO_MANY_REQUESTS, |()| StatusCode::OK)
     }
 
     pub fn unsubscribe(&self, device: &str, wanted: &Wanted) -> StatusCode {
@@ -164,11 +177,11 @@ struct Sender {
 }
 
 impl Sender {
-    fn work(mut self, rings: &Receiver<Option<String>>, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
-        while let Ok(only) = rings.recv() {
+    fn work(mut self, rings: &Receiver<Ring>, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
+        while let Ok(Ring { only, lasts }) = rings.recv() {
             let endpoints: Vec<String> = only.map_or_else(|| lock(subscriptions).keys().cloned().collect(), |one| vec![one]);
             for endpoint in endpoints {
-                match self.send(&endpoint) {
+                match self.send(&endpoint, lasts) {
                     Ok(200..=299) => {}
                     // The person removed the page, or the permission.
                     Ok(404 | 410) => {
@@ -183,11 +196,11 @@ impl Sender {
         }
     }
 
-    fn send(&mut self, endpoint: &str) -> Result<u16, Failure> {
+    fn send(&mut self, endpoint: &str, lasts: &str) -> Result<u16, Failure> {
         let (name, address, path) = parse_url(endpoint)?;
         let audience = endpoint.strip_suffix(path.as_str()).unwrap_or(endpoint);
         let authorization = format!("vapid t={}, k={}", self.token(audience)?, self.public_key);
-        let headers = [("Authorization", authorization.as_str()), ("TTL", TTL), ("Urgency", "high")];
+        let headers = [("Authorization", authorization.as_str()), ("TTL", lasts), ("Urgency", "high")];
         let client = Client { tls: self.tls.clone(), name, address: address.clone(), token: None };
         let slot = self.open.entry(address).or_default();
         Ok(client.send_reusing(slot, Duration::from_secs(10), "POST", &path, &headers, b"", 64 * 1024)?.status)

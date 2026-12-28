@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use common::*;
+use nedry_testkey::SoftKey;
 use serde_json::{Value, json};
 
 struct Browser {
@@ -275,6 +276,43 @@ fn a_passkey_without_the_second_signature_cannot_be_added() {
     b.click("button.go");
     b.act(json!({ "op": "status", "has": "no pueden hacer la firma post-cuántica" }));
     assert!(!w.dir.join("data/passkeys.json").exists());
+}
+
+/// The push is empty: what it says comes from the hub.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_notification_says_who_came_in() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    let ring = |b: &mut Browser| b.act(json!({ "op": "ring" }));
+    assert_eq!(w.register(&w.key), 200);
+    let push = w.push.as_ref().unwrap();
+    b.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{}/sub", push.port) }));
+    b.open("/settings");
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    assert_eq!(ring(&mut b), json!(["pending: Notifications work. Nothing is waiting."]), "before turning them on");
+
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0);
+    push.wait(1);
+    let asked = w.ask("host-b", &["--", "true"]);
+    assert_eq!(
+        ring(&mut b),
+        json!([
+            "news: Passkey added to the host: host-a, from my-phone. Was it not you? Check it now.",
+            "pending: host-b is waiting for your answer."
+        ])
+    );
+    assert_eq!(ring(&mut b), json!(["pending: host-b is waiting for your answer."]), "only once");
+    w.deny(&asked.id);
+    asked.end();
+
+    let second = SoftKey::new();
+    assert_eq!(w.register(&second), 200);
+    assert_eq!(w.post(ORIGIN, "/api/v1/passkeys/remove", &json!({ "id": second.id })), 200);
+    assert_eq!(ring(&mut b), json!(["news: 2 changes in the hosts or passkeys. Open it to see them."]));
 }
 
 /// Everything about passkeys, with one that already exists and a second host.

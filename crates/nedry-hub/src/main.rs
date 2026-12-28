@@ -389,6 +389,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/list/stream", get(list::follow))
         .route("/api/v1/push/{action}", post(list::push))
         .route("/api/v1/pending", get(list::pending))
+        .route("/api/v1/news", get(list::news))
         .route("/settings", get(list::settings))
         .route("/icon.svg", get(page::icon))
         .route("/icon.png", get(page::icon_png))

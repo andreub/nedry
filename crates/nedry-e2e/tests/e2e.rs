@@ -228,11 +228,29 @@ fn requesters_are_separate() {
     assert!(!String::from_utf8_lossy(&end.stderr).contains("/r/"));
     // Two requesters wait at the same time; the same one cannot.
     let first = w.ask("host-a", &["--", "true"]);
-    assert_eq!(w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap().status.code(), Some(122));
     let other = Asked::wait(w.nedry("host-a", "reviewer", REVIEWER, &["--", "true"]).spawn().unwrap());
     w.approve(&first.id);
     w.approve(&other.id);
     assert_eq!((first.end().code, other.end().code), (0, 0));
+}
+
+#[test]
+fn several_wait_at_once_and_each_answer_is_for_its_own() {
+    let w = World::with(Setup { limits: Some("{waiting: 3}"), ..Setup::default() });
+    let [first, second, third] = ["one", "two", "three"].map(|t| w.ask("host-a", &["--", "echo", t]));
+    let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
+    assert!(end.status.code() == Some(122) && String::from_utf8_lossy(&end.stderr).contains("already has 3 requests waiting"));
+    // In any order, and a denial is only for one.
+    w.approve(&third.id);
+    assert_eq!(third.end().stdout, "three\n");
+    w.deny(&first.id);
+    assert_eq!(first.end().code, 120);
+    let fourth = w.ask("host-a", &["--", "echo", "four"]);
+    // The signature of one is no good for another.
+    assert_eq!(w.answer(&second.id, &w.sign(&fourth.id)), 200);
+    assert_eq!(second.end().code, 123);
+    w.approve(&fourth.id);
+    assert_eq!(fourth.end().stdout, "four\n");
 }
 
 #[test]
@@ -332,7 +350,7 @@ fn denials_in_a_row_pause_the_requester() {
     }
     let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
     assert_eq!(end.status.code(), Some(122));
-    assert!(String::from_utf8_lossy(&end.stderr).contains("paused"));
+    assert!(String::from_utf8_lossy(&end.stderr).contains("denied several times in a row, so it has to wait 1 min"));
 }
 
 #[test]

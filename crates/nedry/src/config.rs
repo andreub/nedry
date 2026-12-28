@@ -44,6 +44,8 @@ pub enum Runner {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
+    /// Requests of one requester that wait for an answer at the same time.
+    pub waiting: usize,
     pub per_hour: usize,
     pub denials: u32,
     pub pause_seconds: u64,
@@ -52,7 +54,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { per_hour: 20, denials: 2, pause_seconds: 300, command_seconds: 900 }
+        Limits { waiting: 10, per_hour: 20, denials: 2, pause_seconds: 300, command_seconds: 900 }
     }
 }
 

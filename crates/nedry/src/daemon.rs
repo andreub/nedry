@@ -24,7 +24,8 @@ use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
 
-const MAX_CONNECTIONS: usize = 8;
+/// Of one requester: the ones that wait and the ones that run.
+const MAX_CONNECTIONS: usize = 32;
 const BAD_APPROVAL: &str = "the approval did not verify";
 const CANCELLED: &str = "cancelled";
 
