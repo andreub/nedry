@@ -69,6 +69,24 @@ fn a_command_can_run_as_another_user() {
     }
 }
 
+/// Homes are usually private: the current folder of the requester is no use for another user.
+#[test]
+fn a_folder_that_the_user_cannot_enter_is_said_before_asking() {
+    let w = World::new();
+    std::fs::set_permissions(w.home(BOT), PermissionsExt::from_mode(0o700)).unwrap();
+    let end = w.nedry("host-a", "bot", BOT, &["--as", "www-data", "--", "pwd"]).output().unwrap();
+    let text = String::from_utf8_lossy(&end.stderr);
+    assert!(end.status.code() == Some(122) && text.contains("--dir") && !text.contains("/r/"), "{text}");
+    for args in [["--as", "www-data", "--dir", "/var", "--", "pwd"], ["--dir", "/var", "--as", "www-data", "--", "pwd"]] {
+        let asked = w.ask("host-a", &args);
+        w.approve(&asked.id);
+        assert_eq!(asked.end().stdout, "/var\n");
+    }
+    let asked = w.ask("host-a", &["--", "pwd"]);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout.trim(), w.home(BOT).to_str().unwrap(), "root can");
+}
+
 #[test]
 fn a_user_that_the_policy_names_must_exist() {
     let w = World::new();

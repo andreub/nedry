@@ -392,14 +392,14 @@ After that, reads do not ask again, and each push asks as usual. The first push 
 ## 8. Command line
 
 ```bash
-nedry run [--as USER] [--reason TEXT] [--file F]... -- CMD [ARGS...]
+nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... -- CMD [ARGS...]
 nedry run --as deploy --reason "update X" -- git -C /srv/x pull
 nedry run --reason "deploy X" --step "git -C /srv/x pull" --step "systemctl restart x"
 nedry run --on host-b --reason "update" -- apt-get upgrade -y
 nedry status | logs ID | cancel ID
 ```
 
-`--as` chooses the user that runs the command, by name; without it, root. The policy must list that user in `run_as`. The name is part of what is signed, and the page shows it at the top.
+`--as` chooses the user that runs the command, by name; without it, root. The policy must list that user in `run_as`. The name is part of what is signed, and the page shows it at the top. The command runs in the current folder, or in the one of `--dir`; if that user cannot enter it, the request is refused before anybody is asked.
 
 `--step` is split into words by the CLI, without a shell; the page shows the resulting arguments.
 

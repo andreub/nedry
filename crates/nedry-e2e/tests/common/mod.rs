@@ -71,7 +71,10 @@ fn pretend_tailscale(socket: &Path, device: Arc<Mutex<Option<&'static str>>>) {
         for stream in listener.incoming().flatten() {
             let mut io = BufReader::new(stream);
             let mut head = String::new();
-            while !head.ends_with("\r\n\r\n") && io.read_line(&mut head).unwrap() > 0 {}
+            while !head.ends_with("\r\n\r\n") && io.read_line(&mut head).is_ok_and(|n| n > 0) {}
+            if !head.ends_with("\r\n\r\n") {
+                continue; // The hub was stopped in the middle of the question.
+            }
             assert!(head.starts_with("GET /localapi/v0/whois?addr=127.0.0.1%3A"), "{head}");
             let answer = match *device.lock().unwrap() {
                 Some(id) => format!(

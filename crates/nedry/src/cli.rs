@@ -10,10 +10,11 @@ use nedry_core::{Ask, AskFile, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_FIL
 pub const USAGE: &str = "\
 Ask to run a command as root, or as another user. A person approves it on their phone.
 
-  nedry run [--as USER] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
-  nedry run [--as USER] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
+  nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
+  nedry run [--as USER] [--dir DIR] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
 
 Without --as it runs as root. The policy of the host says which users are allowed.
+It runs in the current folder, or in the one of --dir.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
 Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
 
@@ -39,6 +40,7 @@ pub fn run(args: &[String]) -> i32 {
 fn parse(args: &[String]) -> Result<Ask, String> {
     let cwd = std::env::current_dir().ok().and_then(|d| d.to_str().map(str::to_owned)).ok_or("no working directory")?;
     let mut ask = Ask { env: BTreeMap::new(), ..Ask::default() };
+    let mut dir = cwd.clone();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
@@ -46,6 +48,10 @@ fn parse(args: &[String]) -> Result<Ask, String> {
             "--reason" => ask.reason = value()?,
             "--as" if ask.run_as.is_some() => return Err("--as is there twice".into()),
             "--as" => ask.run_as = Some(value()?),
+            "--dir" => {
+                let path = Path::new(&cwd).join(value()?);
+                dir = path.to_str().ok_or("--dir: the name is not text")?.to_owned();
+            }
             "--file" => {
                 let path = value()?;
                 ask.files.push(attach(Path::new(&path))?);
@@ -57,10 +63,10 @@ fn parse(args: &[String]) -> Result<Ask, String> {
             }
             "--step" => {
                 let argv = shlex::split(&value()?).filter(|a| !a.is_empty()).ok_or("--step: quotes not closed, or empty")?;
-                ask.steps.push(Step { argv, cwd: cwd.clone() });
+                ask.steps.push(Step { argv, cwd: String::new() });
             }
             "--" => {
-                ask.steps.push(Step { argv: args.by_ref().cloned().collect(), cwd: cwd.clone() });
+                ask.steps.push(Step { argv: args.by_ref().cloned().collect(), cwd: String::new() });
             }
             other => return Err(format!("unknown option {other} (put -- before the command)")),
         }
@@ -70,6 +76,8 @@ fn parse(args: &[String]) -> Result<Ask, String> {
     }
     let mut steps = std::mem::take(&mut ask.steps);
     for step in &mut steps {
+        // The order of the options does not matter.
+        step.cwd = dir.clone();
         attach_script(step, &mut ask.files)?;
     }
     ask.steps = steps;

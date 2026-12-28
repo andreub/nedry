@@ -81,7 +81,7 @@ start() {
 
 ask() {
   host=$1; shift
-  docker exec -u bot -w /home/bot "nedry-demo-$host" nedry run "$@"
+  docker exec -u bot -w / "nedry-demo-$host" nedry run "$@"
 }
 
 telegram() {

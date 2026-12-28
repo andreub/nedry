@@ -16,7 +16,7 @@ use nedry_core::{
     Ask, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts, MAX_MESSAGE_BYTES,
     PendingRequest, Requester, b64, build, check, code,
 };
-use nedry_policy::{Decision, flags, refused_program};
+use nedry_policy::{Decision, can_enter, flags, refused_program};
 
 use crate::config::{self, Config, Runner};
 use crate::hub::{Answer, Hub};
@@ -166,8 +166,10 @@ impl Daemon {
         let Decision::Required { rule, approvers } = policy.decide(&who.name, &run_as) else {
             return Err(refuse(format!("the policy does not allow it as {}", run_as.escape_debug())));
         };
-        config::account(&run_as).map_err(refuse)?;
+        let user = config::account(&run_as).map_err(refuse)?;
         let ask = check(ask).map_err(refuse)?;
+        let groups = std::fs::read_to_string("/etc/group").map_err(|e| refuse(e.to_string()))?;
+        ask.steps.iter().try_for_each(|s| can_enter(&user, &groups, &s.cwd)).map_err(refuse)?;
         if let Some(why) = ask.steps.iter().find_map(refused_program) {
             return Err(refuse(why));
         }

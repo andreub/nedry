@@ -132,6 +132,40 @@ pub fn account(name: &str, passwd: &str) -> Result<Account, String> {
     Ok(found)
 }
 
+/// Whether that user can work in the folder. Without it, an approval would be wasted on a command that cannot start.
+/// It looks at owner, group and mode, not at ACLs. `groups` is the content of `/etc/group`.
+pub fn can_enter(who: &Account, groups: &str, dir: &str) -> Result<(), String> {
+    let real = Path::new(dir).canonicalize().map_err(|_| format!("there is no folder {dir}"))?;
+    if !real.is_dir() {
+        return Err(format!("{dir} is not a folder"));
+    }
+    let mut mine = BTreeSet::from([who.gid]);
+    for line in groups.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        if let [_, _, gid, members, ..] = fields.as_slice()
+            && members.split(',').any(|m| m == who.name)
+        {
+            mine.extend(gid.parse::<u32>().ok());
+        }
+    }
+    let open = |p: &Path| {
+        std::fs::metadata(p).is_ok_and(|m| {
+            let bit = if m.uid() == who.uid {
+                0o100
+            } else if mine.contains(&m.gid()) {
+                0o010
+            } else {
+                0o001
+            };
+            m.mode() & bit != 0
+        })
+    };
+    match who.uid == 0 || real.ancestors().all(open) {
+        true => Ok(()),
+        false => Err(format!("{} cannot enter {dir}: choose another folder with --dir", who.name)),
+    }
+}
+
 fn uid_of(user: &str, passwd: &str) -> Option<u32> {
     let mut fields = passwd.lines().map(|l| l.split(':')).find_map(|mut f| (f.next() == Some(user)).then_some(f))?;
     fields.nth(1)?.parse().ok()
@@ -252,6 +286,28 @@ mod tests {
         for bad in ["toor", "bad", "we", "33", ""] {
             assert!(account(bad, passwd).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn folders_that_a_user_can_enter() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let top = std::env::temp_dir().join(format!("nedry-enter-{}", std::process::id()));
+        let dir = top.join("in");
+        std::fs::create_dir_all(&dir).unwrap();
+        let who = |name: &str, uid, gid| Account { name: name.into(), uid, gid, home: "/".into() };
+        let groups = "team:x:7000:a,web\n";
+        let check = |uid, gid, mode, user: &Account| {
+            chown(&top, Some(uid), Some(gid)).unwrap();
+            std::fs::set_permissions(&top, PermissionsExt::from_mode(mode)).unwrap();
+            can_enter(user, groups, dir.to_str().unwrap()).is_ok()
+        };
+        let (web, other) = (who("web", 33, 33), who("we", 34, 34));
+        assert!(!check(1002, 1002, 0o700, &web) && check(1002, 1002, 0o700, &who("root", 0, 0)));
+        assert!(check(1002, 1002, 0o711, &web) && check(33, 1002, 0o700, &web) && check(1002, 33, 0o710, &web));
+        assert!(check(1002, 7000, 0o710, &web) && !check(1002, 7000, 0o710, &other));
+        assert!(!check(33, 1002, 0o077, &web), "the bits of the owner count, not the others");
+        std::fs::remove_dir_all(&top).unwrap();
+        assert!(can_enter(&who("root", 0, 0), groups, dir.to_str().unwrap()).is_err(), "it does not exist");
     }
 
     #[test]

@@ -70,9 +70,11 @@ fn another_user_gets_its_groups_and_nothing_of_root() {
     let w = world(Setup::default());
     sh("groupadd -f nedry-probe; usermod -aG nedry-probe www-data");
     let script = w.home(BOT).join("who.sh");
+    // A private home: only the approved copy of the script can be read.
+    std::fs::set_permissions(w.home(BOT), PermissionsExt::from_mode(0o700)).unwrap();
     std::fs::write(&script, "id -un; id -Gn; echo $HOME; grep CapEff /proc/self/status; cat /etc/shadow; echo x >> $0\n")
         .unwrap();
-    let asked = w.ask("host-a", &["--as", "www-data", "--", "sh", "who.sh"]);
+    let asked = w.ask("host-a", &["--as", "www-data", "--dir", "/", "--", "sh", script.to_str().unwrap()]);
     w.approve(&asked.id);
     let end = asked.end();
     assert_eq!(end.stdout, "www-data\nwww-data nedry-probe\n/var/www\nCapEff:\t0000000000000000\n");
