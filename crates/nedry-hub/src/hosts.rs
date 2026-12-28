@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use nedry_core::{hex, host_code, sha256, valid_name};
 use serde::{Deserialize, Serialize};
 
+use crate::history::What;
 use crate::identity::Peer;
 use crate::push::write_private;
 use crate::{Hub, Shared, lock};
@@ -111,11 +112,11 @@ impl Hosts {
         })
     }
 
-    /// Somebody added it from the phone. It is fine if it was in already.
-    pub fn welcome(&self, name: &str, new: &Known) -> Result<(), String> {
+    /// Somebody added it from the phone. False if it was in already, which is fine.
+    pub fn welcome(&self, name: &str, new: &Known) -> Result<bool, String> {
         let mut known = lock(&self.known);
         match known.get(name) {
-            Some(old) if old == new => return Ok(()),
+            Some(old) if old == new => return Ok(false),
             Some(_) => return Err(format!("there is already a host called {name}: remove it first")),
             None => {}
         }
@@ -124,7 +125,7 @@ impl Hosts {
         self.save(&next)?;
         *known = next;
         lock(&self.waiting).retain(|w| w.name != name);
-        Ok(())
+        Ok(true)
     }
 
     fn remove(&self, name: &str) -> Result<String, String> {
@@ -148,7 +149,20 @@ impl Hosts {
     }
 }
 
+/// What the settings show.
+#[derive(Serialize)]
+pub struct Shown {
+    name: String,
+    connected: bool,
+}
+
 impl Hub {
+    pub fn known_hosts(&self) -> Vec<Shown> {
+        let names: Vec<String> = lock(&self.hosts.known).keys().cloned().collect();
+        let streams = lock(&self.streams);
+        names.into_iter().map(|name| Shown { connected: streams.get(&name).is_some_and(|s| !s.is_closed()), name }).collect()
+    }
+
     /// The host that owns the token, if it calls from its own device.
     pub async fn host(&self, headers: &HeaderMap, peer: Peer) -> Result<(String, Known), StatusCode> {
         let token = token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
@@ -215,10 +229,13 @@ pub fn admin(hub: Arc<Hub>, data: &Path) -> std::io::Result<()> {
             let words: Vec<&str> = line.split(' ').collect();
             let answer = match words.as_slice() {
                 ["list"] => Ok(hub.hosts.list()),
-                ["accept", name, code @ ..] => hub.hosts.accept(name, &code.concat()),
+                ["accept", name, code @ ..] => {
+                    hub.hosts.accept(name, &code.concat()).inspect(|_| hub.note(What::HostAdded, name, ""))
+                }
                 ["remove", name] => hub.hosts.remove(name).inspect(|_| {
                     lock(&hub.streams).remove(*name);
                     hub.hosts.removed.notify_waiters();
+                    hub.note(What::HostRemoved, name, "");
                 }),
                 _ => Err(USAGE.into()),
             };

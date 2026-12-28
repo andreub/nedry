@@ -12,6 +12,7 @@ use nedry_approval::{Site, check_passkey};
 use nedry_core::{NewPasskey, fingerprint, unb64};
 use serde::{Deserialize, Serialize};
 
+use crate::history::What;
 use crate::identity::Peer;
 use crate::list::from_our_page;
 use crate::push::write_private;
@@ -113,14 +114,19 @@ pub async fn add(
         return StatusCode::BAD_REQUEST;
     }
     let created_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    hub.passkeys.change(|all| {
+    let name = device.name.clone();
+    let status = hub.passkeys.change(|all| {
         let known = all.iter().any(|s| s.passkey.assertion.credential_id == passkey.assertion.credential_id);
         if known || all.len() >= MAX_PASSKEYS {
             return Err(StatusCode::CONFLICT);
         }
         all.push(Stored { device: device.name, created_at, passkey });
         Ok(())
-    })
+    });
+    if status == StatusCode::OK {
+        hub.note(What::PasskeyCreated, &name, &name);
+    }
+    status
 }
 
 #[derive(Deserialize)]
@@ -136,12 +142,18 @@ pub async fn remove(
     headers: HeaderMap,
     Json(Which { id }): Json<Which>,
 ) -> StatusCode {
-    if !from_our_page(&headers) || hub.viewer(peer).await.is_err() {
+    if !from_our_page(&headers) {
         return StatusCode::FORBIDDEN;
     }
-    hub.passkeys.change(|all| {
+    let Ok(here) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
+    let name = hub.passkeys.find(&id).map(|(device, _)| device).unwrap_or_default();
+    let status = hub.passkeys.change(|all| {
         let before = all.len();
         all.retain(|s| s.passkey.assertion.credential_id != id);
         if all.len() == before { Err(StatusCode::NOT_FOUND) } else { Ok(()) }
-    })
+    });
+    if status == StatusCode::OK {
+        hub.note(What::PasskeyRemoved, &name, &here.name);
+    }
+    status
 }

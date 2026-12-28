@@ -1027,6 +1027,8 @@ keys only if both signatures are good.
 Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one, which
 only stops it from adding more hosts. To take it away from a host: `sudo nedry approver remove NAME DEVICE` there, with immediate effect.
 
+The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
+
 ### Releases
 
 `git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
@@ -1208,7 +1210,7 @@ Not yet in the prototype, on purpose:
 
 | Missing | Today instead |
 |---|---|
-| History on disk | Everything in memory, with the last 20 finished requests in the list |
+| History of requests on disk | Requests in memory, with the last 20 finished ones in the list. Hosts and passkeys that came in or left are on disk (`history.json`, the last 50) |
 | Channels without post-quantum TLS (`allow_classical`), and other platforms than Telegram and `webhook` | They are refused |
 | Second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
 | Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |

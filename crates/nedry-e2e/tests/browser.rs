@@ -202,7 +202,7 @@ fn the_list_is_live() {
     b.phase("denied");
     b.click(".brand");
     b.act(json!({ "op": "waiting", "is": 1 }));
-    assert!(b.text(".recent").contains("Rechazada") && b.text(".recent").contains("Ya terminadas"));
+    assert!(b.text(".recent").contains("Rechazada") && b.text(".recent").contains("Historial"));
     w.deny(&two.id);
     b.act(json!({ "op": "waiting", "is": 0 }));
     b.shot("8-list-empty");
@@ -305,7 +305,12 @@ fn one_passkey_for_every_host() {
     b.open("/pair#nothing");
     assert!(b.text("h1").contains("no longer works"));
 
+    b.open("/");
+    let history = b.text(".recent");
+    assert!(history.contains("host-b") && history.contains("From my-phone") && history.contains("Passkey created"), "{history}");
+    b.shot("8-history");
     b.open("/settings");
+    assert!(b.text("main").contains("Connected"));
     assert!(b.text(".passkey").contains("my-phone"));
     b.shot("7-settings");
     b.click(".passkey button");

@@ -1,5 +1,5 @@
 // Every request, live.
-import { T } from './texts.js';
+import { T, spanish } from './texts.js';
 import { refreshPush } from './settings.js';
 import { card, command, el, hostColour, safe, section, small, bar, title } from './ui.js';
 
@@ -14,6 +14,13 @@ async function row(item) {
     el('div', { class: 'foot' }, el('span', {}, ...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)), el('span', {}, `${T.code} ${item.code}`)));
   link.style.setProperty('--host', await hostColour(item.host));
   return link;
+}
+
+/** A host or a passkey that came in or left, with the same look as a finished request. */
+function eventRow({ at, what, name, from }) {
+  const when = new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
+  return el('div', { class: `item event ${what}` }, el('div', { class: 'top' }, el('span', {}, ...safe(name)), el('span', { class: 'state' }, T.events[what] ?? what)),
+    small(...(from ? [`${T.from} `, ...safe(from)] : [T.onHub]), `, ${when}`));
 }
 
 /** Only for display: the host decides with its own clock. */
@@ -38,9 +45,11 @@ export async function homePage(app, data) {
   first[0]?.classList.add('first');
   app.replaceChildren(bar(), ...first, heading, waiting, status, old);
   let turn = 0;
-  const show = async (items) => {
+  const show = async ({ items, history }) => {
     const mine = ++turn;
-    const [now, before] = await Promise.all([items.filter(waits), items.filter((i) => !waits(i))].map((l) => Promise.all(l.map(row))));
+    const now = await Promise.all(items.filter(waits).map(row));
+    const ended = await Promise.all(items.filter((i) => !waits(i)).map(async (i) => [i.created_at, await row(i)]));
+    const before = [...ended, ...history.map((e) => [e.at, eventRow(e)])].sort((a, b) => b[0] - a[0]).slice(0, 30).map(([, node]) => node);
     if (mine !== turn) return;
     heading.textContent = now.length ? T.waiting : T.nothing;
     waiting.replaceChildren(...(now.length ? now : [small(T.appear)]));
@@ -50,7 +59,7 @@ export async function homePage(app, data) {
     document.body.dataset.waiting = now.length;
     clocks();
   };
-  await show(data.items);
+  await show(data);
   setInterval(clocks, 1000);
   const events = new EventSource('/api/v1/list/stream');
   events.onmessage = (e) => { status.textContent = ''; show(JSON.parse(e.data)); };

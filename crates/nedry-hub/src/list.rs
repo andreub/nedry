@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::identity::{Device, Peer};
-use crate::{HEARTBEAT, Hub, Phase, Shared, Status, lock, passkeys, push};
+use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, passkeys, push};
 
 const MAX_FINISHED: usize = 20;
 const MAX_TEXT: usize = 200;
@@ -68,17 +68,27 @@ struct Item {
     summary: Summary,
 }
 
+/// What changes while the page is open.
+#[derive(Serialize)]
+struct Live {
+    items: Vec<Item>,
+    /// Hosts and passkeys that came in or left.
+    history: Vec<history::Event>,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Screen {
     Home {
-        items: Vec<Item>,
+        #[serde(flatten)]
+        live: Live,
         push_key: Option<String>,
         passkeys: Vec<passkeys::Shown>,
     },
     Settings {
         device: Device,
         push_key: Option<String>,
+        hosts: Vec<hosts::Shown>,
         passkeys: Vec<passkeys::Shown>,
     },
     /// Where this person creates a passkey.
@@ -96,6 +106,10 @@ enum Screen {
 }
 
 impl Hub {
+    fn live(&self) -> Live {
+        Live { items: self.items(), history: self.history.shown() }
+    }
+
     /// Waiting ones first, and then the last ones that ended. Newest first in both.
     fn items(&self) -> Vec<Item> {
         let requests = lock(&self.requests);
@@ -126,7 +140,7 @@ impl Hub {
 
 pub async fn home(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
     let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
-    hub.for_viewers(peer, Screen::Home { items: hub.items(), push_key, passkeys: hub.passkeys.shown() }).await
+    hub.for_viewers(peer, Screen::Home { live: hub.live(), push_key, passkeys: hub.passkeys.shown() }).await
 }
 
 /// Sends the whole list each time that something changes.
@@ -134,7 +148,7 @@ pub async fn follow(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) ->
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
     let changes = WatchStream::new(hub.changes.subscribe());
     let hub = Arc::clone(&hub);
-    let events = changes.map(move |_| Event::default().json_data(hub.items()));
+    let events = changes.map(move |_| Event::default().json_data(hub.live()));
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT)))
 }
 
@@ -143,7 +157,12 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
     match hub.viewer(peer).await {
         Ok(device) => {
             let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
-            hub.page.render(Some(&Screen::Settings { device, push_key, passkeys: hub.passkeys.shown() }))
+            hub.page.render(Some(&Screen::Settings {
+                device,
+                push_key,
+                hosts: hub.known_hosts(),
+                passkeys: hub.passkeys.shown(),
+            }))
         }
         Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Screen::Stranger { device }))).into_response(),
     }

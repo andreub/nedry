@@ -90,6 +90,38 @@ fn a_new_host_gets_into_the_hub_with_the_same_yes() {
 }
 
 #[test]
+fn the_history_says_who_came_in_and_from_where() {
+    let mut w = world();
+    let page = |w: &World, path: &str| String::from_utf8(w.call(None, "GET", path, b"").1).unwrap();
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &SoftKey::new()), 403);
+    assert!(!page(&w, "/").contains(r#""what":"host-trusts""#), "one that was refused is not there");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0);
+    assert_eq!(w.post(ORIGIN, "/api/v1/passkeys/remove", &serde_json::json!({ "id": w.key.id })), 200);
+    let whole = |w: &World| {
+        let text = page(w, "/");
+        let at = |what: &str| text.find(&format!(r#""what":"{what}""#)).unwrap_or_else(|| panic!("{what}: {text}"));
+        assert!(at("passkey-removed") < at("host-trusts") && at("host-trusts") < at("passkey-created"), "newest first");
+        assert!(text.contains(r#""what":"host-trusts","name":"host-a","from":"my-phone""#), "{text}");
+    };
+    whole(&w);
+    assert!(page(&w, "/settings").contains(r#"{"name":"host-a","connected":true}"#));
+    w.stop_host("host-b");
+    // It survives a restart, and a broken file does not stop the hub.
+    w.stop_hub();
+    w.start_hub();
+    whole(&w);
+    w.stop_hub();
+    std::fs::write(w.dir.join("data/history.json"), "{").unwrap();
+    w.start_hub();
+    assert!(!page(&w, "/").contains(r#""what":"host-trusts""#));
+    *w.device.lock().unwrap() = Some("another-id");
+    assert!(!page(&w, "/settings").contains(r#""name":"host-a""#));
+}
+
+#[test]
 fn only_a_registered_passkey_on_an_allowed_device_adds_a_host() {
     let w = world();
     let (key, other) = (&w.key, SoftKey::new());

@@ -11,6 +11,7 @@ use nedry_approval::{Site, check_pairing};
 use nedry_core::{Paired, Pairing, unb64, valid_name};
 use serde::Serialize;
 
+use crate::history::What;
 use crate::hosts::{Known, token};
 use crate::identity::Peer;
 use crate::list::from_our_page;
@@ -92,9 +93,10 @@ pub async fn answer(
     headers: HeaderMap,
     Json(mut paired): Json<Paired>,
 ) -> StatusCode {
-    if !from_our_page(&headers) || hub.viewer(peer).await.is_err() {
+    if !from_our_page(&headers) {
         return StatusCode::FORBIDDEN;
     }
+    let Ok(here) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
     let Some((device, registered)) = hub.passkeys.find(&paired.passkey.assertion.credential_id) else {
         return StatusCode::FORBIDDEN;
     };
@@ -108,10 +110,15 @@ pub async fn answer(
     if !same_keys || check_pairing(&text, &paired.passkey, &o.pairing.approver, &site).is_err() {
         return StatusCode::FORBIDDEN;
     }
-    if let Err(e) = hub.hosts.welcome(&o.pairing.host, &o.known) {
-        eprintln!("nedry-hub: {e}");
-        return StatusCode::CONFLICT;
-    }
+    let what = match hub.hosts.welcome(&o.pairing.host, &o.known) {
+        Ok(true) => What::HostAdded,
+        Ok(false) => What::HostTrusts,
+        Err(e) => {
+            eprintln!("nedry-hub: {e}");
+            return StatusCode::CONFLICT;
+        }
+    };
+    hub.note(what, &o.pairing.host, &here.name);
     paired.device = device;
     o.answer = Some(paired);
     StatusCode::OK

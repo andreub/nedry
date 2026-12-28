@@ -1,6 +1,7 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
 mod certificate;
+mod history;
 mod hosts;
 mod identity;
 mod list;
@@ -116,6 +117,7 @@ struct Hub {
     hosts: hosts::Hosts,
     passkeys: passkeys::Passkeys,
     pairings: pairings::Pairings,
+    history: history::History,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -352,6 +354,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
         pairings: pairings::Pairings::default(),
+        history: history::History::load(config.data.as_deref()),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),

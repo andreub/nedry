@@ -7,7 +7,7 @@ const en = {
   gone: 'This request does not exist, or it finished some time ago.',
   offline: 'The host is not connected. Try again in a moment.', already: 'It already has an answer.', failedSend: 'It could not be sent. Check the connection and try again.',
   cancelled: 'The passkey was not used. You can try again.', noPrf: 'This passkey or browser cannot make the post-quantum signature. Use the iCloud Keychain passkey, with an up-to-date browser.',
-  all: 'All requests', waiting: 'Waiting for you', nothing: 'Nothing is waiting', appear: 'New requests appear here on their own.', recent: 'Finished', moreSteps: (n) => (n === 1 ? 'and 1 more step' : `and ${n} more steps`),
+  all: 'All requests', waiting: 'Waiting for you', nothing: 'Nothing is waiting', appear: 'New requests appear here on their own.', recent: 'History', moreSteps: (n) => (n === 1 ? 'and 1 more step' : `and ${n} more steps`),
   short: { pending: 'Pending', answered: 'Signed', running: 'Running', succeeded: 'Done', failed: 'Failed', denied: 'Denied', expired: 'Expired', rejected: 'Not valid' },
   lost: 'No connection to the hub. Trying again…',
   settings: 'Settings', notifications: 'Notifications', thisDevice: 'This device', pushOnThis: 'Notify on this device', pushTest: 'Send a test', pushTested: 'Sent. It arrives in a few seconds.',
@@ -35,6 +35,8 @@ const en = {
   addOnlyIf: 'Go on only if you have just run Nedry on that host and this link comes from its terminal.', firstPasskey: 'First create your passkey. Then you come back here.',
   added: 'trusts you now', addedNext: 'Its terminal confirms it in a second. Its requests will appear in your list.', nameTaken: 'There is already another host with that name. Remove it on the hub first.',
   badLink: 'This link no longer works', badLinkHow: 'It was already used, or its 15 minutes are over. If the terminal says "Added", the host is in and there is nothing else to do. If not, ask for another one there: sudo nedry approver add admin',
+  events: { 'host-added': 'Host added', 'host-trusts': 'Passkey added to the host', 'host-removed': 'Host removed', 'passkey-created': 'Passkey created', 'passkey-removed': 'Passkey removed' },
+  from: 'From', onHub: 'On the hub itself', hosts: 'Hosts', connected: 'Connected', notConnected: 'Not connected', noHosts: 'There are none yet.',
   passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'You will not be able to add hosts with it. The hosts that trust it already go on until you remove it there.',
 };
 const es = {
@@ -46,7 +48,7 @@ const es = {
   gone: 'Esta petición no existe, o terminó hace tiempo.',
   offline: 'El servidor no está conectado. Inténtalo otra vez en un momento.', already: 'Ya tiene respuesta.', failedSend: 'No se ha podido enviar. Revisa la conexión e inténtalo otra vez.',
   cancelled: 'No se ha usado la passkey. Puedes intentarlo otra vez.', noPrf: 'Esta passkey o este navegador no pueden hacer la firma post-cuántica. Usa la passkey del Llavero de iCloud, con un navegador actualizado.',
-  all: 'Todas las peticiones', waiting: 'Esperan tu respuesta', nothing: 'No hay nada pendiente', appear: 'Las peticiones nuevas aparecen aquí solas.', recent: 'Ya terminadas', moreSteps: (n) => (n === 1 ? 'y 1 paso más' : `y ${n} pasos más`),
+  all: 'Todas las peticiones', waiting: 'Esperan tu respuesta', nothing: 'No hay nada pendiente', appear: 'Las peticiones nuevas aparecen aquí solas.', recent: 'Historial', moreSteps: (n) => (n === 1 ? 'y 1 paso más' : `y ${n} pasos más`),
   short: { pending: 'Pendiente', answered: 'Firmada', running: 'En marcha', succeeded: 'Hecha', failed: 'Falló', denied: 'Rechazada', expired: 'Caducada', rejected: 'No válida' },
   lost: 'Sin conexión con el hub. Reintentando…',
   settings: 'Ajustes', notifications: 'Avisos', thisDevice: 'Este dispositivo', pushOnThis: 'Avisar en este dispositivo', pushTest: 'Enviar uno de prueba', pushTested: 'Enviado. Llega en unos segundos.',
@@ -74,6 +76,8 @@ const es = {
   addOnlyIf: 'Sigue solo si acabas de ejecutar Nedry en ese servidor y este enlace sale de su terminal.', firstPasskey: 'Primero crea tu passkey. Después vuelves aquí.',
   added: 'ya se fía de ti', addedNext: 'Su terminal lo confirma en un segundo. Sus peticiones aparecerán en tu lista.', nameTaken: 'Ya hay otro servidor con ese nombre. Quítalo antes en el hub.',
   badLink: 'Este enlace ya no sirve', badLinkHow: 'Ya se ha usado, o han pasado sus 15 minutos. Si la terminal dice "Added", el servidor está añadido y no hay que hacer nada más. Si no, pide otro allí: sudo nedry approver add admin',
+  events: { 'host-added': 'Servidor añadido', 'host-trusts': 'Passkey añadida al servidor', 'host-removed': 'Servidor quitado', 'passkey-created': 'Passkey creada', 'passkey-removed': 'Passkey quitada' },
+  from: 'Desde', onHub: 'En el propio hub', hosts: 'Servidores', connected: 'Conectado', notConnected: 'Sin conexión', noHosts: 'Todavía no hay ninguno.',
   passkeys: 'Passkeys', noPasskeys: 'Todavía no hay ninguna.', another: 'Crear otra', remove: 'Quitar', removeSure: 'Sí, quitarla', removeMeans: 'No podrás añadir servidores con ella. Los que ya se fían de ella seguirán haciéndolo hasta que la quites allí.',
 };
 export const spanish = (navigator.language || 'en').toLowerCase().startsWith('es');

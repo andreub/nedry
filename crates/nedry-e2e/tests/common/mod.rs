@@ -563,6 +563,7 @@ impl Terminal {
     pub fn add(w: &World, host: &str) -> Terminal {
         Terminal::start(&binary("nedry"), &w.dir.join(host))
     }
+    #[expect(clippy::zombie_processes, reason = "the test ends right there if there is no link")]
     pub fn start(program: &Path, etc: &Path) -> Terminal {
         let mut command = Command::new(program);
         command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]);
