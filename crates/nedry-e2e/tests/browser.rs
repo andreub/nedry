@@ -382,6 +382,52 @@ fn one_passkey_for_every_host() {
     assert!(!w.passkeys_on("host-a").contains("my-phone") && !w.passkeys_on("host-b").contains("my-phone"));
 }
 
+/// Somebody creates a passkey and leaves before checking it. It is not lost.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_passkey_that_was_not_checked_can_be_finished_later() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    let saved =
+        |w: &World| std::fs::read_to_string(w.dir.join("data/passkeys.json")).unwrap_or_default().matches("created_at").count();
+    b.open("/passkey");
+    b.click("button.go");
+    b.phase("unfinished");
+    assert!(b.text("main").contains("does not work yet"));
+    b.shot("A-unfinished");
+    b.open("/");
+    assert_eq!(saved(&w), 0);
+
+    // The settings remember it, and it goes on where it was.
+    b.open("/settings");
+    assert!(b.text(".half").contains("Unfinished passkey"));
+    b.shot("A-settings");
+    b.click(".half a.go");
+    b.phase("unfinished");
+    b.act(json!({ "op": "refuseOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "was not used" }));
+    b.click("button.go");
+    b.phase("created");
+    assert_eq!(saved(&w), 1);
+    b.open("/settings");
+    assert!(b.text(".passkey").contains("my-phone"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".half" })), 0);
+
+    // Or it is discarded, from any of both pages.
+    for (page, button) in [("/settings", ".half button"), ("/passkey", ".actions a.button")] {
+        b.open("/passkey?another");
+        b.click("button.go");
+        b.phase("unfinished");
+        b.open(page);
+        b.click(button);
+        b.open("/settings");
+        assert_eq!(b.act(json!({ "op": "elements", "at": ".half" })), 0, "{page}");
+    }
+    assert_eq!(saved(&w), 1);
+    b.no_problems();
+}
+
 /// Changing the passkey without the terminals, and never being left out.
 #[test]
 #[ignore = "needs the browser image"]
@@ -409,22 +455,33 @@ fn the_settings_say_where_nobody_can_approve() {
     // Another one on the same phone, that the first one accepts.
     b.click("a.more");
     b.click("button.go");
-    b.act(json!({ "op": "has", "at": "button.go", "text": "Check" }));
-    b.click("button.go");
-    // The last step takes it to the hosts, with the first one. Nothing happens without that.
-    b.phase("spread");
+    b.act(json!({ "op": "has", "at": "button.go", "text": "Check it and use it on all" }));
     assert!(b.text("main").contains("able to approve on host-a."));
-    b.shot("9-spread");
-    b.act(json!({ "op": "refuseOnce" }));
+    b.shot("9-check-and-use");
+    // One tap and two signatures. Without the second one it is saved, but no host takes it, and the page offers it again.
+    b.act(json!({ "op": "refuseOnce", "after": 1 }));
     b.click("button.go");
-    b.act(json!({ "op": "status", "has": "was not used" }));
+    b.phase("spread");
     assert!(!w.passkeys_on("host-a").contains("my-phone-2"));
     b.click("button.go");
     b.phase("created");
     assert!(b.text("main").contains("Works on host-a."));
-    b.shot("9-spread-done");
     assert!(w.passkeys_on("host-a").contains("my-phone-2"));
+    // And with both, it is all done.
+    b.open("/passkey?another");
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "button.go", "text": "Check it and use it on all" }));
+    b.click("button.go");
+    b.phase("created");
+    b.shot("9-spread-done");
+    let print = w.passkeys_on("host-a").lines().last().unwrap().split('\t').nth(2).unwrap().to_owned();
+    assert!(w.passkeys_on("host-a").contains("my-phone-3"));
     b.open("/settings");
+    assert!(b.text(".passkey:nth-of-type(3)").contains(&print));
+    b.click(".passkey:nth-of-type(3) button");
+    b.act(json!({ "op": "has", "at": ".passkey:nth-of-type(3)", "text": "stops working" }));
+    b.click(".passkey:nth-of-type(3) button");
+    b.act(json!({ "op": "gone", "at": ".passkey:nth-of-type(3)" }));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 2, "both can go");
 
     // Whoever leaves it for later has it in the settings.

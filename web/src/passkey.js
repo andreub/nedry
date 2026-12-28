@@ -18,6 +18,21 @@ function action(label) {
 }
 const checked = async (answer) => { if (!answer.ok) throw new Error(String(answer.status)); };
 
+/**
+ * A passkey that was created but not checked. The hub does not know it yet, and the browser gives its public key only once,
+ * so without this it would be lost for whoever leaves in the middle. It stays on this device, and has nothing secret.
+ */
+const unfinished = {
+  get(passkeys) {
+    try {
+      const p = JSON.parse(localStorage.getItem('unfinished'));
+      return p?.id && p.es256 && !passkeys.some((k) => k.id === p.id) ? p : null;
+    } catch { return null; }
+  },
+  keep(p) { try { localStorage.setItem('unfinished', JSON.stringify(p)); } catch { /* Then it has to be finished now. */ } },
+  forget() { try { localStorage.removeItem('unfinished'); } catch { /* It was not there. */ } },
+};
+
 export function passkeyPage(app, { passkeys }) {
   document.title = `Nedry: ${T.create}`;
   // Whoever comes from the link of a host goes back to it.
@@ -27,17 +42,40 @@ export function passkeyPage(app, { passkeys }) {
   const steps = section([], card('', el('p', {}, T.createWhy), small(passkeys.length ? T.createStepsMore : T.createSteps)), card('claim', el('p', {}, T.createHint)));
   const heading = title(T.createTitle), actions = el('div', { class: 'actions' }, button);
   app.replaceChildren(bar(heading), steps, actions, status);
-  does(async () => {
+  const create = () => does(async () => {
     // Without asking for another one, a phone that has one already says so. To change it, the old one has to be there too.
     const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id));
-    created = passkey.id;
-    button.textContent = T.check; button.disabled = false; say('');
-    does(async () => {
-      const { assertion, mldsa65Public } = await sign('nedry/v1/enroll', text.encode(location.hostname), [passkey.id]);
-      await checked(await post('/api/v1/passkeys', { es256: b64(passkey.es256), mldsa65: b64(mldsa65Public), assertion }));
-      await spread();
-    });
+    const p = { id: passkey.id, es256: b64(passkey.es256), at: now() };
+    unfinished.keep(p);
+    await check(p);
   });
+  /** Checks it and takes it to the hosts, with one tap: the new passkey signs, and then the one that the hosts trust. */
+  const check = async (p) => {
+    created = p.id;
+    const all = await settingsNow().catch(() => null), more = all && missingOn(p, all);
+    document.body.dataset.phase = 'unfinished';
+    heading.textContent = T.oneStep;
+    steps.replaceChildren(card('', el('p', {}, T.unfinished), small(T.unfinishedWhy)),
+      ...(more ? [card('', el('p', {}, `${T.useAlsoMeans} `, el('strong', {}, ...names(more.hosts)), '.'), small(T.twoUses))] : []));
+    button.textContent = more ? T.checkAndUse : T.check; button.disabled = false;
+    const restart = el('a', { class: 'button', href: '#' }, T.discard);
+    restart.onclick = (e) => { e.preventDefault(); unfinished.forget(); location.reload(); };
+    actions.replaceChildren(button, restart);
+    say('');
+    does(async () => {
+      const { assertion, mldsa65Public } = await sign('nedry/v1/enroll', text.encode(location.hostname), [p.id]);
+      const fresh = { ...p, mldsa65: b64(mldsa65Public) };
+      // Right after the first one, because the browser may not allow it later without another tap. If it does not, or the
+      // person says no, the new one is saved all the same and the page offers the rest.
+      if (more) say(T.nowTheOld);
+      const order = more && await endorse(fresh, more, all.passkeys).catch(() => null);
+      await checked(await post('/api/v1/passkeys', { es256: fresh.es256, mldsa65: fresh.mldsa65, assertion }));
+      unfinished.forget();
+      await spread(order ? await send(order).catch(() => []) : []);
+    });
+  };
+  const left = unfinished.get(passkeys);
+  if (left) check(left); else create();
 
   const done = (...what) => {
     document.body.dataset.phase = 'created';
@@ -122,15 +160,19 @@ function missingOn(p, { hosts, passkeys }) {
   const missing = hosts.filter((h) => h.connected && !h.passkeys?.includes(p.id) && h.passkeys?.some((id) => others.includes(id)));
   return missing.length ? { hosts: missing, able: others.filter((id) => missing.some((h) => h.passkeys.includes(id))) } : null;
 }
-/** Signs `p` with one of those. Returns the hosts that took it. */
-async function accept(p, { able }, passkeys) {
+/** One of those passkeys accepts `p`. */
+async function endorse(p, { able }, passkeys) {
   const at = now(), by = await proof('nedry/v1/trust', [p.id, p.es256, p.mldsa65, at], able, passkeys);
   // The hub puts there what it has of the new one: from here it only needs which one it is.
-  const passkey = { es256: p.es256, mldsa65: p.mldsa65, assertion: { ...by.assertion, credential_id: p.id } };
-  const answer = await post('/api/v1/passkeys/trust', { passkey, at, by });
+  return { passkey: { es256: p.es256, mldsa65: p.mldsa65, assertion: { ...by.assertion, credential_id: p.id } }, at, by };
+}
+/** Returns the hosts that took it. */
+async function send(order) {
+  const answer = await post('/api/v1/passkeys/trust', order);
   await checked(answer);
   return answer.json();
 }
+const accept = async (p, more, passkeys) => send(await endorse(p, more, passkeys));
 
 /** A button that explains first, and does it on the second tap. `work` returns what to say if it is not over. */
 function twice(label, sure, means, work) {
@@ -204,5 +246,11 @@ export function passkeyList(passkeys, removals, hosts, again) {
     }));
     return row;
   });
-  return section(T.passkeys, ...(rows.length ? rows : [small(T.noPasskeys)]), done, left, el('a', { class: 'more', href: rows.length ? '/passkey?another' : '/passkey' }, rows.length ? T.another : T.create));
+  const half = unfinished.get(passkeys);
+  if (half) {
+    const discard = el('button', { class: 'no plain', type: 'button' }, T.discard);
+    discard.onclick = () => { unfinished.forget(); again(T.discarded).catch(() => {}); };
+    rows.push(card('half', el('p', {}, el('strong', {}, T.half), ` ${day(half.at)}`), small(T.unfinishedWhy), el('a', { class: 'go button', href: '/passkey' }, T.finish), discard));
+  }
+  return section(T.passkeys, ...(rows.length ? rows : [small(T.noPasskeys)]), done, left, ...(half ? [] : [el('a', { class: 'more', href: passkeys.length ? '/passkey?another' : '/passkey' }, passkeys.length ? T.another : T.create)]));
 }
