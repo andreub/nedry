@@ -1,5 +1,5 @@
 const en = {
-  title: 'Permission asked on', wants: 'wants to run as', wanted: 'asked to run as', left: 'left', expiredNow: 'expired',
+  title: 'Permission asked on', wants: 'wants to run as', wanted: 'asked to run as', expiredNow: 'expired',
   as: 'as', code: 'Code', inHost: 'on', inDir: 'in', env: 'Variables', files: 'Files', filesNote: 'This exact copy is what runs.', binary: 'Not text: it cannot be shown.',
   warnings: 'Warnings', none: 'No warnings found. That does not mean it is safe.', reason: 'Reason given by', noReason: 'No reason given.',
   approve: 'Approve', deny: 'Deny', signing: 'Use your passkey…', sending: 'Sending…',
@@ -33,15 +33,15 @@ const en = {
   haveOne: 'You already have a passkey of Nedry here. Use that one.', tooMany: 'There are too many passkeys. Remove one in the settings.',
   addHost: 'Add this host', addTitle: 'Add', trustOn: 'Trust your passkey on', trust: 'Trust my passkey', addDevice: 'It asks from the device', addMeans: 'Your passkey will be able to approve commands there, as',
   addOnlyIf: 'Go on only if you have just run Nedry on that host and this link comes from its terminal.', firstPasskey: 'First create your passkey. Then you come back here.',
-  added: 'trusts you now', addedNext: 'Its terminal confirms it in a second. Its requests will appear in your list.', nameTaken: 'There is already another host with that name. Remove it on the hub first.',
+  added: 'trusts you now', known: 'trusted you already', knownNext: 'It had this passkey, so nothing changed.', hostRefused: 'The host did not accept it, so nothing was added. Its terminal says why.', addedNext: 'Its requests will appear in your list.', nameTaken: 'There is already another host with that name. Remove it on the hub first.',
   badLink: 'This link no longer works', badLinkHow: 'It was already used, or its 15 minutes are over. If the terminal says "Added", the host is in and there is nothing else to do. If not, ask for another one there: sudo nedry approver add admin',
-  events: { 'host-added': 'Host added', 'host-trusts': 'Passkey added to the host', 'host-removed': 'Host removed', 'passkey-created': 'Passkey created', 'passkey-removed': 'Passkey removed' },
+  events: { 'host-added': 'Host added', 'host-trusts': 'Passkey added', 'host-removed': 'Host removed', 'passkey-created': 'Passkey created', 'passkey-removed': 'Passkey removed' },
   nobodyThere: 'Nobody answers in the terminal of the host, so nothing was added. Start again there.',
   scan: 'It wants to join. Scan the QR code in its terminal with the camera of the phone.', from: 'From', onHub: 'On the hub itself', hosts: 'Hosts', connected: 'Connected', notConnected: 'Not connected', noHosts: 'There are none yet.',
-  passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'You will not be able to add hosts with it. The hosts that trust it already go on until you remove it there.',
+  passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'It stops working here and on every host. You confirm it with your face, finger or password.', removeLast: 'It is the only one: you will not be able to approve anything until you create another one and add it on the terminal of each host.', removed: 'was removed', everywhere: 'No host accepts it any more.', stillOn: 'Still accepted on', whenBack: 'It goes away on its own when they connect.', byHand: 'Remove it by hand on',
 };
 const es = {
-  title: 'Te piden permiso en', wants: 'quiere ejecutar como', wanted: 'pidió ejecutar como', left: 'para responder', expiredNow: 'caducada',
+  title: 'Te piden permiso en', wants: 'quiere ejecutar como', wanted: 'pidió ejecutar como', expiredNow: 'caducada',
   as: 'como', code: 'Código', inHost: 'en', inDir: 'en', env: 'Variables', files: 'Archivos', filesNote: 'Se ejecuta exactamente esta copia.', binary: 'No es texto: no se puede mostrar.',
   warnings: 'Avisos', none: 'No se han encontrado avisos. Eso no significa que sea seguro.', reason: 'Motivo que da', noReason: 'No ha dado ningún motivo.',
   approve: 'Aprobar', deny: 'Rechazar', signing: 'Usa tu passkey…', sending: 'Enviando…',
@@ -75,12 +75,12 @@ const es = {
   haveOne: 'Ya tienes aquí una passkey de Nedry. Usa esa.', tooMany: 'Hay demasiadas passkeys. Quita alguna en los ajustes.',
   addHost: 'Añadir este servidor', addTitle: '¿Añadir', trustOn: '¿Usar tu passkey en', trust: 'Usar mi passkey', addDevice: 'Lo pide desde el dispositivo', addMeans: 'Tu passkey podrá aprobar comandos allí, como',
   addOnlyIf: 'Sigue solo si acabas de ejecutar Nedry en ese servidor y este enlace sale de su terminal.', firstPasskey: 'Primero crea tu passkey. Después vuelves aquí.',
-  added: 'ya se fía de ti', addedNext: 'Su terminal lo confirma en un segundo. Sus peticiones aparecerán en tu lista.', nameTaken: 'Ya hay otro servidor con ese nombre. Quítalo antes en el hub.',
+  added: 'ya se fía de ti', known: 'ya se fiaba de ti', knownNext: 'Ya tenía esta passkey, así que no ha cambiado nada.', hostRefused: 'El servidor no la ha aceptado, así que no se ha añadido nada. Su terminal dice por qué.', addedNext: 'Sus peticiones aparecerán en tu lista.', nameTaken: 'Ya hay otro servidor con ese nombre. Quítalo antes en el hub.',
   badLink: 'Este enlace ya no sirve', badLinkHow: 'Ya se ha usado, o han pasado sus 15 minutos. Si la terminal dice "Added", el servidor está añadido y no hay que hacer nada más. Si no, pide otro allí: sudo nedry approver add admin',
-  events: { 'host-added': 'Servidor añadido', 'host-trusts': 'Passkey añadida al servidor', 'host-removed': 'Servidor quitado', 'passkey-created': 'Passkey creada', 'passkey-removed': 'Passkey quitada' },
+  events: { 'host-added': 'Servidor añadido', 'host-trusts': 'Passkey añadida', 'host-removed': 'Servidor quitado', 'passkey-created': 'Passkey creada', 'passkey-removed': 'Passkey quitada' },
   nobodyThere: 'Nadie contesta en la terminal del servidor, así que no se ha añadido nada. Empieza otra vez allí.',
   scan: 'Quiere añadirse. Escanea con la cámara del móvil el código QR de su terminal.', from: 'Desde', onHub: 'En el propio hub', hosts: 'Servidores', connected: 'Conectado', notConnected: 'Sin conexión', noHosts: 'Todavía no hay ninguno.',
-  passkeys: 'Passkeys', noPasskeys: 'Todavía no hay ninguna.', another: 'Crear otra', remove: 'Quitar', removeSure: 'Sí, quitarla', removeMeans: 'No podrás añadir servidores con ella. Los que ya se fían de ella seguirán haciéndolo hasta que la quites allí.',
+  passkeys: 'Passkeys', noPasskeys: 'Todavía no hay ninguna.', another: 'Crear otra', remove: 'Quitar', removeSure: 'Sí, quitarla', removeMeans: 'Dejará de servir aquí y en todos los servidores. Lo confirmas con la cara, la huella o la contraseña.', removeLast: 'Es la única: no podrás aprobar nada hasta que crees otra y la añadas en la terminal de cada servidor.', removed: 'se ha quitado', everywhere: 'Ya no la acepta ningún servidor.', stillOn: 'Todavía la aceptan', whenBack: 'Se quitará sola cuando se conecten.', byHand: 'Quítala a mano en',
 };
 export const spanish = (navigator.language || 'en').toLowerCase().startsWith('es');
 export const T = spanish ? es : en;

@@ -29,7 +29,14 @@ const operations = {
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
   slowStatus: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 12000 }, has); },
+  // The next time, the person closes the question of the phone. (The virtual passkey stays locked after a failed check.)
+  refuseOnce: async () => page.evaluate(() => {
+    const real = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = async () => { navigator.credentials.get = real; throw new DOMException('no', 'NotAllowedError'); };
+  }),
+  has: async ({ at, text }) => { await page.waitForFunction((a, t) => document.querySelector(a)?.innerText.includes(t), { timeout: 5000 }, at, text); },
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
+  colour: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => getComputedStyle(e).backgroundColor); },
   elements: async ({ at }) => (await page.$$(at)).length,
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
   // No real push service here: only what the page does with the answer of the browser.

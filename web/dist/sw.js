@@ -2,9 +2,10 @@
 const es = (self.navigator.language || 'en').toLowerCase().startsWith('es');
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+// They follow the name, which goes first because the phone cuts long titles.
 const WHAT = es
-  ? { 'host-added': 'Servidor añadido', 'host-trusts': 'Passkey añadida al servidor', 'host-removed': 'Servidor quitado', 'passkey-created': 'Passkey creada', 'passkey-removed': 'Passkey quitada' }
-  : { 'host-added': 'Host added', 'host-trusts': 'Passkey added to the host', 'host-removed': 'Host removed', 'passkey-created': 'Passkey created', 'passkey-removed': 'Passkey removed' };
+  ? { 'host-added': ' añadido', 'host-trusts': ': passkey añadida', 'host-removed': ' quitado', 'passkey-created': ': passkey creada', 'passkey-removed': ': passkey quitada' }
+  : { 'host-added': ' added', 'host-trusts': ': passkey added', 'host-removed': ' removed', 'passkey-created': ': passkey created', 'passkey-removed': ': passkey removed' };
 /** Asks the hub, and not the push service, what it is about. */
 async function ask(path) {
   const answer = await fetch(path, { signal: AbortSignal.timeout(2500) });
@@ -31,15 +32,15 @@ async function unseen() {
 }
 // Each text is the title and the body.
 function newsText([one, ...more]) {
-  if (more.length) return es ? [`${more.length + 1} cambios en los servidores o las passkeys`, 'Ábrelo para verlos.'] : [`${more.length + 1} changes in the hosts or passkeys`, 'Open it to see them.'];
+  if (more.length) return es ? [`${more.length + 1} cambios`, 'En los servidores o las passkeys. Ábrelo para verlos.'] : [`${more.length + 1} changes`, 'In the hosts or passkeys. Open it to see them.'];
   const time = new Date(one.at * 1000).toLocaleTimeString(es ? 'es' : 'en', { timeStyle: 'short' });
   const where = one.from ? (es ? `Desde ${one.from}` : `From ${one.from}`) : (es ? 'En el propio hub' : 'On the hub itself');
-  return [`${WHAT[one.what] ?? one.what}: ${one.name}`, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
+  return [`${one.name}${WHAT[one.what] ?? `: ${one.what}`}`, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
 }
 function pendingText(hosts) {
   if (!hosts.length) return es ? ['No hay nada pendiente', 'Los avisos funcionan.'] : ['Nothing is waiting', 'Notifications work.'];
-  if (hosts.length > 1) return es ? [`${hosts.length} peticiones esperan tu respuesta`, ''] : [`${hosts.length} requests are waiting for your answer`, ''];
-  return es ? [`${hosts[0]} espera tu respuesta`, ''] : [`${hosts[0]} is waiting for your answer`, ''];
+  if (hosts.length > 1) return es ? [`${hosts.length} peticiones`, 'Esperan tu respuesta.'] : [`${hosts.length} requests`, 'They are waiting for your answer.'];
+  return es ? [`${hosts[0]} pide permiso`, 'Espera tu respuesta.'] : [`${hosts[0]} asks for permission`, 'It is waiting for your answer.'];
 }
 const show = (tag, [title, body], renotify) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify });
 /** Always shows something, because iOS takes the permission away from a page that does not. */

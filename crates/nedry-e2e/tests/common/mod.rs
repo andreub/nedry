@@ -402,6 +402,27 @@ impl World {
         self.post(ORIGIN, "/api/v1/passkeys", &key.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME))
     }
 
+    /// `nedry approver list` on that host.
+    pub fn passkeys_on(&self, host: &str) -> String {
+        let etc = self.dir.join(host);
+        let out = Command::new(binary("nedry")).args(["approver", "list", "--config", etc.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Removes `id` from the hub, signed by `key`.
+    pub fn forget(&self, id: &str, key: &SoftKey) -> u16 {
+        self.forget_as(id, key, 0, ORIGIN)
+    }
+    /// The same, with another time of creation in what is signed (`later` seconds more) or from another page.
+    pub fn forget_as(&self, id: &str, key: &SoftKey, later: u64, origin: &str) -> u16 {
+        let file = std::fs::read(self.dir.join("data/passkeys.json")).unwrap_or_default();
+        let all: serde_json::Value = serde_json::from_slice(&file).unwrap_or_default();
+        let found = all.as_array().and_then(|l| l.iter().find(|p| p["passkey"]["assertion"]["credential_id"] == id));
+        let created = found.map_or(0, |p| p["created_at"].as_u64().unwrap()) + later;
+        self.post(origin, "/api/v1/passkeys/remove", &removal(id, created, key, ORIGIN, NAME))
+    }
+
     /// What the phone does with the link of a host.
     pub fn pair(&self, secret: &str, key: &SoftKey) -> u16 {
         self.pair_with(secret, key, |_| (), |_| ())
@@ -570,6 +591,13 @@ impl Platform {
     }
 }
 
+/// A signed order to remove `id`.
+pub fn removal(id: &str, created_at: u64, key: &SoftKey, origin: &str, hub: &str) -> nedry_core::Removal {
+    let text = format!("{hub}\n{id}\n{created_at}");
+    let by = key.prove(nedry_core::FORGET_CONTEXT, text.as_bytes(), origin, hub);
+    nedry_core::Removal { id: id.into(), created_at, by }
+}
+
 /// `nedry approver add` on the terminal of a host.
 pub struct Terminal {
     process: Child,
@@ -581,12 +609,16 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn add(w: &World, host: &str) -> Terminal {
-        Terminal::start(&binary("nedry"), &w.dir.join(host))
+        Terminal::start(&binary("nedry"), &w.dir.join(host), &[])
+    }
+    /// For a host that trusts somebody already.
+    pub fn another(w: &World, host: &str) -> Terminal {
+        Terminal::start(&binary("nedry"), &w.dir.join(host), &["--another"])
     }
     #[expect(clippy::zombie_processes, reason = "the test ends right there if there is no link")]
-    pub fn start(program: &Path, etc: &Path) -> Terminal {
+    pub fn start(program: &Path, etc: &Path, options: &[&str]) -> Terminal {
         let mut command = Command::new(program);
-        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]);
+        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]).args(options);
         let mut process = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut output = BufReader::new(process.stdout.take().unwrap());
         let mut seen = String::new();

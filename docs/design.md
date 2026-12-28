@@ -202,7 +202,7 @@ How it is achieved:
 - `nedry-notify` also keeps its channel connections open where the platform allows it.
 - **The hub works in memory.** Pending requests are not written to disk before answering (each synced write takes about 4 ms there); the history is saved afterwards. If the hub restarts, hosts
 - **Nothing stays open when a side goes away.** `nedryd` says when it has just started, and the hub closes what that host had: `cancelled` if it waited, `lost` if it was running (nobody knows how it ended). If the host never comes back, the hub closes the request 10 seconds after its time. This is only display: the host decides with its own clock.
-- **A host is added only when its terminal takes the answer.** The phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. The QR code survives a restart of the hub, because its secret is in the terminal.
+- **A host is added only when its terminal says so.** It checks the answer and reports `added`, `known` (it had that passkey, so nothing changed and nothing is notified) or `refused`, and the phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. `approver add` for somebody who can approve there already ends with an error; a second passkey needs `--another`. The QR code survives a restart of the hub, because its secret is in the terminal.
   publish again.
 - **Notifications never block.** They are handed over after the hub acknowledges, so the link always works, and nobody waits for the channel.
 - **The page is one small response**: request, styles and script included, below 100 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
@@ -466,7 +466,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 - **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
 - **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
 - **Denying** needs no signature, only the link: at worst, someone blocks a request.
-- **Page order**: one block in the colour of the host with its name, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
+- **Page order**: one block in the colour of its state, the same as in the list, with the name of the host, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
   computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
 - **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
   `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub.
@@ -705,7 +705,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 | A requester that still has its own credential | Use the external service without asking | Use the ones Nedry keeps | Remove and revoke its credentials before enabling the service |
 | A requester **and** the hub | Show a harmless page for a harmful request | Change the second view | **Residual risk**: open the second view for anything serious |
 | An unlocked phone | Open the page | Approve without Face ID or the passcode | User verification is mandatory |
-| The passcode, or the account that syncs the passkeys | **Approve** | | Remove the key on every host; optionally pin a hardware key instead |
+| The passcode, or the account that syncs the passkeys | **Approve** | | Remove it in the settings, which reaches every host; optionally pin a hardware key instead |
 | The identity module or its account (Tailscale, Pocket ID) | Let someone read, deny or fake requests | Approve, or run anything | Signatures do not depend on it; roles by stable id |
 | root on one host | Everything there, including the service credentials stored on it; send false requests in that host's name | Run anything on other hosts through Nedry | Each host has its own credentials, limited to what it needs |
 
@@ -1028,10 +1028,16 @@ An automatic action would need neither the hub nor the phone, so it would start 
 The approver creates **one passkey, once, on the hub's page** (`/passkey`), and every host uses it. The first visit asks for it. The page creates it, derives the ML-DSA key and signs with both, and the hub keeps the public
 keys only if both signatures are good.
 
-Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one, which
-only stops it from adding more hosts. To take it away from a host: `sudo nedry approver remove NAME DEVICE` there, with immediate effect.
+Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one.
 
-The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. In the list the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
+**Removing a passkey** takes one signature, and reaches the hub and every host:
+
+- It is signed by **that passkey, or by an older one** of the same person (context `nedry/v1/forget`), so an unlocked phone in other hands is not enough. With any passkey, somebody could create theirs and remove the good one with it.
+- The hub only carries the order. **Each host checks it with the keys that it has**, removes the passkey and says so; a hub that lies cannot take a passkey away.
+- A host that is off does it when it connects. The page says which ones are left, and which ones refused and need it by hand.
+- If nobody can sign any more: `nedry-hub passkey remove ID` on the hub, and `sudo nedry approver remove NAME DEVICE` on each host, with immediate effect.
+
+The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
 ### Releases
 
@@ -1076,7 +1082,7 @@ The RP ID is the hub's full name, `nedry.example.com`. **Changing that name inva
 | A device or browser without ML-KEM or PRF | The page does not load, or it cannot approve | Use an up-to-date device; there is no classical fallback |
 | A channel or `nedry-notify` down | No notification through it; other channels keep working | Open the link printed in the requester's terminal |
 | `nedryd` down | Requesters of that host cannot ask; other hosts keep working | `systemctl restart nedryd`; the admin user is unaffected |
-| Phone lost | No approvals from it | Use another synced device; remove the key on every host |
+| Phone lost | No approvals from it | Use another synced device, and [remove the passkey](#adding-a-host) from it |
 | Clock wrong by minutes | Requests expire too soon | Expiry only uses the host's clock, so the phone's does not matter |
 | A host reboots during a command | It is interrupted, never retried | Check its state by hand |
 

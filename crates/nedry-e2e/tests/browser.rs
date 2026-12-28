@@ -73,7 +73,7 @@ impl Drop for Browser {
 
 /// From the link of a host to a passkey that the host trusts.
 fn enroll(w: &World, b: &mut Browser) {
-    let terminal = Terminal::add(w, "host-a");
+    let terminal = Terminal::another(w, "host-a");
     b.open(&format!("/pair#{}", terminal.secret));
     b.shot("1-pair-first");
     b.click("a.go");
@@ -293,6 +293,7 @@ fn a_notification_says_who_came_in() {
     b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
     assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]), "before turning them on");
 
+    std::fs::write(w.dir.join("host-a/approvers.yaml"), "{}\n").unwrap();
     let terminal = Terminal::add(&w, "host-a");
     push.wait(1);
     assert_eq!(ring(&mut b), json!(["join: Add host-a? | Scan the QR code in its terminal. It is not added until then."]));
@@ -308,24 +309,24 @@ fn a_notification_says_who_came_in() {
     assert_eq!(
         ring(&mut b),
         json!([
-            "news: Passkey added to the host: host-a | From my-phone, TIME. Was it not you? Check it now.",
-            "pending: host-b is waiting for your answer | "
+            "news: host-a: passkey added | From my-phone, TIME. Was it not you? Check it now.",
+            "pending: host-b asks for permission | It is waiting for your answer."
         ])
     );
-    assert_eq!(ring(&mut b), json!(["pending: host-b is waiting for your answer | "]), "only once");
+    assert_eq!(ring(&mut b), json!(["pending: host-b asks for permission | It is waiting for your answer."]), "only once");
     w.deny(&asked.id);
     asked.end();
 
     let second = SoftKey::new();
     assert_eq!(w.register(&second), 200);
-    assert_eq!(w.post(ORIGIN, "/api/v1/passkeys/remove", &json!({ "id": second.id })), 200);
-    assert_eq!(ring(&mut b), json!(["news: 2 changes in the hosts or passkeys | Open it to see them."]));
+    assert_eq!(w.forget(&second.id, &second), 200);
+    assert_eq!(ring(&mut b), json!(["news: 2 changes | In the hosts or passkeys. Open it to see them."]));
 
     // A device that turned them on with an older version has no mark: what is old is not told as new.
     b.act(json!({ "op": "forgetNews" }));
     assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
     assert_eq!(w.register(&SoftKey::new()), 200);
-    assert_eq!(ring(&mut b), json!(["news: Passkey created: my-phone | From my-phone, TIME. Was it not you? Check it now."]));
+    assert_eq!(ring(&mut b), json!(["news: my-phone: passkey created | From my-phone, TIME. Was it not you? Check it now."]));
 }
 
 /// Everything about passkeys, with one that already exists and a second host.
@@ -342,7 +343,7 @@ fn one_passkey_for_every_host() {
     assert!(!b.text("main").contains("Create your passkey first"));
 
     // The same one on another host, without creating anything.
-    let terminal = Terminal::add(&w, "host-b");
+    let terminal = Terminal::another(&w, "host-b");
     b.open(&format!("/pair#{}", terminal.secret));
     assert!(b.text("h1").contains("Trust your passkey on host-b?"));
     b.click("button.go");
@@ -367,14 +368,18 @@ fn one_passkey_for_every_host() {
     b.shot("7-settings");
     b.click(".passkey button");
     b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
+    assert!(b.text(".passkey").contains("every host") && b.text(".passkey").contains("the only one"));
+    b.shot("7-remove");
+    // Without the face or the finger, nothing happens.
+    b.act(json!({ "op": "refuseOnce" }));
+    b.click(".passkey button");
+    b.act(json!({ "op": "has", "at": ".passkey [role=status]", "text": "was not used" }));
+    assert!(w.passkeys_on("host-b").contains("my-phone"));
     b.click(".passkey button");
     b.act(json!({ "op": "gone", "at": ".passkey" }));
-    // The hosts keep it.
-    let asked = w.ask("host-b", &["--", "echo", "still"]);
-    b.open(&format!("/r/{}", asked.id));
-    b.click("button.go");
-    b.phase("succeeded");
-    assert_eq!(asked.end().stdout, "still\n");
+    assert!(b.text(".gone").contains("No host accepts it any more"));
+    b.shot("7-removed");
+    assert!(!w.passkeys_on("host-a").contains("my-phone") && !w.passkeys_on("host-b").contains("my-phone"));
 }
 
 /// The hub restarts while the pages are open on the phone.
@@ -416,7 +421,7 @@ fn the_page_says_when_nobody_waits_any_more() {
     assert!(b.text(".title").contains("Cancelada"));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".actions button:not([hidden])" })), 0);
 
-    let terminal = Terminal::add(&w, "host-b");
+    let terminal = Terminal::another(&w, "host-b");
     b.open(&format!("/pair#{}", terminal.secret));
     drop(terminal);
     b.click("button.go");
@@ -431,4 +436,56 @@ fn the_page_says_when_nobody_waits_any_more() {
         b.click(".brand");
         b.act(json!({ "op": "waiting", "is": 0 }));
     }
+}
+
+/// Adding again a host that has the passkey: the page says that nothing changed, and nothing is notified.
+#[test]
+#[ignore = "needs the browser image"]
+fn adding_the_same_host_again_changes_nothing() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    let events = |b: &mut Browser| {
+        b.open("/");
+        b.act(json!({ "op": "elements", "at": ".event" }))
+    };
+    let before = events(&mut b);
+    let terminal = Terminal::another(&w, "host-a");
+    b.open(&format!("/pair#{}", terminal.secret));
+    b.click("button.go");
+    b.phase("known");
+    assert!(b.text("main").contains("no ha cambiado nada") && b.text(".title").contains("ya se fiaba de ti"));
+    assert!(terminal.end().1.contains("Nothing changed"));
+    assert_eq!(events(&mut b), before);
+    b.no_problems();
+}
+
+/// The colour says the state: the same in the list and on the page of the request, from the start to the end.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_colour_is_the_state_on_every_page() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let colour = |b: &mut Browser, at: &str| b.act(json!({ "op": "colour", "at": at })).as_str().unwrap().to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    let ends: [(&str, &[&str]); 4] =
+        [("denied", &["true"]), ("failed", &["false"]), ("succeeded", &["true"]), ("cancelled", &["true"])];
+    for (phase, command) in ends {
+        let mut asked = w.ask("host-a", &[&["--"], command].concat());
+        b.open("/");
+        let list = colour(&mut b, ".item.ask");
+        b.open(&format!("/r/{}", asked.id));
+        assert_eq!(colour(&mut b, "header.ask"), list, "waiting");
+        seen.insert(list);
+        match phase {
+            "denied" => w.deny(&asked.id),
+            "cancelled" => asked.child.kill().unwrap(),
+            _ => w.approve(&asked.id),
+        }
+        b.phase(phase);
+        b.shot(&format!("a-{phase}"));
+        assert!(seen.insert(colour(&mut b, "header.ask")), "{phase} looks like another state");
+        asked.child.wait().unwrap();
+    }
+    b.no_problems();
 }

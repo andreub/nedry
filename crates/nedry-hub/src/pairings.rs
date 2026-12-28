@@ -1,7 +1,7 @@
 //! A person with a passkey adds a host from the phone. The host shows a link with a secret, and the phone uses it to prove
 //! to the host where the keys come from, so this hub cannot put others in their place without changing the page itself.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -9,8 +9,8 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use nedry_approval::{Site, check_pairing};
 use nedry_core::{Paired, Pairing, unb64, valid_name};
-use serde::Serialize;
-use tokio::sync::Notify;
+use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
 
 use crate::history::What;
 use crate::hosts::{Known, token};
@@ -23,8 +23,8 @@ const MAX_OPEN: usize = 20;
 const LASTS: Duration = Duration::from_secs(900);
 /// The terminal asks for the answer all the time. After this silence, somebody closed it.
 const GONE: Duration = Duration::from_secs(10);
-/// How long the phone waits for the terminal to take the answer.
-const COLLECT: Duration = Duration::from_secs(5);
+/// How long the phone waits for the terminal to take the answer and say what it did.
+const DECIDE: Duration = Duration::from_secs(5);
 /// Anybody who reaches the hub can start one, so they do not ring more often than this.
 const QUIET: Duration = Duration::from_secs(5);
 
@@ -36,8 +36,10 @@ struct Open {
     /// Last time that the terminal asked.
     seen: Instant,
     answer: Option<Paired>,
-    /// The terminal has the answer.
-    collected: Arc<Notify>,
+    /// What the host did with the answer, for the phone that waits.
+    decided: Option<oneshot::Sender<Outcome>>,
+    /// The device where somebody said yes.
+    from: String,
 }
 
 impl Open {
@@ -45,6 +47,22 @@ impl Open {
     fn waits(&self) -> bool {
         self.answer.is_none() && self.since.elapsed() < LASTS && self.seen.elapsed() < GONE
     }
+}
+
+/// Only the host knows this, because it checks everything again.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    Added,
+    /// It trusted that passkey already.
+    Known,
+    Refused,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    outcome: Outcome,
 }
 
 #[derive(Default)]
@@ -107,7 +125,8 @@ pub async fn start(
         since: Instant::now(),
         seen: Instant::now(),
         answer: None,
-        collected: Arc::default(),
+        decided: None,
+        from: String::new(),
     });
     drop(open);
     hub.refresh();
@@ -167,7 +186,7 @@ pub async fn answer(
     let (origin, rp_id) = seen_by_the_browser(&headers);
     let site = Site { origin: &origin, rp_id: &rp_id };
     // A block, so that nothing is locked while it waits.
-    let (host, known, collected) = {
+    let outcome = {
         let mut open = lock(&hub.pairings.open);
         let found = open.iter_mut().find(|o| o.pairing.id == id && o.waits());
         let Some(o) = found else { return StatusCode::NOT_FOUND };
@@ -181,28 +200,57 @@ pub async fn answer(
         }
         paired.device = device;
         o.answer = Some(paired);
-        (o.pairing.host.clone(), o.known.clone(), o.collected.clone())
+        let (tell, outcome) = oneshot::channel();
+        o.decided = Some(tell);
+        o.from.clone_from(&here.name);
+        outcome
     };
-    // In its own task, because the phone may leave before the end and the host would be half in.
-    let work = tokio::spawn(async move {
-        if tokio::time::timeout(COLLECT, collected.notified()).await.is_err() {
-            // Nobody at the terminal any more: nothing was added anywhere.
+    match tokio::time::timeout(DECIDE, outcome).await {
+        Ok(Ok(Outcome::Added)) => StatusCode::OK,
+        Ok(Ok(Outcome::Known)) => StatusCode::ALREADY_REPORTED,
+        Ok(Ok(Outcome::Refused)) => StatusCode::UNPROCESSABLE_ENTITY,
+        // Nobody at the terminal any more: nothing was added anywhere.
+        _ => {
             lock(&hub.pairings.open).retain(|o| o.pairing.id != id);
             hub.refresh();
-            return StatusCode::GATEWAY_TIMEOUT;
+            StatusCode::GATEWAY_TIMEOUT
         }
+    }
+}
+
+/// The host has checked the answer and says what it did. Only then is it in: the phone may have left, and it does not matter.
+pub async fn outcome(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(Report { outcome }): Json<Report>,
+) -> StatusCode {
+    let Some(token) = token(&headers) else { return StatusCode::UNAUTHORIZED };
+    let (now, _) = hub.newcomer(token, peer).await;
+    let (host, known, device, tell) = {
+        let mut open = lock(&hub.pairings.open);
+        let found = open.iter_mut().find(|o| o.pairing.id == id && o.known == now && o.answer.is_some());
+        let Some(o) = found else { return StatusCode::NOT_FOUND };
+        let Some(tell) = o.decided.take() else { return StatusCode::CONFLICT };
+        (o.pairing.host.clone(), o.known.clone(), o.from.clone(), tell)
+    };
+    if outcome != Outcome::Refused {
         let what = match hub.hosts.welcome(&host, &known) {
-            Ok(true) => What::HostAdded,
-            Ok(false) => What::HostTrusts,
+            Ok(true) => Some(What::HostAdded),
+            Ok(false) => (outcome == Outcome::Added).then_some(What::HostTrusts),
             Err(e) => {
                 eprintln!("nedry-hub: {e}");
+                let _ = tell.send(Outcome::Refused);
                 return StatusCode::CONFLICT;
             }
         };
-        hub.note(what, &host, &here.name);
-        StatusCode::OK
-    });
-    work.await.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+        if let Some(what) = what {
+            hub.note(what, &host, &device);
+        }
+    }
+    let _ = tell.send(outcome);
+    StatusCode::OK
 }
 
 /// 202 means "not yet, ask again"; 410, that a newer link of the same host took its place; 404, that this hub does not
@@ -222,8 +270,5 @@ pub async fn result(
     }
     found.seen = Instant::now();
     let answer = found.answer.clone();
-    if answer.is_some() {
-        found.collected.notify_one();
-    }
     Ok((if answer.is_some() { StatusCode::OK } else { StatusCode::ACCEPTED }, Json(answer)))
 }

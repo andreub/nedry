@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::identity::{Device, Peer};
-use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, pairings, passkeys, push};
+use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, pairings, passkeys, push, removals};
 
 const MAX_FINISHED: usize = 20;
 const MAX_TEXT: usize = 200;
@@ -92,19 +92,15 @@ enum Screen {
         push_key: Option<String>,
         hosts: Vec<hosts::Shown>,
         passkeys: Vec<passkeys::Shown>,
+        /// Passkeys that some host has not forgotten yet.
+        removals: Vec<removals::Shown>,
     },
     /// Where this person creates a passkey.
-    Passkey {
-        passkeys: Vec<passkeys::Shown>,
-    },
+    Passkey { passkeys: Vec<passkeys::Shown> },
     /// Where this person adds a host. The secret of its link never gets here.
-    Pair {
-        passkeys: Vec<passkeys::Shown>,
-    },
+    Pair { passkeys: Vec<passkeys::Shown> },
     /// The device is not in `viewers`, or nobody knows who it is.
-    Stranger {
-        device: Option<Device>,
-    },
+    Stranger { device: Option<Device> },
 }
 
 impl Hub {
@@ -164,6 +160,7 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
                 push_key,
                 hosts: hub.known_hosts(),
                 passkeys: hub.passkeys.shown(),
+                removals: hub.removals.shown(),
             }))
         }
         Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Screen::Stranger { device }))).into_response(),

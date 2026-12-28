@@ -40,8 +40,8 @@ fn one_passkey_is_added_to_each_host_with_one_yes() {
     }
     // Again: it says so and changes nothing.
     let before = pinned(&w, "host-a");
-    let terminal = Terminal::add(&w, "host-a");
-    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    let terminal = Terminal::another(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 208);
     assert!(terminal.end().1.contains("already"));
     assert_eq!(pinned(&w, "host-a"), before);
 
@@ -50,7 +50,7 @@ fn one_passkey_is_added_to_each_host_with_one_yes() {
     w.start_hub();
     let other = SoftKey::new();
     assert_eq!(w.register(&other), 200);
-    let terminal = Terminal::add(&w, "host-a");
+    let terminal = Terminal::another(&w, "host-a");
     assert_eq!(w.pair(&terminal.secret, &other), 200);
     assert!(terminal.end().1.contains("my-phone-2"));
 }
@@ -99,7 +99,7 @@ fn the_history_says_who_came_in_and_from_where() {
     assert!(!page(&w, "/").contains(r#""what":"host-trusts""#), "one that was refused is not there");
     assert_eq!(w.pair(&terminal.secret, &w.key), 200);
     assert!(terminal.end().0);
-    assert_eq!(w.post(ORIGIN, "/api/v1/passkeys/remove", &serde_json::json!({ "id": w.key.id })), 200);
+    assert_eq!(w.forget(&w.key.id, &w.key), 200);
     let whole = |w: &World| {
         let text = page(w, "/");
         let at = |what: &str| text.find(&format!(r#""what":"{what}""#)).unwrap_or_else(|| panic!("{what}: {text}"));
@@ -175,9 +175,8 @@ fn the_hub_only_keeps_passkeys_that_work() {
     assert_eq!(add(ORIGIN, &NewPasskey { mldsa65: b64(&other.mldsa65_public()), ..good.clone() }), 400);
     assert_eq!(add(ORIGIN, &key.prove(nedry_core::PAIR_CONTEXT, NAME.as_bytes(), ORIGIN, NAME)), 400);
     assert_eq!((add(ORIGIN, &good), add(ORIGIN, &good)), (200, 409));
-    let remove = |origin: &str, id: &str| w.post(origin, "/api/v1/passkeys/remove", &serde_json::json!({ "id": id }));
-    assert_eq!((remove("https://evil.example", &key.id), remove(ORIGIN, "nothing")), (403, 404));
-    assert_eq!((remove(ORIGIN, &key.id), remove(ORIGIN, &key.id)), (200, 404));
+    assert_eq!((w.forget_as(&key.id, &key, 0, "https://evil.example"), w.forget("nothing", &key)), (403, 404));
+    assert_eq!((w.forget(&key.id, &key), w.forget(&key.id, &key)), (200, 404));
     let all = (0..21).map(|_| w.register(&SoftKey::new())).collect::<Vec<_>>();
     assert_eq!((all[19], all[20]), (200, 409));
 }
@@ -326,4 +325,196 @@ fn the_qr_code_on_the_terminal_is_the_link() {
     let grids = image.detect_grids();
     assert_eq!(grids.len(), 1);
     assert_eq!(grids[0].decode().unwrap().1, format!("{ORIGIN}/pair#{}", terminal.secret));
+}
+
+/// The same host again: the terminal says no, without a code. Nothing is told as if it had changed.
+#[test]
+fn a_host_is_added_only_once() {
+    let w = world();
+    let add = |options: &[&str]| {
+        let etc = w.dir.join("host-a");
+        let mut command = std::process::Command::new(binary("nedry"));
+        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]).args(options).output().unwrap()
+    };
+    let times = |what: &str| screen(&w, "/").matches(&format!(r#""what":"{what}""#)).count();
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    assert!(terminal.end().0);
+    let before = pinned(&w, "host-a");
+    let end = add(&[]);
+    let text = String::from_utf8_lossy(&end.stderr).into_owned();
+    assert!(!end.status.success() && end.stdout.is_empty(), "no code is shown");
+    assert!(text.contains("host-a is added already") && text.contains("my-phone") && text.contains("--another"), "{text}");
+    assert_eq!(screen(&w, "/api/v1/joining"), "[]");
+    // Asking for another one and using the same.
+    let terminal = Terminal::another(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 208);
+    assert!(terminal.end().1.contains("Nothing changed"));
+    assert_eq!((pinned(&w, "host-a"), times("host-trusts")), (before, 1));
+}
+
+/// Only the host that shows the code says what happened, and once.
+#[test]
+fn nobody_else_says_that_a_host_was_added() {
+    let w = world();
+    assert_eq!(w.register(&w.key), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    let path = format!("/api/v1/pairings/{}/outcome", Pairing::id_of(&unb64(&terminal.secret).unwrap()));
+    let say = |token: Option<String>| w.call(token, "POST", &path, br#"{"outcome":"added"}"#).0;
+    assert_eq!(say(None), 401);
+    assert_eq!(say(Some(w.token("host-b"))), 404);
+    assert_eq!(say(Some(w.token("host-a"))), 404, "not before the phone says yes");
+    assert!(!screen(&w, "/").contains(r#""what":"host-trusts""#));
+}
+
+/// An unlocked phone in other hands is not enough to remove a passkey.
+#[test]
+fn removing_a_passkey_needs_that_one_or_an_older_one() {
+    let w = world();
+    let (first, second, thief) = (SoftKey::new(), SoftKey::new(), SoftKey::new());
+    assert_eq!((w.register(&first), w.register(&second)), (200, 200));
+    let bare = |body: serde_json::Value| w.post(ORIGIN, "/api/v1/passkeys/remove", &body);
+    assert_eq!(bare(serde_json::json!({ "id": first.id })), 422, "without a signature");
+    assert_eq!(w.forget(&first.id, &thief), 403, "with one that is not here");
+    assert_eq!(w.register(&thief), 200);
+    assert_eq!((w.forget(&first.id, &thief), w.forget(&second.id, &thief)), (403, 403), "with a newer one");
+    // Everything is right but the signature: for something else, for another passkey, from another time, or of the thief
+    // with the public keys of the good one.
+    let file = std::fs::read(w.dir.join("data/passkeys.json")).unwrap();
+    let created = serde_json::from_slice::<serde_json::Value>(&file).unwrap()[0]["created_at"].as_u64().unwrap();
+    let order = |key: &SoftKey| removal(&first.id, created, key, ORIGIN, NAME);
+    let mut other_use = order(&first);
+    other_use.by = first.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME);
+    let mut other_target = order(&first);
+    other_target.by = removal(&second.id, created, &first, ORIGIN, NAME).by;
+    let mut other_time = order(&first);
+    other_time.by = removal(&first.id, created + 1, &first, ORIGIN, NAME).by;
+    let mut lie = order(&thief);
+    lie.by.assertion.credential_id = first.id.clone();
+    (lie.by.es256, lie.by.mldsa65) = (b64(&first.es256_public()), b64(&first.mldsa65_public()));
+    for forged in [&other_use, &other_target, &other_time, &lie] {
+        assert_eq!(w.post(ORIGIN, "/api/v1/passkeys/remove", forged), 403);
+    }
+    assert_eq!(w.forget_as(&first.id, &first, 1, ORIGIN), 403);
+    assert_eq!(screen(&w, "/settings").matches("\"fingerprint\"").count(), 3, "they are all there");
+    assert_eq!((w.forget(&thief.id, &second), w.forget(&second.id, &second), w.forget(&first.id, &first)), (200, 200, 200));
+}
+
+/// A lost one: from the terminal of the hub, and only its admin.
+#[test]
+fn the_admin_of_the_hub_removes_a_lost_passkey() {
+    use std::os::unix::process::CommandExt;
+    let w = world();
+    assert_eq!(w.register(&w.key), 200);
+    let run = |uid: u32, words: &[&str]| {
+        let mut c = std::process::Command::new(binary("nedry-hub"));
+        c.arg("passkey").args(words).env("NEDRY_HUB_CONFIG", w.dir.join("hub.yaml")).uid(uid).gid(uid);
+        let out = c.output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert!(!run(BOT, &["remove", &w.key.id]).0);
+    assert!(run(0, &["list"]).1.contains(&w.key.id));
+    assert!(!run(0, &["remove", "nothing"]).0);
+    assert!(run(0, &["remove", &w.key.id]).0);
+    assert!(run(0, &["list"]).1.contains("no passkeys"));
+    assert!(screen(&w, "/").contains(r#""what":"passkey-removed","name":"my-phone""#));
+}
+
+/// One signature takes a passkey away from the hub and from every host, also from the ones that are off at that moment.
+#[test]
+fn a_removed_passkey_stops_working_on_every_host() {
+    let mut w = world();
+    let second = SoftKey::new();
+    assert_eq!((w.register(&w.key), w.register(&second)), (200, 200));
+    for host in ["host-a", "host-b"] {
+        for key in [&w.key, &second] {
+            let terminal = Terminal::another(&w, host);
+            assert_eq!(w.pair(&terminal.secret, key), 200);
+            assert!(terminal.end().0);
+        }
+    }
+    let waiting = w.ask("host-a", &["--", "touch", &w.dir.join("mark").display().to_string()]);
+    let late = w.sign(&waiting.id);
+    w.stop_host("host-b");
+    assert_eq!(w.forget(&w.key.id, &second), 403, "the newer one cannot");
+    assert_eq!(w.forget(&w.key.id, &w.key), 200);
+    assert!(!pinned(&w, "host-a").contains(&w.key.id) && pinned(&w, "host-a").contains(&second.id));
+    assert!(pinned(&w, "host-b").contains(&w.key.id));
+    assert!(screen(&w, "/settings").contains(r#""waiting":["host-b"],"refused":[]"#));
+    // What was waiting cannot be approved with it any more.
+    assert_eq!(w.answer(&waiting.id, &late), 200);
+    assert_ne!(waiting.end().code, 0);
+    assert!(!w.dir.join("mark").exists());
+
+    // The hub remembers it, and the host does it when it comes back.
+    w.stop_hub();
+    w.start_hub();
+    w.start_host("host-b");
+    let start = std::time::Instant::now();
+    while pinned(&w, "host-b").contains(&w.key.id) || !screen(&w, "/settings").contains(r#""removals":[]"#) {
+        assert!(start.elapsed() < Duration::from_secs(8), "host-b did not forget it");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(pinned(&w, "host-b").contains(&second.id));
+    // The last one too. Then the terminal adds a new one, without asking for "another".
+    assert_eq!(w.forget(&second.id, &second), 200);
+    assert_eq!((pinned(&w, "host-a").matches("name:").count(), pinned(&w, "host-b").matches("name:").count()), (0, 0));
+    let third = SoftKey::new();
+    assert_eq!(w.register(&third), 200);
+    let terminal = Terminal::add(&w, "host-a");
+    assert_eq!(w.pair(&terminal.secret, &third), 200);
+    assert!(terminal.end().0);
+}
+
+/// A hacked hub sends orders to remove passkeys. The host only obeys the signature of a key that it has.
+#[test]
+fn a_host_does_not_believe_the_hub_about_removals() {
+    let mut w = world();
+    let (second, thief) = (SoftKey::new(), SoftKey::new());
+    assert_eq!((w.register(&w.key), w.register(&second)), (200, 200));
+    for key in [&w.key, &second] {
+        let terminal = Terminal::another(&w, "host-a");
+        assert_eq!(w.pair(&terminal.secret, key), 200);
+        assert!(terminal.end().0);
+    }
+    let good = |id: &str, key: &SoftKey| removal(id, 7, key, ORIGIN, NAME);
+    let mut lie = good(&w.key.id, &thief);
+    lie.by.assertion.credential_id = w.key.id.clone();
+    let mut keys_too = lie.clone();
+    (keys_too.by.es256, keys_too.by.mldsa65) = (b64(&w.key.es256_public()), b64(&w.key.mldsa65_public()));
+    let mut other_target = good(&second.id, &second);
+    other_target.id = w.key.id.clone();
+    let mut other_time = good(&w.key.id, &w.key);
+    other_time.created_at = 8;
+    let cases = [
+        ("a key that is not here", good(&w.key.id, &thief)),
+        ("the ID of the good one", lie),
+        ("its public keys too", keys_too),
+        ("a newer one", good(&w.key.id, &second)),
+        ("signed for another passkey", other_target),
+        ("signed with another time", other_time),
+        ("signed for another hub", removal(&w.key.id, 7, &w.key, "https://evil.example", "evil.example")),
+    ];
+    let before = pinned(&w, "host-a");
+    let send = |w: &mut World, removal: &nedry_core::Removal| {
+        w.stop_hub();
+        let all = serde_json::json!([{ "removal": removal, "device": "x", "hosts": { "host-a": false } }]);
+        std::fs::write(w.dir.join("data/removals.json"), all.to_string()).unwrap();
+        w.start_hub();
+        let start = std::time::Instant::now();
+        while screen(w, "/settings").contains(r#""waiting":["host-a"]"#) {
+            assert!(start.elapsed() < Duration::from_secs(8), "no answer from the host");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    for (name, removal) in &cases {
+        send(&mut w, removal);
+        assert_eq!(pinned(&w, "host-a"), before, "{name}");
+        assert!(screen(&w, "/settings").contains(r#""refused":["host-a"]"#), "{name}");
+    }
+    // And the same way with a good one, to know that the others arrived.
+    let order = good(&second.id, &w.key);
+    send(&mut w, &order);
+    assert!(!pinned(&w, "host-a").contains(&second.id) && pinned(&w, "host-a").contains(&w.key.id));
 }

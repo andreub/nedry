@@ -1,11 +1,8 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
 import { refreshPush } from './settings.js';
-import { card, command, el, follow, safe, section, small, bar, title } from './ui.js';
+import { TONE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
-// Orange: waiting. Green: approved. Red: denied, or an answer that is not valid. Black: the command failed. White: expired.
-// What was cancelled or removed is grey.
-const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', lost: 'broke', expired: 'late', running: 'yes' };
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
 function row(item) {

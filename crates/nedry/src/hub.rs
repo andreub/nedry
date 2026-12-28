@@ -6,7 +6,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage};
+use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, Removal};
 use nedry_http::{Client, Connection};
 
 use crate::limiter::lock;
@@ -88,15 +88,15 @@ impl Hub {
         let _ = self.reports.send(Report { id: id.to_owned(), state, exit });
     }
 
-    /// Receives answers for ever.
-    pub fn listen(&self) {
+    /// Receives answers for ever. `forget` checks and does the removal of a passkey, and says if it is not here any more.
+    pub fn listen(&self, forget: &dyn Fn(&Removal) -> bool) {
         let mut wait = Duration::from_millis(100);
         let mut told = false;
         // The same error is written once, or a hub that is down for a day would fill the log.
         let mut last = String::new();
         let mut started = true;
         loop {
-            match self.listen_once(&mut started) {
+            match self.listen_once(&mut started, forget) {
                 Ok(()) => {
                     wait = Duration::from_millis(100);
                     last.clear();
@@ -132,7 +132,7 @@ impl Hub {
 
     /// `Ok` if the stream worked for a while and then ended.
     /// `started` is true until the hub knows that this process is new, and that what it had before is over.
-    fn listen_once(&self, started: &mut bool) -> Result<()> {
+    fn listen_once(&self, started: &mut bool, forget: &dyn Fn(&Removal) -> bool) -> Result<()> {
         let path = if *started { "/api/v1/stream?started=true" } else { "/api/v1/stream" };
         let mut stream = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
         *started = false;
@@ -150,6 +150,11 @@ impl Hub {
             let (id, answer) = match serde_json::from_str(&line) {
                 Ok(HubMessage::Assertion { id, assertion }) => (id, Answer::Assertion(Box::new(assertion))),
                 Ok(HubMessage::Denied { id }) => (id, Answer::Denied),
+                Ok(HubMessage::Forget { removal }) => {
+                    let body = serde_json::json!({ "id": removal.id, "done": forget(&removal) }).to_string();
+                    post(&self.client, &self.sending, "/api/v1/passkeys/forgotten", &[], body.as_bytes())?;
+                    continue;
+                }
                 Err(_) => continue,
             };
             // Removing it here means that only the first answer counts.

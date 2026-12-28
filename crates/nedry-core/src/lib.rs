@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
+pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const REQUEST_SECONDS: u64 = 300;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -361,12 +362,32 @@ pub fn valid_name(word: &str) -> bool {
     word.len() <= 40 && word.starts_with(|c: char| c.is_ascii_lowercase()) && word.chars().all(ok)
 }
 
+/// Somebody removes a passkey: from the hub, and from every host that trusts it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    /// The passkey that goes.
+    pub id: String,
+    /// When it was created on the hub, so that an old signature is good for nothing there if it comes back.
+    pub created_at: u64,
+    /// The passkey that says so: the same one, or an older one.
+    pub by: NewPasskey,
+}
+
+impl Removal {
+    /// The bytes that the passkey signs.
+    pub fn text(&self, hub: &str) -> String {
+        [hub, &self.id, &self.created_at.to_string()].join("\n")
+    }
+}
+
 /// What the hub sends to a host through its stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HubMessage {
     Assertion { id: String, assertion: Assertion },
     Denied { id: String },
+    Forget { removal: Removal },
 }
 
 /// What the daemon sends to the CLI, one JSON object per line.

@@ -1,5 +1,4 @@
 // Building blocks of the pages. Text only enters as text nodes: everything in a request is hostile.
-import { sha256 } from './sign.js';
 import { T } from './texts.js';
 
 export function el(tag, attributes = {}, ...children) {
@@ -31,10 +30,9 @@ export const section = (title, ...children) => el('section', {}, el('h2', {}, ..
 export const small = (...children) => el('p', { class: 'small' }, ...children);
 export const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '' });
 
-export async function hostColour(name) {
-  const [a, b] = await sha256(new TextEncoder().encode(name));
-  return `oklch(42% 0.11 ${Math.round((a * 256 + b) / 65536 * 360)})`;
-}
+// The colour is the state, and the same on every page. Orange: waiting. Green: approved. Red: denied, or an answer that is
+// not valid. Black: the command failed. White: expired. What was cancelled or removed is grey.
+export const TONE = { pending: 'wait', answered: 'yes', running: 'yes', succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', lost: 'broke', expired: 'late', cancelled: 'off' };
 
 function slidersIcon() {
   const svg = (tag, attributes) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attributes)) n.setAttribute(k, v); return n; };

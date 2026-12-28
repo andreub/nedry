@@ -1,6 +1,6 @@
 import { T, spanish } from './texts.js';
 import { NoPrf, challenge, hex, sign, unb64 } from './sign.js';
-import { card, command, el, follow, hostColour, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
+import { TONE, card, command, el, follow, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
 import { settingsPage } from './settings.js';
@@ -44,7 +44,6 @@ async function approvalPage() {
     el('p', { class: 'who' }, el('strong', {}, ...safe(r.requester.name)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
     steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
     el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
-  header.style.setProperty('--host', await hostColour(r.host));
   app.replaceChildren(bar(top), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
     ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
     el('div', { class: 'actions' }, approve, deny), status, help);
@@ -55,6 +54,7 @@ async function approvalPage() {
   const show = (s) => {
     phase = s.phase;
     document.body.dataset.phase = phase;
+    header.className = `ask ${TONE[phase]}`;
     if (phase === 'pending') return;
     help.hidden = true;
     // The top says it too: on a finished request it must not look as if an answer were missing.
@@ -64,8 +64,7 @@ async function approvalPage() {
     lock(true);
     help.hidden = true;
     approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);
-    const bad = ['failed', 'rejected', 'expired', 'lost'].includes(phase);
-    say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), bad ? 'bad' : phase === 'succeeded' ? 'good' : '');
+    say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), { yes: 'good', no: 'bad' }[TONE[phase]]);
   };
   const refused = (statusCode) => { lock(statusCode === 409); say({ 409: T.already, 503: T.offline, 404: T.gone }[statusCode] ?? T.failedSend, 'bad'); };
   const send = async (work) => {
@@ -88,7 +87,7 @@ async function approvalPage() {
   // Only for display: the host decides with its own clock.
   const tick = () => {
     const left = Math.max(0, r.expires_at - Math.floor(Date.now() / 1000));
-    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} ${T.left}` : T.expiredNow;
+    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.expiredNow;
   };
   tick(); setInterval(tick, 1000);
   show(data);

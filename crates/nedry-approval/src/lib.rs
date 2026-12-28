@@ -3,7 +3,8 @@
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
-    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, NewPasskey, PAIR_CONTEXT, PendingRequest, Request, challenge, sha256, unb64,
+    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, FORGET_CONTEXT, NewPasskey, PAIR_CONTEXT, PendingRequest, Removal, Request,
+    challenge, sha256, unb64,
 };
 use serde::Deserialize;
 
@@ -125,6 +126,11 @@ pub fn check_passkey(answer: &NewPasskey, site: &Site) -> Result<PinnedKey, Reje
 /// Checks the passkey of somebody who adds a host, over the text of that pairing.
 pub fn check_pairing(text: &str, answer: &NewPasskey, approver: &str, site: &Site) -> Result<PinnedKey, Reject> {
     self_signed(PAIR_CONTEXT, text.as_bytes(), answer, approver, site)
+}
+
+/// Checks the signatures of somebody who removes a passkey. Who may do it is for the caller to say.
+pub fn check_removal(removal: &Removal, site: &Site) -> Result<PinnedKey, Reject> {
+    self_signed(FORGET_CONTEXT, removal.text(site.rp_id).as_bytes(), &removal.by, "", site)
 }
 
 /// Both signatures, with the keys that come next to them.

@@ -9,6 +9,7 @@ mod page;
 mod pairings;
 mod passkeys;
 mod push;
+mod removals;
 mod tailscale;
 
 use std::collections::BTreeMap;
@@ -120,6 +121,7 @@ struct Hub {
     page: page::Page,
     hosts: hosts::Hosts,
     passkeys: passkeys::Passkeys,
+    removals: removals::Removals,
     pairings: pairings::Pairings,
     history: history::History,
     requests: Mutex<BTreeMap<String, Entry>>,
@@ -287,6 +289,7 @@ async fn stream(
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     lock(&hub.streams).insert(host.clone(), tx.clone());
+    hub.removals.send(&host, &tx);
     tokio::spawn(async move {
         // A host that was removed loses its stream too.
         while hub.hosts.is(&host, &known) && tx.send(Bytes::from_static(b"\n")).await.is_ok() {
@@ -389,12 +392,15 @@ impl axum::serve::Listener for Tls {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
-    let order = args.first().is_some_and(|a| a == "host");
+    let order = args.first().is_some_and(|a| a == "host" || a == "passkey");
     let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };
     let config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
     if order {
         let data = config.data.ok_or("hub.yaml has no `data` folder")?;
-        std::process::exit(hosts::command(&data, args.get(1..).unwrap_or_default()));
+        std::process::exit(hosts::command(
+            &data,
+            args.get(usize::from(args.first().is_some_and(|a| a == "host"))..).unwrap_or_default(),
+        ));
     }
     let certificate = certificate::Certificate::load(config.certificate).await?;
     let push = config
@@ -405,6 +411,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         page: page::Page::new(),
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
+        removals: removals::Removals::load(config.data.as_deref())?,
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
         requests: Mutex::default(),
@@ -428,6 +435,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/ping", post(ping))
         .route("/api/v1/passkeys", post(passkeys::add))
         .route("/api/v1/passkeys/remove", post(passkeys::remove))
+        .route("/api/v1/passkeys/forgotten", post(removals::report))
         .route("/r/{id}", get(request_page))
         .route("/r/{id}/stream", get(follow))
         .route("/passkey", get(list::passkey))
@@ -435,6 +443,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/pairings", post(pairings::start))
         .route("/api/v1/pairings/{id}", get(pairings::show).post(pairings::answer))
         .route("/api/v1/pairings/{id}/answer", get(pairings::result))
+        .route("/api/v1/pairings/{id}/outcome", post(pairings::outcome))
         .route("/", get(list::home))
         .route("/api/v1/list/stream", get(list::follow))
         .route("/api/v1/push/{action}", post(list::push))

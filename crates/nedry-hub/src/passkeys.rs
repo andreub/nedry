@@ -8,15 +8,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use nedry_approval::{Site, check_passkey};
-use nedry_core::{NewPasskey, fingerprint, unb64};
+use nedry_approval::{Site, check_passkey, check_removal};
+use nedry_core::{NewPasskey, Removal, fingerprint, unb64};
 use serde::{Deserialize, Serialize};
 
 use crate::history::What;
 use crate::identity::Peer;
 use crate::list::from_our_page;
 use crate::push::write_private;
-use crate::{Shared, lock};
+use crate::{Hub, Shared, lock, removals};
 
 const MAX_PASSKEYS: usize = 20;
 
@@ -129,31 +129,65 @@ pub async fn add(
     status
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Which {
-    id: String,
-}
-
-/// New hosts will not see it. The ones that trust it already go on until their admin removes it there.
+/// Removes it here, and asks every host to forget it. Answers with the hosts that have not done it.
+///
+/// It needs the signature of that passkey, or of an older one. With any other, somebody with an unlocked phone could create
+/// theirs and remove the good one with it. The text has the time of creation, so an old signature is good for nothing if
+/// the same passkey comes back.
 pub async fn remove(
     State(hub): Shared,
     ConnectInfo(peer): ConnectInfo<Peer>,
     headers: HeaderMap,
-    Json(Which { id }): Json<Which>,
-) -> StatusCode {
+    Json(removal): Json<Removal>,
+) -> Result<Json<Vec<removals::Shown>>, StatusCode> {
     if !from_our_page(&headers) {
-        return StatusCode::FORBIDDEN;
+        return Err(StatusCode::FORBIDDEN);
     }
-    let Ok(here) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
-    let name = hub.passkeys.find(&id).map(|(device, _)| device).unwrap_or_default();
+    let Ok(here) = hub.viewer(peer).await else { return Err(StatusCode::FORBIDDEN) };
+    let (origin, rp_id) = seen_by_the_browser(&headers);
+    let (id, by) = (&removal.id, &removal.by);
+    let mut name = String::new();
     let status = hub.passkeys.change(|all| {
-        let before = all.len();
-        all.retain(|s| s.passkey.assertion.credential_id != id);
-        if all.len() == before { Err(StatusCode::NOT_FOUND) } else { Ok(()) }
+        let place = |id: &str| all.iter().position(|s| s.passkey.assertion.credential_id == id);
+        let target = place(id).ok_or(StatusCode::NOT_FOUND)?;
+        let signer = place(&by.assertion.credential_id).filter(|s| *s <= target).ok_or(StatusCode::FORBIDDEN)?;
+        let (Some(target), Some(signer)) = (all.get(target), all.get(signer)) else { return Err(StatusCode::NOT_FOUND) };
+        let same_keys = (&signer.passkey.es256, &signer.passkey.mldsa65) == (&by.es256, &by.mldsa65);
+        let site = Site { origin: &origin, rp_id: &rp_id };
+        if !same_keys || target.created_at != removal.created_at || check_removal(&removal, &site).is_err() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        name.clone_from(&target.device);
+        all.retain(|s| s.passkey.assertion.credential_id != *id);
+        Ok(())
     });
-    if status == StatusCode::OK {
-        hub.note(What::PasskeyRemoved, &name, &here.name);
+    if status != StatusCode::OK {
+        return Err(status);
     }
-    status
+    hub.note(What::PasskeyRemoved, &name, &here.name);
+    // In its own task, so that it goes on if the phone leaves.
+    let work = tokio::spawn(async move { hub.forget_everywhere(removal, name).await });
+    work.await.map(Json).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+impl Hub {
+    /// For the terminal of the hub.
+    pub fn list_passkeys(&self) -> String {
+        let lines: Vec<_> = self.passkeys.shown().iter().map(|p| format!("{}  {}  {}", p.device, p.fingerprint, p.id)).collect();
+        if lines.is_empty() { "no passkeys yet".into() } else { lines.join("\n") }
+    }
+
+    /// A lost one, when nobody can sign any more. Whoever has this terminal can change the hub anyway.
+    pub fn drop_passkey(&self, id: &str) -> Result<String, String> {
+        let (name, _) = self.passkeys.find(id).ok_or("no passkey with that ID: see nedry-hub passkey list")?;
+        let status = self.passkeys.change(|all| {
+            all.retain(|s| s.passkey.assertion.credential_id != id);
+            Ok(())
+        });
+        if status != StatusCode::OK {
+            return Err("it could not be saved: see the log of the hub".into());
+        }
+        self.note(What::PasskeyRemoved, &name, "");
+        Ok(format!("The passkey of {name} was removed here. Remove it also on each host: nedry approver remove NAME DEVICE"))
+    }
 }

@@ -132,6 +132,7 @@ fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
     w.deny(&asked.id);
     asked.end();
     // A host that shows its QR code rings too, and the secret of the link is nowhere in the hub.
+    std::fs::write(w.dir.join("host-a/approvers.yaml"), "{}\n").unwrap();
     let terminal = Terminal::add(&w, "host-a");
     assert!(platform.wait(3).remove(2).0.contains("TTL: 900\r\n"));
     let joining = || w.call(None, "GET", "/api/v1/joining", b"");

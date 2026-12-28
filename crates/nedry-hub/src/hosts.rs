@@ -157,7 +157,7 @@ impl Hosts {
 /// What the settings show.
 #[derive(Serialize)]
 pub struct Shown {
-    name: String,
+    pub name: String,
     connected: bool,
 }
 
@@ -239,9 +239,12 @@ pub fn admin(hub: Arc<Hub>, data: &Path) -> std::io::Result<()> {
                 }
                 ["remove", name] => hub.hosts.remove(name).inspect(|_| {
                     lock(&hub.streams).remove(*name);
+                    hub.removals.without(name);
                     hub.hosts.removed.notify_waiters();
                     hub.note(What::HostRemoved, name, "");
                 }),
+                ["passkey", "list"] => Ok(hub.list_passkeys()),
+                ["passkey", "remove", id] => hub.drop_passkey(id),
                 _ => Err(USAGE.into()),
             };
             let text = match answer {
@@ -258,9 +261,11 @@ const USAGE: &str = "\
 nedry-hub host list
 nedry-hub host accept NAME CODE      CODE as `nedry host` shows it on that host
 nedry-hub host remove NAME
+nedry-hub passkey list
+nedry-hub passkey remove ID          for a lost one; otherwise use the settings page
 The configuration is NEDRY_HUB_CONFIG, or /etc/nedry-hub/hub.yaml";
 
-/// `nedry-hub host …`, next to the running hub.
+/// `nedry-hub host …` and `nedry-hub passkey …`, next to the running hub.
 pub fn command(data: &Path, words: &[String]) -> i32 {
     if words.is_empty() {
         eprintln!("{USAGE}");

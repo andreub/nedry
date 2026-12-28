@@ -68,32 +68,52 @@ export async function pairPage(app, { passkeys }) {
     const sent = await post(`/api/v1/pairings/${p.id}`, { passkey, mac });
     if (sent.status === 504 || sent.status === 404) { say(T.nobodyThere, 'bad'); button.hidden = true; return; }
     if (sent.status === 409) { say(T.nameTaken, 'bad'); return; }
+    if (sent.status === 422) { say(T.hostRefused, 'bad'); button.hidden = true; return; }
     await checked(sent);
-    document.body.dataset.phase = 'added';
+    const same = sent.status === 208;
+    document.body.dataset.phase = same ? 'known' : 'added';
     history.replaceState(null, '', '/pair');
-    about.replaceChildren(el('p', {}, T.addedNext));
-    heading.replaceChildren(...safe(p.host), ` ${T.added}`);
+    about.replaceChildren(el('p', {}, same ? T.knownNext : T.addedNext));
+    heading.replaceChildren(...safe(p.host), ` ${same ? T.known : T.added}`);
     actions.replaceChildren(el('a', { class: 'go button', href: '/' }, T.all));
     say('');
   });
 }
 
+/** The hosts that still have to forget a passkey that was removed. */
+const leftOver = ({ device, waiting, refused }) => card('', el('p', {}, el('strong', {}, ...safe(device)), ` ${T.removed}.`),
+  ...(waiting.length ? [small(`${T.stillOn} `, ...safe(waiting.join(', ')), `. ${T.whenBack}`)] : []),
+  ...(refused.length ? [small(`${T.byHand} `, ...safe(refused.join(', ')), ': sudo nedry approver list')] : []));
+
 /** For the settings. */
-export function passkeyList(passkeys) {
+export function passkeyList(passkeys, removals) {
   const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(spanish ? 'es' : 'en', { dateStyle: 'medium' });
+  const left = el('div', { class: 'left' }, ...removals.map(leftOver)), done = small('');
+  done.setAttribute('role', 'status');
+  done.classList.add('gone');
   const rows = passkeys.map((p) => {
     const remove = el('button', { class: 'no plain', type: 'button' }, T.remove), say = small('');
     say.setAttribute('role', 'status');
     const row = card('passkey', el('p', {}, ...safe(p.device), `, ${day(p.created_at)}`), small(p.fingerprint), remove, say);
-    // Two taps, because it cannot be put back.
     remove.onclick = () => {
-      remove.textContent = T.removeSure; say.textContent = T.removeMeans;
+      remove.textContent = T.removeSure; say.textContent = `${T.removeMeans}${document.querySelectorAll('.passkey').length === 1 ? ` ${T.removeLast}` : ''}`;
       remove.onclick = async () => {
-        remove.disabled = true;
-        try { await checked(await post('/api/v1/passkeys/remove', { id: p.id })); row.remove(); } catch { remove.disabled = false; say.textContent = T.failedSend; }
+        remove.disabled = true; say.textContent = T.signing;
+        try {
+          // This passkey or an older one, so that nobody can create theirs and remove yours with it.
+          const able = passkeys.slice(0, passkeys.indexOf(p) + 1);
+          const { assertion, mldsa65Public } = await sign('nedry/v1/forget', text.encode([location.hostname, p.id, p.created_at].join('\n')), able.map((k) => k.id));
+          const by = { es256: able.find((k) => k.id === assertion.credential_id).es256, mldsa65: b64(mldsa65Public), assertion };
+          const answer = await post('/api/v1/passkeys/remove', { id: p.id, created_at: p.created_at, by });
+          await checked(answer);
+          const still = await answer.json();
+          left.replaceChildren(...still.map(leftOver));
+          done.replaceChildren(...(still.length ? [] : [...safe(p.device), ` ${T.removed}. ${T.everywhere}`]));
+          row.remove();
+        } catch (e) { remove.disabled = false; say.textContent = explain(e); }
       };
     };
     return row;
   });
-  return section(T.passkeys, ...(rows.length ? rows : [small(T.noPasskeys)]), el('a', { class: 'more', href: '/passkey' }, rows.length ? T.another : T.create));
+  return section(T.passkeys, ...(rows.length ? rows : [small(T.noPasskeys)]), done, left, el('a', { class: 'more', href: '/passkey' }, rows.length ? T.another : T.create));
 }
