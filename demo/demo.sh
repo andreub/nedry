@@ -100,7 +100,10 @@ new() {
 
 ask() {
   host=$1; shift
-  docker exec -u bot -w / "nedry-demo-$host" nedry run "$@"
+  # With a terminal, Ctrl+C reaches the program inside, which cancels the request.
+  tty=; if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+  # shellcheck disable=SC2086 # empty means no option
+  docker exec $tty -u bot -w / "nedry-demo-$host" nedry run "$@"
 }
 
 telegram() {

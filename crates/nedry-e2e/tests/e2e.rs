@@ -249,9 +249,25 @@ fn if_the_requester_leaves_a_late_approval_does_nothing() {
     asked.child.kill().unwrap();
     asked.child.wait().unwrap();
     settle();
-    assert_eq!(w.look(&asked.id).0, "denied");
+    assert_eq!(w.look(&asked.id).0, "cancelled");
     assert_eq!(w.answer(&asked.id, &answer), 409);
     settle();
+    assert!(!w.dir.join("mark").exists());
+}
+
+/// A cut `ssh` or `docker exec` without a terminal: the program gets no signal, only its output closes.
+#[test]
+fn it_is_cancelled_too_if_only_the_output_closes() {
+    let w = World::new();
+    let mut asked = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let answer = w.sign(&asked.id);
+    settle();
+    assert_eq!(w.look(&asked.id).0, "pending");
+    drop(asked.child.stdout.take().unwrap());
+    settle();
+    assert_eq!(w.look(&asked.id).0, "cancelled");
+    assert_eq!(w.answer(&asked.id, &answer), 409);
+    assert_eq!(asked.child.wait().unwrap().code(), Some(120));
     assert!(!w.dir.join("mark").exists());
 }
 

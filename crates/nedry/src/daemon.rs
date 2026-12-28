@@ -26,6 +26,7 @@ use crate::runner;
 
 const MAX_CONNECTIONS: usize = 8;
 const BAD_APPROVAL: &str = "the approval did not verify";
+const CANCELLED: &str = "cancelled";
 
 struct Daemon {
     dir: PathBuf,
@@ -205,6 +206,7 @@ impl Daemon {
             Ok(job) => job,
             Err((exit, why)) => {
                 let (state, kind) = match exit {
+                    EXIT_DENIED if why == CANCELLED => ("cancelled", EventKind::Denied),
                     EXIT_DENIED => ("denied", EventKind::Denied),
                     EXIT_EXPIRED => ("expired", EventKind::Expired),
                     _ if why == BAD_APPROVAL => ("rejected", EventKind::Rejected),
@@ -271,7 +273,7 @@ impl Daemon {
     fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<AuthorizedRequest, Stop> {
         let assertion = match answer {
             Answer::Assertion(a) => a,
-            Answer::Cancelled => return Err((EXIT_DENIED, "cancelled".into())),
+            Answer::Cancelled => return Err((EXIT_DENIED, CANCELLED.into())),
             Answer::Denied => {
                 self.limiter.denied(&who.name, &self.config.limits, Instant::now());
                 return Err((EXIT_DENIED, "denied".into()));

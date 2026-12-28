@@ -72,6 +72,8 @@ enum Phase {
     Answered,
     Running,
     Denied,
+    /// The program that asked left before there was an answer.
+    Cancelled,
     Expired,
     Rejected,
     Succeeded,

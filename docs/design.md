@@ -170,7 +170,7 @@ States:
 | `running` | `succeeded`, `failed`, `timed_out` | the command |
 
 - `nedryd` keeps the authoritative state. The hub's copy is only for display.
-- A request lives **5 minutes**. If the CLI disconnects while it is pending, it is cancelled: nobody should approve something
+- A request lives **5 minutes**. If the CLI disconnects while it is pending, or its output closes (a cut `ssh` without a terminal sends no signal), it is cancelled: nobody should approve something
   that no one is waiting for. Once running, it finishes even if the CLI leaves.
 - Pending requests live in memory. A restart of `nedryd` drops them, and a late approval then matches nothing.
 
@@ -1027,7 +1027,7 @@ keys only if both signatures are good.
 Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one, which
 only stops it from adding more hosts. To take it away from a host: `sudo nedry approver remove NAME DEVICE` there, with immediate effect.
 
-The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. In the list the colour is the state: orange waits, green was approved, red was denied, black failed, white expired. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
+The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. In the list the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
 ### Releases
 

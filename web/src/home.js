@@ -4,7 +4,7 @@ import { refreshPush } from './settings.js';
 import { card, command, el, safe, section, small, bar, title } from './ui.js';
 
 // Orange: waiting. Green: approved. Red: denied, or an answer that is not valid. Black: the command failed. White: expired.
-// What was removed is grey.
+// What was cancelled or removed is grey.
 const TONE = { succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', expired: 'late', running: 'yes' };
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 
