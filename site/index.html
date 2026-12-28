@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="color-scheme" content="dark">
-<title>Nedry: approve root commands from your phone</title>
-<meta name="description" content="Nedry is a prototype gatekeeper for root commands. A program without privileges asks, you read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
+<title>Nedry: approve privileged commands from your phone</title>
+<meta name="description" content="Nedry is a prototype gatekeeper for privileged commands. A program without privileges asks, you read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
 <link rel="canonical" href="https://andreub.github.io/nedry/">
 <link rel="alternate" hreflang="en" href="https://andreub.github.io/nedry/">
 <link rel="alternate" hreflang="es" href="https://andreub.github.io/nedry/es/">
 <link rel="alternate" hreflang="x-default" href="https://andreub.github.io/nedry/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Nedry">
-<meta property="og:title" content="Nedry: approve root commands from your phone">
-<meta property="og:description" content="A prototype gatekeeper for root commands. You read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
+<meta property="og:title" content="Nedry: approve privileged commands from your phone">
+<meta property="og:description" content="A prototype gatekeeper for privileged commands. You read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
 <meta property="og:url" content="https://andreub.github.io/nedry/">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="es_ES">
@@ -38,8 +38,8 @@
     <img class="hero-logo" src="assets/nedry-logo.svg" width="112" height="112" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone">
     <h1 id="title" class="wordmark">NEDRY</h1>
   </div>
-  <p class="tagline">approve root commands from your phone.</p>
-  <p class="lead">Nedry is a <mark>gatekeeper</mark> for root commands. A program without privileges, such as an AI agent, asks to run something as root. You read the <mark>exact command</mark> on your phone and approve it with your <mark>face or finger</mark>. Only then does the host run it, <mark>once</mark>.</p>
+  <p class="tagline">approve privileged commands from your phone.</p>
+  <p class="lead">Nedry is a <mark>gatekeeper</mark> for privileged commands. A program without privileges, such as an AI agent, asks to run something that it is not allowed to do alone. You read the <mark>exact command</mark> on your phone and approve it with your <mark>face or finger</mark>. Only then does the host run it, <mark>once</mark>.</p>
   <p class="warning">prototype. nobody has audited it. do not trust it with anything important yet.</p>
 
   <div class="tabs-block">
@@ -83,7 +83,7 @@
 <section class="block wrap" id="decide" aria-labelledby="h-decide">
   <aside>
     <h2 id="h-decide">you decide</h2>
-    <p>An agent asks for a root command. You see exactly what will run, and you decide.</p>
+    <p>An agent asks for a privileged command. You see exactly what will run, and you decide.</p>
     <p>This is a simulation. Nothing here runs on your machine.</p>
   </aside>
   <div class="main">
