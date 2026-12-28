@@ -70,7 +70,7 @@ struct Item {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Home {
+enum Screen {
     Home {
         items: Vec<Item>,
         push_key: Option<String>,
@@ -111,9 +111,9 @@ pub async fn home(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> R
     match hub.viewer(peer).await {
         Ok(_) => {
             let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
-            hub.page.render(Some(&Home::Home { items: hub.items(), push_key }))
+            hub.page.render(Some(&Screen::Home { items: hub.items(), push_key }))
         }
-        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Home::Stranger { device }))).into_response(),
+        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Screen::Stranger { device }))).into_response(),
     }
 }
 
@@ -131,9 +131,9 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
     match hub.viewer(peer).await {
         Ok(device) => {
             let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
-            hub.page.render(Some(&Home::Settings { device, push_key }))
+            hub.page.render(Some(&Screen::Settings { device, push_key }))
         }
-        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Home::Stranger { device }))).into_response(),
+        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Screen::Stranger { device }))).into_response(),
     }
 }
 

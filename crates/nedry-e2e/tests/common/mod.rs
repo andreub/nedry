@@ -189,7 +189,7 @@ impl World {
             0,
             "run it with ./dev.sh"
         );
-        let dir = PathBuf::from(format!("/tmp/nedry-{}", &random_id().unwrap()[..12].replace(['-', '_'], "x")));
+        let dir = PathBuf::from(format!("/tmp/nedry-{}", random_id().unwrap()[..12].replace(['-', '_'], "x")));
         std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
 
