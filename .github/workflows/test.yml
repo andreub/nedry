@@ -1,0 +1,54 @@
+# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` passes.
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: normal
+            run: |
+              web/build.sh --check
+              ./dev.sh sh -c 'cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo build --locked && cargo test --locked --workspace'
+          - name: browser
+            image: browser
+            run: |
+              (cd web && npm ci --silent --ignore-scripts --no-audit --no-fund)
+              ./dev.sh --browser sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test browser -- --ignored --test-threads 3'
+          - name: systemd
+            image: systemd
+            run: ./dev.sh --systemd sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Images
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker build -q -t nedry-dev -f dev.Dockerfile .
+          [ -z "$IMAGE" ] || docker build -q -t "nedry-$IMAGE" -f "$IMAGE.Dockerfile" .
+      - name: Tests
+        run: ${{ matrix.run }}
+  # One name for the rule of main, so that it does not change with the list above.
+  all-tests:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULT: ${{ needs.tests.result }}
+        run: test "$RESULT" = success
