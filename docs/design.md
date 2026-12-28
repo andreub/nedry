@@ -1,0 +1,1072 @@
+# Nedry: technical design
+
+<img src="assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="160">
+
+Status: **draft, nothing implemented** (2026-12-28). Items marked **[verify]** are assumptions that the prototype must confirm.
+
+Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
+will run, on their phone, and approves it with Face ID; only then does the machine run it. One hub serves any number of machines.
+
+### Terms
+
+| Term | Meaning |
+|---|---|
+| **Host** | A machine where approved commands run. There can be many |
+| **Hub** | The one central service that shows requests and relays answers |
+| **Requester** | An unprivileged user on a host that asks for commands, such as an AI assistant or a deployment bot |
+| **Approver** | A person who decides, with a passkey |
+
+The document uses only these terms.
+
+## 1. Summary
+
+- **Requester**: an assistant or service with its own isolated user on a host. It has no `sudo` and gets none.
+- **`nedryd`**: the broker, a small root daemon **on every host**. One is enough for all the requesters of that host, each with its own identity, permissions and credentials. It takes requests on a Unix socket, verifies the approval and runs the command.
+- **`nedry-hub`**: a single web service. It shows the pending requests of all hosts and relays the signed answers. It can refuse, never approve.
+- **Approval**: a **hybrid signature** over the exact request, from one Face ID: the passkey's ES256 and a post-quantum ML-DSA-65. `nedryd` verifies both against
+  public keys pinned on that host.
+- **Access**: who may reach the hub and see requests comes from a replaceable identity module, Tailscale at first. It never approves anything ([section 9](#identity-and-access)).
+- **Post-quantum everywhere Nedry decides**: connections without ML-KEM are refused, and there is no fallback to a classical signature ([section 10](#post-quantum)).
+- **Notification**: pluggable channels, sent by `nedry-notify`, a separate process without privileges. Telegram at first; Slack, web push or others later. A notification can never approve anything.
+
+The property everything else serves:
+
+> Nothing runs **with elevated privileges**, or **changes anything on an external service**, unless a pinned approver signed that exact operation, for that host, once, before it expired.
+
+### What needs approval
+
+| Operation | Approval | What enforces it |
+|---|---|---|
+| Work as the requester's own user: edit its files, build, test, `git commit`, run local programs | **Never.** It does not go through Nedry | Normal user permissions |
+| Download from the internet without an account (packages, documentation, public repositories) | Never | Nothing to enforce: no credential is involved |
+| Anything as root or as another user | **Always** | The requester has no `sudo` |
+| Read from an external service with an account: `git pull` or `git clone` of a private repository, reading issues | Never, for what the [policy](#11-policy-and-enrollment) allows that requester to read. The rest is refused | Nedry reads with a **read-only** credential that the requester never sees ([section 7](#external-services)) |
+| Change something shared on an external service: `git push`, merge, delete, publish, `ssh` to another machine | **Always** | Only Nedry has the credential that can write |
+
+The requester asks only for the rows marked **Always**, and only if the policy lets it: approval never adds permissions. Nedry does not watch or filter what it does as its own user.
+
+For operations that need approval, the first version has **no exceptions**. The design leaves room for one, [automatic approval](#automatic-approval-future) of actions chosen in advance, which stays off until it is built and enabled.
+
+## 2. Goals and non-goals
+
+Goals:
+
+1. Requesters can ask for almost any command: restart services, install packages, deploy changes, or use an external service with a credential that it never sees.
+2. The approver sees what will really run, including the content of scripts.
+3. Compromising the hub, a notification channel or a requester does not give root on any host, and compromising one host does not affect the others.
+4. If Nedry breaks, the admin user keeps working as before.
+5. An attacker with a quantum computer cannot forge an approval, nor read recorded commands later.
+6. More hosts, requesters, approvers and notification channels can be added without changing what gets signed.
+7. Nedry's own steps take milliseconds. Only the person, the phone's connection and third-party notifications may take longer ([budget](#speed)).
+8. Daily use needs only the phone: asking for work on any host, granting it access to a repository and approving it. No step depends on a laptop.
+
+Non-goals:
+
+- **Judging commands.** Nedry shows and warns; the person decides. Approving a malicious command gives away the host.
+- Interactive root sessions.
+- Controlling what the requester does with its own user and files, or its access to the public internet. That is the job of its isolation (user, firewall).
+- Protecting credentials that the requester already has, for example the login of an AI assistant to its own service.
+- Protecting a host from someone who is already root on it.
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+  subgraph hostA["host A"]
+    reqA["requester"] -->|"nedry run"| dA["nedryd (root)"]
+    keysA[("policy + pinned keys of A")] --- dA
+    dA -->|"verified"| cmdA["command"]
+    dA --> viewA["nedry-view A"]
+  end
+  subgraph hostB["host B"]
+    reqB["requester"] -->|"nedry run"| dB["nedryd (root)"]
+    keysB[("policy + pinned keys of B")] --- dB
+    dB -->|"verified"| cmdB["command"]
+    dB --> viewB["nedry-view B"]
+  end
+  subgraph hostN["host N (future)"]
+    dN["nedryd (root)"]
+  end
+  subgraph hubm["hub"]
+    hub["nedry-hub"] --- db[("requests, history")]
+  end
+  subgraph phone["approver's phone"]
+    page["approval page"] --- passkey[("one passkey for all hosts")]
+  end
+  dA -->|"HTTPS, outbound only"| hub
+  dB -->|"HTTPS, outbound only"| hub
+  dN -.-> hub
+  page -->|"HTTPS"| hub
+```
+
+Left out of the diagram: each `nedryd` hands events to its local `nedry-notify`, which sends them (code and links) through the configured channels, and the phone can open the second view of each host directly.
+
+| Component | Runs as | Trusted to | If compromised |
+|---|---|---|---|
+| `nedry` (CLI) | the requester | nothing | It can ask for anything, like any program of that user |
+| `nedryd` | root, one per host | everything on **its** host | That host is lost; the others are not |
+| `nedry-hub` | unprivileged container, one in total | availability, honest display | It can refuse, delay, or show false text ([section 10](#10-security)) |
+| Passkey | approver's device | the decision | Its holder can approve |
+| `nedry-view` | unprivileged container, one per host | a second view of the command | It can show false text, not approve |
+| `nedry-read` | its own unprivileged user, one per host | read from listed services | Its read-only credentials leak: someone can read those repositories, not change them |
+| `nedry-ext` | its own unprivileged user, only while an approved write runs | one approved write | The credential of that write leaks |
+| `nedry-notify` | its own unprivileged user, one per host | deliver notifications | It can stay silent or send false links, not approve |
+| Channel (Telegram, Slack...) | third party | deliver the notification | It sees that a request exists, not the command |
+
+Network: `nedryd` only opens outbound connections, to the hub on `tcp:443`. `nedry-notify` only opens them to its channels. The hub never connects to a host, and hosts never talk to each other. A requester
+needs no network access: the CLI talks to a local socket, and the traffic belongs to root.
+
+### Several hosts
+
+| Shared by all hosts | Separate on each host |
+|---|---|
+| The hub and its page | Policy, requesters and flags |
+| The approver's passkey | The pinned public keys: a host accepts only the approvers pinned **on it** |
+| The notification channels, if configured alike | Hub token, second view, audit log, `nedry lock` |
+
+- Every request names its host, inside the signed bytes and first on the page. An approval for host A is useless on host B: B only accepts signatures over a request that B created.
+- Requests from different hosts are independent and approved one by one. There is no "approve on all hosts".
+- A requester on host A may ask for something on host B, if B's policy allows it ([section 8](#asking-for-another-host)). B still creates the request, so this rule does not change.
+- Losing the hub stops approvals everywhere, but gives root nowhere.
+- Adding a host is described in [section 11](#adding-a-host).
+
+### Why a daemon and not `sudo`
+
+An earlier idea was a `NOPASSWD` rule for one wrapper program. A program started through `sudo` still inherits things its caller
+controls (environment, open files, limits, terminal, signals, control group). A daemon inherits none of that, needs no `sudoers` or PAM change, does not
+depend on `sudo-rs`, and leaves requesters with no `sudo` rule at all.
+
+## 4. Life of a request
+
+```mermaid
+sequenceDiagram
+  participant A as requester
+  participant N as nedryd (host)
+  participant S as nedry-hub
+  participant T as nedry-notify and channel
+  participant P as phone
+  N->>S: stream opened at start, always connected
+  A->>N: argv, cwd, reason, attached files
+  N->>N: check peer uid, policy and limits, snapshot files, build request R
+  N->>S: publish R
+  N->>T: code and links
+  T-->>P: notification
+  P->>S: open the link, read R
+  P->>P: compute the challenge from R, Face ID, sign twice (ES256, ML-DSA-65)
+  P->>S: both signatures
+  S-->>N: both signatures, pushed through the stream
+  N->>N: verify against its own R and the pinned keys, mark as used
+  N->>N: run in a transient systemd unit
+  N-->>A: output and exit code
+  N->>S: result (no output)
+```
+
+States:
+
+| State | Next | Who decides |
+|---|---|---|
+| `pending` | `approved`, `denied`, `expired`, `cancelled` | phone, timeout, or the requester leaving |
+| `approved` | `running`, or `rejected` if verification fails | `nedryd` |
+| `running` | `succeeded`, `failed`, `timed_out` | the command |
+
+- `nedryd` keeps the authoritative state. The hub's copy is only for display.
+- A request lives **5 minutes**. If the CLI disconnects while it is pending, it is cancelled: nobody should approve something
+  that no one is waiting for. Once running, it finishes even if the CLI leaves.
+- Pending requests live in memory. A restart of `nedryd` drops them, and a late approval then matches nothing.
+
+### Speed
+
+Rule: nothing in Nedry polls, sleeps or opens a connection while a request is waiting. Targets for the first deployment (95th percentile):
+
+| Step | Target | Based on (measured 2026-12-28) |
+|---|---|---|
+| CLI → `nedryd`: policy, snapshot, hash (files up to 1 MB) | 5 ms | Estimate |
+| `nedryd` → hub: publish and acknowledge | 28 ms | Round trip of 21 ms between the two machines; 23-24 ms on an open connection to another service there |
+| `nedryd` → `nedry-notify` → out to the channel | 2 ms | Estimate, local socket |
+| **Request typed → notification sent** | **35 ms** | |
+| Hub → `nedryd`: push the signatures | 13 ms | Half a round trip |
+| Verify ES256 and ML-DSA-65 | 1 ms | About 0.1 ms and 0.2 ms with OpenSSL on the first host. The whole check took about 4 ms in the Go test on the hub's slower machine, so a host like that needs 5 ms |
+| Start the transient unit | 30 ms | 24-29 ms on the first host; 70-95 ms on the hub's machine, if it becomes a host |
+| **Approval received by the hub → command running** | **45 ms** | |
+
+The distance between host and hub sets the floor: a hub on the same local network would save about 20 ms per round trip. Outside the budget: the channel's delivery, the phone's own
+connection, Face ID and the person.
+
+How it is achieved:
+
+- **Connections are opened in advance.** Each `nedryd` keeps two to the hub: a stream that receives decisions, and one that sends. A new post-quantum TLS connection costs about 150 ms
+  here, a reused one 24 ms. A heartbeat every 10 s finds dead ones; `nedryd` reconnects at once and publishes its pending requests again.
+- `nedry-notify` also keeps its channel connections open where the platform allows it.
+- **The hub works in memory.** Pending requests are not written to disk before answering (each synced write takes about 4 ms there); the history is saved afterwards. If the hub restarts, hosts
+  publish again.
+- **Notifications never block.** They are handed over after the hub acknowledges, so the link always works, and nobody waits for the channel.
+- **The page is one small response**: request, styles and script included, below 100 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
+  53-57 ms in JavaScript on the approver's phone (measured 2026-12-28). The result is pushed to the page.
+- **Every check still runs.** Speed comes from removing waits, never from skipping verification. The local audit line is written before the command starts.
+
+**Avoiding the third party** (phase 2): with the approval page already open, new requests appear on it through the same kind of stream, with no notification involved. This needs
+the `viewer` role ([section 9](#identity-and-access)): it can read requests, never approve them.
+
+## 5. The request
+
+`nedryd` builds the request; the requester only supplies some of its fields. It is serialized **once** to JSON, and those exact bytes are stored,
+sent, displayed and hashed. Nobody re-serializes them, so there are no canonicalization mismatches.
+
+```json
+{
+  "v": 1,
+  "id": "<32 random bytes, base64url>",
+  "host": "host-a",
+  "requester": { "uid": 1002, "name": "bot" },
+  "run_as": "root",
+  "steps": [
+    { "argv": ["/usr/bin/apt-get", "install", "-y", "jq"], "cwd": "/" }
+  ],
+  "files": [
+    { "name": "deploy.sh", "sha256": "<hex>", "content": "<base64>" }
+  ],
+  "uses": [],
+  "env": { "DEBIAN_FRONTEND": "noninteractive" },
+  "reason": "jq is needed by the backup script",
+  "flags": ["package-install"],
+  "rule": "bot-any",
+  "created_at": 1798450000,
+  "expires_at": 1798450300
+}
+```
+
+| Field | Source | Notes |
+|---|---|---|
+| `requester` | the socket used and the kernel (`SO_PEERCRED`), or the hub for remote ones | Never taken from the CLI ([section 11](#requester-identity)) |
+| `host` | `nedryd`'s own configuration | Unique per host; the hub ties it to the host's token and node |
+| `steps` | CLI | `argv[0]` is resolved to an absolute path with a fixed `PATH`. Several steps share one approval and stop at the first failure |
+| `files` | the CLI sends the bytes | See [section 6](#6-scripts-and-other-files) |
+| `env` | CLI, allowlisted names only | Anything else is refused, not dropped silently |
+| `uses` | CLI, checked against the policy | Names of the credentials it needs, such as `github`. Never their value ([section 7](#external-services)) |
+| `reason` | CLI | Shown as **the requester's claim**, apart from the facts |
+| `flags`, `rule` | `nedryd` | Warnings and the policy rule that matched |
+
+Signed values, both over the same bytes:
+
+```
+challenge = SHA-256("nedry/v1/approve" || 0x00 || request_bytes)                    # WebAuthn challenge, signed with ES256
+pq_sig    = ML-DSA-65.Sign(pq_key, request_bytes, context = "nedry/v1/approve")
+```
+
+[Section 10](#hybrid-signature) explains where `pq_key` comes from.
+
+**Code**: the first 8 hex characters of that hash, shown in the terminal, in the notification and on both pages. It tells requests apart; it is
+not a security check.
+
+Limits: 32 KiB for all `argv`, 256 KiB for all files, 20 steps. Beyond them the request is refused: something too long to read should not
+be approved.
+
+## 6. Scripts and other files
+
+`bash deploy.sh` has a trap: the script can change between approval and execution. Nedry closes it with a snapshot:
+
+1. The **CLI** reads the file with the requester's permissions and sends the bytes. The daemon never opens a path on its behalf;
+   otherwise a requester could use it to read files it has no access to.
+2. The bytes and their hash are part of the signed request, and the page shows the content.
+3. `nedryd` writes them to `/run/nedry/jobs/<id>/` (root, 0700) and runs **that copy**.
+
+```bash
+nedry run --file deploy.sh -- bash {deploy.sh} --prod
+```
+
+For common interpreters (`bash`, `sh`, `python3`, `node`, `perl`) the CLI attaches the script by itself.
+
+What a snapshot does not cover: a script that calls other files, or commands that read a directory (`make -C dir`, `docker compose -f file`). If an
+argument, or the working directory, points to something the requester can write and that is not attached, the request gets the flag
+**`mutable-input`** and the page shows it in red. Deployments should start from a merged commit in a checkout the requester cannot write.
+
+## 7. Execution
+
+Each step runs in its own transient systemd unit, `nedry-<short id>-<n>.service`, started by `nedryd` after verification:
+
+| Setting | Value | Reason |
+|---|---|---|
+| Arguments | the `argv` array, never through a shell | No injection. Pipes need an explicit `bash -c`, which is flagged |
+| `Environment` | fixed `PATH`, `LANG`, `HOME` + the allowlisted `env` | Nothing inherited |
+| `User` | `run_as` | `root`, or `nedry-ext` for external services |
+| `StandardInput` | `null` | No interactive use |
+| `RuntimeMaxSec` | 15 min, policy can change it | No forgotten jobs |
+| `KillMode` | `control-group` | No processes left behind |
+
+- Output is streamed to the CLI and kept 24 hours for `nedry logs <id>`, readable only by its requester and root. **The requester sees the
+  output**: approving `cat /etc/shadow` hands it over.
+- The hub receives the exit code and the duration, never the output. Notifications only say "done" or "failed".
+- Resource limits of the requester do not apply, because the unit is not in its slice.
+
+Refused outright, because they would leave root open with no further control: shells without a script, `su`, `sudo -i`, `sudo -s`, `visudo`, editors, `screen` and
+`tmux`. This list prevents mistakes; it is not a barrier, since an approved script can do the same.
+
+### External services
+
+Asking for permission only means something if the requester cannot do it by itself. So its credentials move to Nedry:
+
+- The requester holds none, not even to read. Every credential for a service that Nedry protects is stored on the host, for root only, **under the requester it belongs to**, and described in `/etc/nedry/credentials.yaml` by name, type and what they are valid for. Never in the request, the hub or a notification.
+- Each service has **two**: one to read and one to write. They live in different processes, so a fault while reading cannot write.
+- A write runs after approval as `nedry-ext`: a separate user without privileges, which receives **only** the credential that was approved, for that run (systemd `LoadCredential`).
+- The page shows the credential's name, the service and the destination, next to the operation.
+
+**Reading, without asking**
+
+`nedry-read` is a small local proxy with its own user. There is one instance per requester, which only has the read-only credentials of **that** requester, and uses them for the repositories and addresses that the policy allows it:
+
+- `git pull`, `git fetch` and `git clone` work as always. The requester's Git is configured to use a small helper instead of `ssh` (`core.sshCommand`, plus `insteadOf` for `https://`
+  addresses). The helper talks to `nedry-read`, which opens the real SSH connection with a read-only deploy key of that repository, and only for Git's download command.
+- For APIs it accepts `GET` and `HEAD` to the addresses in the policy.
+- What makes it safe is the credential, not the filter: **the service itself** refuses to write with it. Nedry never guesses if an operation is a read. A service without read-only credentials has no
+  automatic reads.
+- It listens on a Unix socket that only the requesters can open. Reads are logged without content, and need neither the hub nor the phone, so they add a few milliseconds.
+- The requester does see **the content** it reads. The policy is the limit, so it should only list what each requester needs.
+
+**Writing, with approval**
+
+A program that the requester controls must never run with the credential, since it could copy it. For this reason there is no "run any command with this credential": each type is a small module that
+does one job with its own clean configuration.
+
+| Type | What the approver sees | How it runs |
+|---|---|---|
+| `git-push` | Repository, branch, old and new commit, list of commits and changed files. A forced push or a deletion is shown in red | The CLI sends the commits as a bundle, whose SHA-256 is in the signed request. Nedry imports it into its own empty repository and pushes only that branch, over SSH with a deploy key that can write. The requester's hooks and Git configuration are never used |
+| `ssh` | User, machine and the exact remote command | Fixed key, known host keys and Nedry's own configuration. No interactive session, key forwarding or port forwarding |
+| `http` | Method, address and body | Only for the addresses in the policy, without following redirects to others |
+
+```bash
+nedry push origin my-branch --reason "Open the PR for the fix"
+nedry ssh backup-host -- systemctl status restic
+```
+
+- **`git push` as always**: the same helper turns it into `nedry push`, which waits for the approval. A denied push shows as a failed one.
+- **Any write asks**, also a push to a new branch or a comment on an issue. If one of them asks too often, it is a candidate for [automatic approval](#automatic-approval-future).
+- **Policy changes from the phone**: a requester can propose a change to `policy.yaml` as a normal root command. The page shows the differences in red, with the `guardrail` flag.
+- **Post-quantum**: Git goes over SSH and not over HTTPS because GitHub negotiates `mlkem768x25519-sha256` over SSH, but refuses X25519MLKEM768 over HTTPS (checked 2026-12-28). `http` only offers X25519MLKEM768; `ssh` only offers hybrid key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`). A service that supports neither is refused
+  unless its credential sets `allow_classical: true`. Today GitHub's API needs that exception. It is off by default: the admin turns it on for that credential, with a short-lived token limited to certain repositories,
+  and then gives `api-read` or `api-write` only to the requesters that need it. The SSH keys themselves sign with a classical algorithm.
+- **Before turning it on**: remove the credentials the requester has today and revoke them at the service. A credential it could have copied is not protected by moving the file.
+
+### Keys created on demand
+
+Nobody creates deploy keys by hand. When a requester uses a repository that the policy allows but **it** has no key for, Nedry asks to create it, on the phone:
+
+1. `nedryd` generates an SSH key pair on the host. **The private key never leaves it.**
+2. The request shows the host, the requester, the repository, read or write, and the fingerprint of the public key.
+3. The approver uses Face ID once. The page signs the request, as always, and **the phone itself registers the public key at GitHub**.
+4. `nedryd` verifies the signature, tests the key against GitHub and continues with the operation that was waiting.
+
+Keys are **not shared**: two requesters that use the same repository have two keys, registered at GitHub as `nedry/<host>/<requester>/<read or write>`. This way GitHub shows who used each one,
+and one can be removed without affecting the other.
+
+After that, reads do not ask again, and each push asks as usual. The first push to a repository can create the write key and approve the push in the same request.
+
+**The master key.** Registering keys needs a GitHub App with the `Administration` permission, which can also delete repositories, so its private key must not be on any server:
+
+- It is stored on the hub **encrypted** with AES-256-GCM. The encryption key is derived from the passkey's PRF output, with a different label than the signing key (`nedry/v1/github-app`).
+- Only the phone can decrypt it, after Face ID and only when a key must be registered or removed. With it, the page obtains a GitHub token limited to **that one repository**, uses it and forgets both.
+- There is one encrypted copy for each enrolled passkey, so a backup passkey can also use it.
+- It is created once, from the phone, and installed only on the repositories that Nedry may manage.
+
+| Attacker has | Gets |
+|---|---|
+| One requester | Nothing it can take away: it can use its permissions, but never sees a key. Not those of the other requesters either |
+| Root on a host | The keys of every requester **on that host** |
+| A copy of the hub's data | An encrypted file that is useless without the passkey |
+| Control of the hub **while** a key is being registered | The master key, because the page comes from the hub (**residual risk**). Then: revoke the App's key at GitHub and create another |
+| The recorded traffic with GitHub's API, and later a quantum computer | Tokens that expired long before |
+
+**End of life**
+
+- `nedry keys` lists every key, with its host, requester, repository, permission and last use.
+- Removing a repository or a requester from the policy stops its use on the host at once. The key is then marked for removal, and the phone deletes it from GitHub the next time it approves something about keys.
+- Keys are renewed the same way after 90 days. If a host is lost, "remove all keys of this host" is one approval on the phone; the same for one requester.
+- The module is per platform: GitHub first; others (GitLab, Gitea) only need their own.
+
+## 8. Command line
+
+```bash
+nedry run [--reason TEXT] [--file F]... -- CMD [ARGS...]
+nedry run --reason "deploy X" --step "git -C /srv/x pull" --step "systemctl restart x"
+nedry run --on host-b --reason "update" -- apt-get upgrade -y
+nedry status | logs ID | cancel ID
+```
+
+`--step` is split into words by the CLI, without a shell; the page shows the resulting arguments.
+
+| Exit code | Meaning |
+|---|---|
+| the command's own | it ran |
+| 120 | denied |
+| 121 | expired without an answer |
+| 122 | refused by policy or limits |
+| 123 | Nedry unavailable, or the approval did not verify |
+
+A command may return the same numbers, so the CLI also prints the reason on stderr and supports `--json`.
+
+- **`sudo` shim**: `/usr/local/lib/nedry/shims/sudo`, first in the requester's `PATH`, translates `sudo CMD` into `nedry run -- CMD`. Options it does not
+  support fail with a clear message. It is a convenience, not a control: the real `sudo` still refuses the requester.
+- **Instructions for AI requesters**: always give a reason, group related steps, never put secrets in arguments, do not retry after a denial, and allow
+  the tool call to wait 10 minutes.
+
+### Asking for another host
+
+Typical case: from the phone, the user tells an assistant on host A to update host B. No SSH key from A to B is involved:
+
+1. `nedry run --on host-b` sends the operation to the `nedryd` of A, which passes it to the hub.
+2. The `nedryd` of B receives it through the stream it already has open, applies **its own policy** and creates the request.
+3. The phone shows host B, and that it was asked from host A. B verifies the signature and runs it.
+
+```yaml
+# policy.yaml on host-b
+  - id: updates-from-a
+    who: bot
+    from: host-a              # without "from", only requesters on this host
+    can: any
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+```
+
+- **B cannot verify who asked**: "bot on host A" is what the hub says. That is why a rule with `from` always needs `approval: required`; anything else is a configuration error.
+- Root on host A gives nothing on B: it can only ask.
+- Scripts attached to the request travel through the hub, as they already do to be shown.
+- **The output returns through the hub**, which could read it. It keeps it in memory only until it is delivered. `return_output: false` in the rule returns just the exit code.
+- The `ssh` type stays for machines without `nedryd`.
+
+## 9. Hub and approval page
+
+Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (TLS 1.3 + X25519MLKEM768), non-root, read-only file system except its SQLite volume.
+
+| Method and path | Caller | Purpose |
+|---|---|---|
+| `POST /api/v1/requests` | host | Publish the request bytes |
+| `GET /api/v1/stream` | host | Permanent stream: decisions and heartbeat |
+| `POST /api/v1/requests/{id}/cancel`, `/result` | host | Close it |
+| `GET /r/{id}` | phone | Approval page |
+| `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
+| `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |
+| `GET /enroll` | phone | Create a passkey ([section 11](#11-policy-and-enrollment)) |
+
+- **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
+  proxy it would only see internal addresses, and could not tell who connects. The certificate comes from a DNS challenge and is mounted read-only; the hub reloads it when it changes.
+- **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
+- **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
+- **Denying** needs no signature, only the link: at worst, someone blocks a request.
+- **Page order**: **host** (large, with its own colour) and user, commands, files, warnings, the requester's reason, then the buttons. Control and bidirectional characters are shown escaped. The page
+  computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
+- **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
+  `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub.
+- The hub keeps only credential **ids** (to ask for the right passkey), not the keys that decide.
+
+### Identity and access
+
+Three layers, each with one job:
+
+| Layer | Answers | If it fails or is compromised |
+|---|---|---|
+| Identity module (Tailscale) | Who connects, and what may they see? | Requests can be read, blocked or faked. Nothing runs |
+| Host token | Is this really the broker (`nedryd`) of that host? | False requests in that host's name. Nothing runs |
+| **Approver's signature** | May this exact command run? | This is the only layer that gives root |
+
+`nedryd` never asks the identity module anything: it only trusts pinned signatures. That is why the module can be replaced without a security review of the root process.
+
+**The module** lives only in the hub and implements one trait:
+
+```rust
+trait IdentityProvider {
+    /// Who is behind this connection or HTTP request?
+    fn identify(&self, request: &RequestInfo) -> Result<Outcome, IdentityError>;
+}
+
+enum Outcome {
+    Known(Identity),       // provider, stable id, display name
+    NeedsLogin(Redirect),  // for providers with a login page
+    Unknown,               // no role, so no access beyond a request link
+}
+```
+
+The hub maps identities to **roles**, and the rest of its code only knows roles:
+
+```yaml
+# hub: access.yaml
+version: 1
+identity:
+  provider: tailscale        # later: oidc
+request_link: open           # or "login": a request link also needs the viewer role
+roles:
+  viewer: ["<stable node id of the approver's phone>"]
+hosts:
+  host-a: { node: "<stable node id>" }
+```
+
+| | `tailscale` (first version) | `oidc` (for example Pocket ID, later) |
+|---|---|---|
+| Identifies | The **device**, by its stable node id: not by name or address, which can change | The **person**, by issuer and subject |
+| Login | None | In the browser, then a session cookie |
+| How | Asks the local Tailscale daemon who owns the source address, once per connection | Authorization code with PKCE |
+| Hosts | Checks that the token comes from the expected node | Does not apply: a host has no browser, so only its token identifies it |
+| Best for | One person with their own devices | Several people, or shared devices |
+| If it is down | The hub cannot be reached anyway | Request links still work with `request_link: open`; list and history do not |
+
+- One provider is active at a time. Changing it means editing `access.yaml` and assigning the roles again. Passkeys, host policies and signatures stay as they are.
+- Replacing the **identity** does not replace the **network**. Without Tailscale, the hub needs another private path (for example a VPN) or stays on a local network. If it could be
+  reached by more people, `request_link` must be `login`.
+- Identity by device means that any program on that device has the same access. It is enough to read requests; it is the reason why it can never approve them.
+
+**Host token**, with nothing to copy by hand:
+
+1. On its first start, `nedryd` creates a random 256-bit token, stored for root only, and connects to the hub.
+2. The hub keeps a hash of the token and the node it came from, as **pending**. A pending host cannot publish requests.
+3. Both sides show the same short code. The admin compares them and confirms on the hub with `nedry-hub host accept host-a`.
+
+From then on, the token is only valid from that node. The token is still needed with Tailscale because every program and container on a host shares the host's node: without it, any of them
+could publish false requests or cancel real ones.
+
+### Notifications
+
+`nedryd` knows nothing about Telegram or any other platform. It writes **events** to the local socket of `nedry-notify`, which runs as its own user, holds the platform tokens and is
+the only one that talks to them. A new channel therefore never adds code, tokens or network access to the root process.
+
+```mermaid
+flowchart LR
+  nedryd["nedryd (root)"] -->|"event, no command"| notify["nedry-notify (own user)"]
+  notify --> telegram["telegram (first version)"]
+  notify -.-> slack["slack"]
+  notify -.-> webhook["webhook (generic)"]
+  notify -.-> other["any other"]
+```
+
+**The event** is the whole contract between both. It has a version, and no field for the command, the reason or the output, so no channel can leak them:
+
+```json
+{
+  "v": 1,
+  "type": "request.pending",
+  "id": "<request id>",
+  "host": "host-a",
+  "code": "9f2c41ab",
+  "expires_at": "<RFC 3339>",
+  "approve_url": "https://nedry.example.com/r/<id>",
+  "view_url": "https://nedry-host-a.example.com/r/<id>"
+}
+```
+
+Types: `request.pending`, `request.denied`, `request.expired`, `request.done`, `request.failed`. Channels ignore types they do not know.
+
+**A channel** is a small Rust module that implements one trait:
+
+```rust
+trait Channel {
+    /// Sends an event. Returns a reference to the message if the platform gives one.
+    fn send(&self, event: &Event) -> Result<Option<MessageRef>, SendError>;
+
+    /// Edits an earlier message ("pending" becomes "done"). By default, sends a new one.
+    fn update(&self, _message: &MessageRef, event: &Event) -> Result<(), SendError> {
+        self.send(event).map(|_| ())
+    }
+}
+```
+
+The interface only sends. There is deliberately no way to receive an answer, so no channel can grow an "approve" button.
+
+**Configuration** is per host. Any number of channels can be active at once, also several of the same type:
+
+```yaml
+# /etc/nedry/channels.yaml
+version: 1
+channels:
+  - id: phone
+    type: telegram
+    language: es
+    events: [pending, done, failed]
+    chat_id: "<id>"
+    secret_file: telegram-token
+  - id: team            # future example
+    type: slack
+    language: en
+    events: [pending]
+    secret_file: slack-webhook-url
+```
+
+Common behaviour, written once and not in each channel:
+
+- **Independent**: each channel has its own bounded queue and timeout. One that fails does not delay the others, nor the request.
+- **Retries** stop when the request expires. The CLI prints which channels accepted the notification, and always the link.
+- **Texts** (EN, ES), rate limit and TLS client are shared. The TLS client only offers X25519MLKEM768. A platform without it is refused, unless the channel sets
+  `allow_classical: true`; no command is exposed, but it is a visible decision.
+- `sudo nedry notify test <id>` sends a test event.
+
+**To add a platform**: one module, its configuration type, one line in the registry and the shared channel tests. `nedryd`, the hub and the signed format do not change. For a platform
+that accepts a plain HTTP call, the generic `webhook` channel (it posts the event as JSON) avoids even that. Channels are compiled in; plugins loaded at run time are left out, because they
+would run unreviewed code next to the tokens.
+
+**Web push is the exception**: its subscriptions are created by the approval page, so the hub sends it. It carries no command, and its payload encryption is classical P-256 (RFC 8291).
+Because a compromised hub controls it, a host must keep at least one channel of its own.
+
+### Extension points
+
+| To add | What changes | What does not |
+|---|---|---|
+| A notification platform | A module in `nedry-notify` | `nedryd`, hub, signatures |
+| A host | Its own configuration, accepted once on the hub ([section 11](#adding-a-host)) | The other hosts |
+| Another identity provider | A module in the hub and the roles in `access.yaml` | `nedryd`, passkeys, signatures |
+| A requester | Its user, its socket and its rules on that host ([section 11](#requester-identity)) | The other requesters, the hub, code |
+| Own network permissions for a requester | A Tailscale node next to it and its tag in the tailnet policy ([section 11](#requester-identity)) | `nedryd`, signatures |
+| An approver | Pinned keys on each host | Code |
+| An external service | A credential in `credentials.yaml`; a module only for a new type | Signed format, hub |
+| A named action | Policy, plus its validated parameters | Signed format |
+| Automatic approval of chosen actions | The policy decision and a second way to create an `AuthorizedRequest` ([section 11](#automatic-approval-future)) | Hub, signatures, everything else that asks |
+| A way to approve (native app) | A new key type in `nedry-approval` | Request format, notifications |
+
+The last two touch what decides, so they always need a security review of `nedryd`. A new credential type needs its own, because it handles a secret.
+
+## 10. Security
+
+### Verifying an approval
+
+`nedryd` checks all of this against **its own copy** of the request. Any failure rejects the request and raises an alert:
+
+1. The request is `pending` and has not expired, by the host's clock.
+2. The credential id is pinned, and the policy **in force now** still allows this request and lets that approver decide it.
+3. `clientDataJSON`: type `webauthn.get`, the recomputed challenge, the exact origin, not cross-origin.
+4. `authenticatorData`: the RP ID hash, user present **and user verified** (Face ID, Touch ID or the device passcode).
+5. The passkey signature is valid with the pinned ES256 key.
+6. The ML-DSA-65 signature is valid with the pinned post-quantum key **of the same credential**. A missing one is a failure, never a downgrade.
+7. The request is marked as used **before** the command starts.
+
+The signature counter is not used: synced passkeys do not maintain one.
+
+### Hybrid signature
+
+Apple's passkeys only sign with ES256 today, which a quantum computer could forge. Nedry adds a second signature without asking for a second gesture:
+
+1. The page asks for the assertion with the WebAuthn **PRF extension** and a fixed input. After Face ID, the passkey returns, along with the signature, a 32-byte secret that is
+   always the same for that credential. PRF is symmetric (HMAC), so a quantum computer does not break it.
+2. `seed = HKDF-SHA256(prf_output, info = "nedry/v1/ml-dsa-65")`; the ML-DSA-65 key is derived from that seed (FIPS 204).
+3. The page signs `request_bytes`, sends the signature and forgets the key. Nothing is stored on the phone, and the key follows the passkey to the approver's other devices.
+4. `nedryd` verifies it with `aws-lc-rs`.
+
+Each signature covers the weakness of the other:
+
+| Attacker has | ES256 | ML-DSA-65 | Approval forged |
+|---|---|---|---|
+| A quantum computer | Forged | Holds | No |
+| The hub (its page could steal the ML-DSA key) | Holds | Stolen | No |
+| Both at once | Forged | Stolen | **Yes** (accepted) |
+
+When Apple supports ML-DSA passkeys, the key will live in the authenticator and both rows become one signature. Until then, a passkey provider without PRF cannot be enrolled.
+
+**Tested on a real iPhone** (Safari 27.3, 2026-12-28) with a throwaway page and server:
+
+- The platform passkey returned the same PRF secret every time, in Safari and as a home-screen web app: the ML-DSA-65 public key was identical in both, and the server verified both signatures.
+- What was encrypted with a PRF-derived key in Safari was decrypted from the home-screen app, as the [GitHub App key](#keys-created-on-demand) needs.
+- **One passkey works on several devices**: a passkey created on the iPhone and synced by the platform account gave the same ML-DSA-65 key on a Mac (Firefox 162, Touch ID), which also decrypted what the
+  phone had encrypted. One enrollment covers both devices. Safari on the Mac was not tested.
+- **Safari did not return the public key** through `getPublicKey()` when the passkey was created. The page must also send the attestation object, and enrollment reads the key from there.
+- A third-party password manager created the passkey but returned no PRF secret. Enrollment must check that PRF works with a real signature before accepting a passkey, and say why if it does not.
+
+### Threats
+
+| Attacker controls | Can | Cannot | Mitigation |
+|---|---|---|---|
+| A requester (e.g. an AI assistant under prompt injection) | Send misleading or repeated requests | Run anything without approval | Facts apart from claims, flags, limits below |
+| The hub | Refuse, delay, spy, show a false page | Forge an approval | Compare with the second view; the signatures are checked on the host |
+| `nedry-notify`, or a channel's account or bot | See that requests exist, stay silent, send false links | Read commands or approve | Passkeys only work on the right domain |
+| A quantum computer | Forge ES256 and impersonate a TLS server while connected | Forge an approval, decrypt recorded traffic | ML-DSA-65, ML-KEM only |
+| A requester that still has its own credential | Use the external service without asking | Use the ones Nedry keeps | Remove and revoke its credentials before enabling the service |
+| A requester **and** the hub | Show a harmless page for a harmful request | Change the second view | **Residual risk**: open the second view for anything serious |
+| An unlocked phone | Open the page | Approve without Face ID or the passcode | User verification is mandatory |
+| The passcode, or the account that syncs the passkeys | **Approve** | | Remove the key on every host; optionally pin a hardware key instead |
+| The identity module or its account (Tailscale, Pocket ID) | Let someone read, deny or fake requests | Approve, or run anything | Signatures do not depend on it; roles by stable id |
+| root on one host | Everything there, including the service credentials stored on it; send false requests in that host's name | Run anything on other hosts through Nedry | Each host has its own credentials, limited to what it needs |
+
+### Against tired approvals
+
+- One pending request per requester and host, 20 per hour.
+- After 2 denials in a row, 5 minutes without new requests.
+- `sudo nedry lock` stops a host at once; `unlock` needs the admin user. Stopping the hub stops all of them.
+
+### Warning flags
+
+`guardrail` (touches Nedry, `sudoers`, PAM, users, SSH keys, or the isolation of the requester), `mutable-input`, `inline-shell`, `network-exec` (`curl … | sh`), `package-install`,
+`docker-privileged`. They are pattern matches and **can be evaded**. No flag means "nothing detected", never "safe", and the page must say so.
+
+### Audit
+
+`nedryd` logs every request, decision, approver, how it was authorized and the exit code to the journal. The hub keeps its own append-only copy, so root on a host cannot erase
+what was already sent.
+
+### Post-quantum
+
+Rule: X25519MLKEM768 is **required**, not preferred, on every TLS leg that Nedry controls. `nedryd` offers no other group, the hub accepts no other, and the
+Traefik router of every second view uses a `pq-only` TLS option.
+
+| Leg or element | Protection | State |
+|---|---|---|
+| Approval | ES256 **+ ML-DSA-65**, both required | Tested on the approver's iPhone, in Safari and as a home-screen app (2026-12-28) |
+| Every `nedryd` → hub | X25519MLKEM768 required at both ends, both with `rustls` | To be tested in the prototype |
+| Phone → hub, and second views (Traefik) | X25519MLKEM768 required | The approver's iPhone negotiates it with a server that accepts nothing else (2026-12-28). The second views, to be tested in the prototype |
+| Tailnet underneath | WireGuard with ML-KEM | On for the hub and the first host; phone and every new host **[verify]** |
+| `nedry-notify` → channel | X25519MLKEM768 required by `nedry-notify` | Telegram, Slack, Discord, Pushover and ntfy.sh negotiate it (checked 2026-12-28) |
+| Channel → phone | Assumed classical, outside our control | No command is sent through it |
+| Web push → phone | Payload encryption is classical | No command is sent through it |
+| Traefik → `nedry-view` | Plain HTTP inside one host's Docker network | Not TLS, never leaves the host |
+| Request hash, tokens, ids | SHA-256 and 256-bit random values | Enough against known quantum attacks |
+| `nedry-read` and `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them, and the API only with the `allow_classical` exception |
+| Phone → GitHub's API, to register a key | **Classical**: GitHub does not accept X25519MLKEM768 there (checked 2026-12-28) | It carries public keys and tokens that expire in an hour or less, so recording it is of no use later |
+| Identity with OIDC (only if enabled) | Its tokens are usually signed with RSA or ECDSA | **Not post-quantum**, but it only controls who can see requests |
+| TLS certificates | RSA or ECDSA | **Not post-quantum**: public CAs do not issue such certificates yet |
+
+The certificates are the only classical piece left on Nedry's own path. Breaking one needs a quantum computer **during** the connection, it does not expose recorded traffic, and
+it still does not forge an approval, because the approval does not rely on TLS.
+
+## 11. Policy and enrollment
+
+Files on **each host**, owned by root, mode 0600:
+
+```yaml
+# /etc/nedry/policy.yaml
+version: 1
+rules:
+  # "bot": full use, always asking for what matters
+  - id: bot-read
+    who: bot
+    can: git-read
+    repos: ["github:example/web", "github:example/infra"]
+    approval: never           # v1 accepts this only for reads
+  - id: bot-push
+    who: bot
+    can: git-push
+    repos: ["github:example/web"]  # infra: it can read it, not push to it
+    branches: ["bot/*"]       # never main, not even with approval
+    approval: required
+    approvers: [admin]
+  - id: bot-any
+    who: bot
+    can: any                  # any command
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+
+  # "reviewer": reads one repository and nothing else
+  - id: reviewer-read
+    who: reviewer
+    can: git-read
+    repos: ["github:example/web"]
+    approval: never
+```
+
+```yaml
+# /etc/nedry/approvers.yaml
+admin:
+  - name: phone
+    credential_id: "<base64url>"
+    es256_public_key: "<COSE key, base64url>"
+    mldsa65_public_key: "<1952 bytes, base64url>"
+```
+
+**The policy is the only place that says what each requester may do.** There are three outcomes: allowed without asking, allowed with approval, or refused.
+
+- **Refused by default.** Without a matching rule, the operation is refused at once and nobody is asked. A requester that is not in the file can do nothing through Nedry.
+- **The policy comes before the person.** An approver cannot approve something outside the policy: the request never reaches the phone. To allow it, the admin changes the file.
+- **It covers everything that goes through Nedry**: commands, reads and writes on external services, and which credential and which approvers apply. `nedryd` gives `nedry-read` only the part about
+  reads, and both identify the requester by its Unix user (`SO_PEERCRED`).
+- **Permissions and credentials belong to the requester**, not to the host ([below](#requester-identity)).
+- The first matching rule applies. In v1, `can` accepts `any` (commands), `git-read`, `git-push`, `ssh`, `api-read` and `api-write`, each from the phase that builds it. `approval: never` is only valid
+  for `git-read` and `api-read`. A file with anything else, or with unknown fields, is rejected as a whole and `nedryd` refuses every request.
+- `nedry policy` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check` validates a file and lists what each requester would gain or lose before applying it.
+- What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
+- Later, `can` accepts **named actions** (`restart-service`, `deploy`) with validated parameters. Granular permissions only mean something with named actions:
+  whoever may approve `any` can grant full root.
+- Rules live on each host and not on the hub; otherwise the hub could grant itself permissions. The cost is that a change for all hosts must be deployed to each one.
+
+### Requester identity
+
+The host only provides the broker. Each assistant or service is a separate requester:
+
+```yaml
+# /etc/nedry/requesters.yaml
+bot:                          # coding assistant
+  user: bot
+reviewer:                     # another assistant on the same host
+  user: reviewer
+backup:                       # a service in a container
+  user: "100123"              # numeric uid that the container has on the host
+```
+
+- **Each one has its own Unix user and its own socket**, `/run/nedry/r/<name>.sock`, which only that user can open. `nedryd` checks that the socket and the user reported by the kernel match.
+  There is no password or token that a requester could lose or copy.
+- **A container** gets only its own socket mounted, and needs a user that no other container shares. Without that, it cannot be a requester.
+- **Two programs under the same user are the same requester.** They can read each other's files and memory, so any separation between them would be false. `requesters.yaml` with a repeated user is a
+  configuration error.
+- **The full name is `<host>/<requester>`.** The same assistant on two hosts is two requesters with separate credentials, because private keys never move between hosts.
+- Each requester has its own limits, pending request, history and lock: `sudo nedry lock reviewer` stops one without affecting the others.
+
+`sudo nedry requester add <name>` creates the user, the socket and an empty policy, so it starts without permissions. It can also be asked from the phone, as a root command with the `guardrail` flag.
+`sudo nedry requester remove <name>` stops it, removes its rules and local keys, and leaves the deletion of its GitHub keys ready to approve.
+
+**Optional: a Tailscale node for each requester**
+
+The socket identifies a requester inside its host. A requester can **also** have its own Tailscale node, with its own address and tag, even if several share a host. It adds two things:
+
+- **Its own network permissions**: which machines and ports it reaches is decided in the tailnet policy, for each requester and not for the whole host.
+- **Asking without a local broker**: it can send requests to the hub from a machine or container that has no `nedryd`.
+
+```yaml
+# requesters.yaml on host-b, which accepts requests from a node
+remote-bot:
+  tailscale_node: "<stable node id>"
+```
+
+How it works:
+
+1. The requester runs in its own network namespace, normally a container, and its node runs next to it in a separate one. The requester cannot read the node's key or control its daemon. Another Unix user is not
+   enough: without its own network, its connections would carry the host's address.
+2. It connects to the hub, which identifies the node like any other connection ([section 9](#identity-and-access)) and passes the request to the target host.
+3. From there it is the same as [asking for another host](#asking-for-another-host): the host only has the hub's word about who asked, so **approval is always required**, reads included. `approval: never` for a
+   requester identified this way is a configuration error.
+
+| | Socket (default) | Tailscale node (optional) |
+|---|---|---|
+| Identified by | The kernel of the host | Tailscale, through the hub |
+| Reads without asking | Yes | No. A requester with both uses the socket for them |
+| Works without a local broker | No | Yes |
+| If the Tailscale account is stolen | Not affected | Someone can ask in its name, and nothing runs without a signature |
+| Cost | None | A small container (25-40 MB measured on existing nodes) |
+
+- The node only gives network and identity. Files stay separated by the user or container of each requester.
+- Nodes are tagged (`tag:nedry-<requester>`) and permanent. The free plan includes 50 tagged nodes, for non-commercial use (checked 2026-12-28); short-lived nodes have a monthly limit of minutes.
+- Removing the node in Tailscale cuts its access at once, also to everything else in the tailnet.
+
+**The limit**: a requester allowed to run `any` command as root can, once approved, read the credentials of the others. Those that must stay apart from it belong on another host.
+
+### Automatic approval (future)
+
+Not part of the first version, where the approver signs **every operation that [needs approval](#what-needs-approval)**. Later, some operations could run without asking, for the requesters and hosts that the admin chooses:
+
+```yaml
+# Future example, rejected by v1
+actions:
+  service-status:
+    run: [/usr/bin/systemctl, status, --no-pager, "{service}"]
+    params:
+      service: [web, db]            # only these values
+rules:
+  - id: bot-status
+    who: bot
+    can: [service-status]
+    approval: auto
+  - id: bot-any
+    who: bot
+    can: any
+    approval: required
+    approvers: [admin]
+```
+
+What v1 already does so that this fits without a redesign:
+
+- **One decision point.** The policy returns `Refused`, `Required`, `Never` (reads) or, in the future, `Auto`; nothing else in `nedryd` decides whether to ask.
+- **One way to run.** The runner only accepts an `AuthorizedRequest`, which records how it was authorized. Today the signature verifier is the only code that can create one.
+- **`approval` is explicit** in every rule, so an existing file never changes meaning.
+- **The audit log says why** each command ran: `signature:<credential>` today, `auto:<rule>` later.
+
+Rules that automatic approval must follow:
+
+1. Only **named actions**, with a fixed program and parameters from a list. `can: any` with `approval: auto` is a configuration error, never a warning.
+2. The requester asks for the action by name (`nedry action service-status web`). A free command is never recognised as "similar" to an action, and always needs a signature.
+3. "Read-only" is not a category that Nedry guesses: reading as root can reveal secrets to the requester, and some read commands can run others. Each action is judged when it is written.
+4. (About actions that run as root or another user; the requester's own `git pull` never asks.) Everything the action runs or reads as configuration must belong to root, not to the requester. This matters most for `git pull`, which can run hooks and change files that root uses later:
+   only fixed repositories and branches, in checkouts that the requester cannot modify.
+5. Pulling does not include restarting or deploying: those keep asking.
+6. It is decided **on the host**, by a file only root can change. The hub, the identity module and the notification channels cannot turn it on. A change to that file through Nedry carries the
+   `guardrail` flag and needs a signature.
+7. It has its own rate limit, `nedry lock` stops it too, and every run is in the audit log.
+
+An automatic action would need neither the hub nor the phone, so it would start in milliseconds and work while the hub is down.
+
+### Enrollment
+
+1. `sudo nedry approver add admin phone` prints a one-time link to `/enroll`.
+2. The phone creates the passkey and derives the ML-DSA key. `nedryd` fetches both public keys and shows one fingerprint over the two.
+3. The admin confirms, and both are pinned together. A test request completes the process.
+
+This step **trusts the hub once**: a hub that is already compromised could swap the keys. Do it on a healthy system. Removing an approver is
+`sudo nedry approver remove`, and takes effect immediately.
+
+### Adding a host
+
+The approver does not need a new passkey: the same one works for every host, because it belongs to the hub's domain. Each new host only has to be told to trust it.
+
+1. Add the host to the tailnet, with a grant to reach the hub on `tcp:443` and nothing else.
+2. Install `nedryd` with a unique `host` name, and `nedry-view` with its own host name.
+3. Accept the host on the hub, after comparing the short code ([section 9](#identity-and-access)). The hub rejects requests that claim another name.
+4. Copy the approver's public keys from a host that already trusts them, over SSH and as admin. Not through the hub: this way the hub is trusted only in the first enrollment.
+5. Add its requesters and write their rules. A new host starts with **none**, so it refuses everything.
+6. Approve a test request, and check that ML-KEM is negotiated.
+
+Removing an approver, for example after losing a phone, **has to be done on every host**. The admin tool runs over SSH against a list of hosts and reports the ones it could not reach; the
+hub also stops offering that credential at once, but that is not the security boundary.
+
+The RP ID is the hub's full name, `nedry.example.com`. **Changing that name invalidates every passkey on every host**, so the hub must keep it if it moves to another machine.
+
+## 12. Failure modes
+
+| Failure | Effect | What to do |
+|---|---|---|
+| The hub's local Tailscale daemon does not answer | New connections are refused; open ones continue | It restarts with the hub's stack |
+| Hub or tailnet down | No approvals on any host (exit 123) | The admin uses `sudo` as always |
+| A device or browser without ML-KEM or PRF | The page does not load, or it cannot approve | Use an up-to-date device; there is no classical fallback |
+| A channel or `nedry-notify` down | No notification through it; other channels keep working | Open the link printed in the requester's terminal |
+| `nedryd` down | Requesters of that host cannot ask; other hosts keep working | `systemctl restart nedryd`; the admin user is unaffected |
+| Phone lost | No approvals from it | Use another synced device; remove the key on every host |
+| Clock wrong by minutes | Requests expire too soon | Expiry only uses the host's clock, so the phone's does not matter |
+| A host reboots during a command | It is interrupted, never retried | Check its state by hand |
+
+## 13. Implementation
+
+This repository, in **Rust**: a Cargo workspace with three programs: `nedry` (CLI and daemon) and `nedry-notify`, both static for `amd64` and `arm64`, and `nedry-hub` (container image for both). If it is
+ever public: AGPL-3.0-or-later.
+
+### Why Rust
+
+- **Errors found at compile time.** The states of a request are types: the function that runs a command only accepts an `AuthorizedRequest`, and only the signature verifier can create one. Running
+  an unapproved request does not compile. Missing values and unhandled cases are compile errors too.
+- **Small, steady memory**: no garbage collector and no runtime. Useful on small machines with many other services.
+- **Post-quantum support is there**: `rustls` for X25519MLKEM768, and `aws-lc-rs` for ML-DSA-65 and ES256.
+
+What Rust does not give: correct logic, or freedom from panics. The rules below and the tests cover that. The cost is more third-party code than in Go, whose standard library
+already includes ML-KEM and ML-DSA.
+
+### Rules for `nedryd`
+
+It runs as root, so it is kept small:
+
+| Topic | Rule |
+|---|---|
+| Memory | Every input has a size limit before it is read. `MemoryMax=64M` in its systemd unit; target below 10 MB when idle **[verify]** |
+| Panics | `unwrap`, `expect`, indexing and unchecked arithmetic are build errors (Clippy). Overflow checks stay on in release builds |
+| If it still panics | `panic = "abort"` and systemd restarts it. Pending requests are lost, so it **fails closed**; commands already running continue in their own units |
+| Unsafe code | `#![forbid(unsafe_code)]` in our own crates |
+| Concurrency | A few plain threads (one per hub connection, one per running command), no async runtime |
+| Dependencies | Few and pinned: `rustls`, `aws-lc-rs`, a small HTTP client, `serde`, `rustix`. `cargo deny` checks advisories, licenses and sources on every build |
+| TLS | A `rustls` provider whose only group is X25519MLKEM768, TLS 1.3 only |
+
+`aws-lc-rs` wraps a C and assembly library (AWS-LC), so the cryptography itself is not Rust. The pure Rust alternative for ML-DSA (`ml-dsa`) states that it has never been
+independently audited, so `nedryd` does not use it.
+
+`nedry-hub` may use an async server (`axum`) and SQLite: it has no privileges and serves many slow connections. Its container also gets a memory limit.
+
+- **WebAuthn**: a small parser for just the fields in section 10, instead of a complete library.
+- **ML-DSA in the browser**: the browser's own implementation if it has one; otherwise a pinned library, served by us and tested against the official NIST vectors.
+- **Versions**: pinned, and excluded from automatic updates. The request format has a version (`v`), and the hub accepts the current and the previous one, so hosts can be updated one at a time.
+
+```
+crates/nedry/           CLI and daemon
+crates/nedry-hub/       web service
+crates/nedry-identity/  who connects and with which role; one module per provider
+crates/nedry-notify/    events, shared delivery, one module per channel
+crates/nedry-core/      request format, limits, hash; shared by both
+crates/nedry-approval/  WebAuthn and ML-DSA verification
+crates/nedry-policy/    rules and flags
+crates/nedry-external/  one module per credential type, and the read proxy
+web/                    approval page (EN, ES); icon from docs/assets/nedry-icon.svg
+tests/e2e/              one hub, two hosts and a software passkey
+fuzz/                   request and assertion parsers
+```
+
+### Tests
+
+- **Verification**: valid vectors plus one failing case per check in section 10 (wrong origin, no user verification, unknown key, changed byte, expired, reused,
+  missing or invalid ML-DSA signature, signatures from two different credentials).
+- **Post-quantum**: a client or a server that only offers X25519 must fail the handshake, in both directions and on every leg.
+- **Adversarial end to end**: a hub that answers "approved" without a signature, replays an old one, or swaps two requests; a script changed after the request; a requester
+  that sends a false uid or asks for a file it cannot read; a CLI that disconnects.
+- **Between hosts**: an approval for host A sent to host B, a host that claims another name, an approver pinned on only one of them.
+- **Fuzzing** (`cargo fuzz`) of the request and assertion parsers.
+- **Memory**: a long run with thousands of requests, including oversized ones, stays under the limits.
+- **External services**: a requester's Git hook, configuration or changed bundle never sees the credential or alters the push; output and errors never contain it; a redirect to another host fails.
+- **Reads**: with the read credential, a push, a deletion and an API write must be refused by the service itself and by the proxy; a repository outside the list fails; the requester cannot find the token
+  in its environment, files, processes or Git output.
+- **Keys on demand**: the master key never appears in the hub's memory, disk or logs, nor on a host; a tampered public key, repository or permission does not verify; a repository outside the policy never
+  creates a request.
+- **Between hosts, on request**: a rule with `from` and without approval is rejected; host A asking for something that B does not allow is refused; a false origin still needs the signature.
+- **Local work is untouched**: the requester edits, builds and commits with `nedryd` stopped.
+- **Always ask**: every rule that v1 accepts, except reads, ends in a signature check. A policy with `approval: auto`, `approval: never` on something that is not a read, a missing `approval` or an
+  unknown field stops all requests.
+- **Identity of requesters**: one opens the socket of another, a container uses the wrong one, two share a user, or one looks for the other's keys. All must fail.
+- **Requesters with a node**: `approval: never` is rejected; the requester cannot read its node's key or use another's node; a node removed from the tailnet can no longer ask.
+- **Policy**: with two requesters, each operation of one is tried by the other and refused. Outside the policy nothing reaches the hub, and a valid signature does not help. A push to a branch that is not
+  allowed is refused before asking.
+- **Identity**: one shared test suite for every provider, with a fake one. A valid token from another node, a pending host, an unknown device asking for the list, and an identity with every
+  role trying to approve without a signature must all fail.
+- **Channels**: one shared test suite that every channel must pass against a fake server (timeout, rejection, retry, expiry, no post-quantum group). An event never contains the command.
+- **Speed**: the end-to-end suite adds a 21 ms round trip between host and hub, and fails if the 95th percentile exceeds the [budget](#speed). It also covers a slow or blocked channel, and a
+  hub connection cut in the middle of a request. `nedry logs --timing <id>` shows the time of each step in production.
+- **By hand**: Face ID on a real phone, Telegram, and expiry.
+
+## 14. Deployment
+
+This repository ships programs and an image, never a real configuration. Each installation keeps its own, in a private place, because it describes that network:
+
+| Piece | Runs as | Needs |
+|---|---|---|
+| `nedry-hub` | A container that shares the network of its own Tailscale node | A name that will not change, a certificate, and rules that let only the hosts and the approver's devices reach it, on `tcp:443`. It may not start connections to anyone |
+| `nedryd`, `nedry-notify` | systemd services on every host | `policy.yaml`, `requesters.yaml`, `approvers.yaml` and `channels.yaml`, owned by root |
+| `nedry-view` | A static container on every host | A TLS proxy that only accepts X25519MLKEM768 |
+
+- Exclude the images from automatic updates.
+- The machine of the hub can be a host too. Its `nedryd` would be separate from the hub, but whoever has root there already controls both.
+- Programs that share a Unix user are one requester: give each one that needs different permissions its own user first.
+
+## 15. Phases
+
+| Phase | Content | Done when |
+|---|---|---|
+| 0. Prototype | Hub, two hosts and CLI in throwaway containers, software passkey. A test page to check PRF on the real phone (**done**, 2026-12-28) | The adversarial tests pass, and the phone returns the same PRF secret twice, in the browser and as a home-screen app |
+| 1. First version | Real passkey, Telegram, Tailscale identity, the hub and one host installed | A requester installs a package after Face ID, and every denied case fails |
+| 1b. External services | Reads through `nedry-read` and `git-push` first, then `ssh`. Keys created on demand from the phone. The requester's own credentials removed and revoked | `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push |
+| 2. Web push | The page installed on the phone's home screen, a second channel, and the live list | A push opens the request, an open page shows new ones without a notification, and the second channel was added without touching `nedryd` |
+| 3. More hosts and users | Second real host, requests from one host to another, optional Tailscale node for each requester, named actions, more approvers, history page, OIDC identity if there are more people | The second host is added with the steps of section 11, without touching the first |
+| 4. Native app | Approve from the notification, ML-DSA key inside the Secure Enclave | Only if phase 2 falls short; push needs a paid Apple developer account |
+
+Automatic approval has no phase yet. It needs named actions (phase 3), some months of audit log to choose which ones are worth it, and its own security review.
+
+The format and the hub support several hosts from phase 0; phase 3 only installs them. Independent of the phases: moving the hub to its own VM, with the same name.
+
+## 16. Open questions
+
+1. **PRF missing on some device** (for example a hardware key): leave it out, or give it a separate ML-DSA key? Proposed: leave it out.
+2. **`run_as` for deployments**: checkouts on the first host belong to the admin user. Run `git pull` as that user, or move deployments to a root-owned checkout?
+   Proposed: named action `deploy`, only from a merged commit.
+3. **Shared passkeys**: accept keys synced by the platform account, or require a hardware key? Proposed: accept synced keys, and add a hardware key as a backup if it supports PRF.
+4. **Resolved** (2026-12-28): a container that shares the network of its own Tailscale node sees the real tailnet address, and the node's local API identifies the device.
+5. **[verify]** The phone can register a deploy key from the page: GitHub answers cross-origin requests to both endpoints (checked 2026-12-28), but the full flow is untested. From the phone's page, the API answers a request with a
+   fake token as expected (401).
+6. **[verify]** Receiving push in the home-screen web app on iOS. Passkeys work there, and the push interface is available (2026-12-28); sending one is untested.
+
+## 17. Rejected alternatives
+
+| Alternative | Why not |
+|---|---|
+| Allowlist of commands without approval | Does not cover "almost any command" |
+| `sudo` + `pam_ssh_agent_auth`, with a key on the phone (Silo) | Shows the command, but not the content of scripts, and one approval per `sudo`; it depends on a very new app. Nedry's `git-push` replaces the idea for that too |
+| `sudo-approve` as it is | Closest design (signature verified on the host), but it does not require user verification, seems not to receive the real command, and its domains are fixed in the code |
+| Passkey signature alone (ES256) | Not post-quantum |
+| Full command in notifications | The last leg is assumed classical, so recorded commands could be read in the future; the second view replaces it |
+| Native app from the start, with ML-DSA in the Secure Enclave | The strongest option (iOS 26 or later), but it needs a paid account and much more work. It is phase 4 |
+| Tailscale or OIDC identity as the approval | It is not tied to a command, and whoever controls that account or service would become root |
+| Hub behind the shared reverse proxy | It would hide who connects; its own node also makes a later move to a VM easier |
+| Credentials per host | Fewer keys, but every assistant on a host would share the same access |
+| Tailscale as the only identity of requesters | It would open the automatic reads to whoever controls that account, and every local request would depend on the network |
+| A token for each requester | Another program could copy it; the system already knows which user is asking |
+| Deploy keys registered from the admin's laptop | It works, but every change would wait for the laptop |
+| GitHub App key on a server | Fully automatic, but whoever controls that server could delete every repository |
+| GitHub App tokens of one hour for Git | No keys to manage, but they only work over HTTPS, which GitHub does not offer with post-quantum key exchange |
+| Polling the hub | Adds waits or needless traffic; a permanent stream delivers at once |
+| Running commands directly instead of in systemd units | Saves about 25 ms, but loses the clean environment, limits and process cleanup |
+| Approve or deny buttons in Telegram, Slack... | Whoever controls the bot or the account becomes root |
+| Channels inside `nedryd` | Simpler, but every platform would add code, tokens and network access to a root process |
+| Decision made on the hub | A compromised hub would mean root on every host |
+| Policy stored on the hub | Easier with many hosts, but the hub could grant itself permissions |
+| Go | Fewer dependencies and simpler builds, but more memory and weaker compile-time guarantees for a root daemon |
+| `NOPASSWD` wrapper through `sudo` | See [section 3](#why-a-daemon-and-not-sudo) |
