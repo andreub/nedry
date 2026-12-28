@@ -14,12 +14,13 @@ start() {
   say "1/4  Building and starting"
   docker build -q -t nedry-demo -f demo/Dockerfile . >/dev/null
   docker network inspect nedry-demo >/dev/null 2>&1 || docker network create nedry-demo >/dev/null
-  # An older demo did not share this socket with the hub.
-  docker volume inspect nedry-demo-sock >/dev/null 2>&1 || docker rm -f nedry-demo-ts >/dev/null 2>&1 || true
+  # An older demo did not let the hub ask for the certificate. The node keeps its state in a volume.
+  docker inspect nedry-demo-ts 2>/dev/null | grep -q TS_PERMIT_CERT_UID || docker rm -f nedry-demo-hub nedry-demo-ts >/dev/null 2>&1 || true
   if ! docker inspect nedry-demo-ts >/dev/null 2>&1; then
     # Its own DNS: a new node may not use the DNS server of the tailnet.
     docker run -d --name nedry-demo-ts --hostname nedry-demo --network nedry-demo --dns 9.9.9.9 --dns 1.1.1.1 \
       --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun -e TS_DEBUG_FIREWALL_MODE=nftables \
+      -e TS_PERMIT_CERT_UID=65532 \
       -v nedry-demo-state:/var/lib/tailscale -v nedry-demo-sock:/var/run/tailscale --entrypoint tailscaled tailscale/tailscale:latest \
       --socket=/var/run/tailscale/tailscaled.sock --statedir=/var/lib/tailscale >/dev/null
     sleep 2
@@ -33,26 +34,26 @@ start() {
     until ts status >/dev/null 2>&1; do sleep 2; done
   fi
   name=$(ts status --json --peers=false | sed -n 's/.*"DNSName": "\(.*\)\.",*/\1/p' | head -1)
-  say "2/4  Certificate for $name (up to a minute)"
-  ts cert --cert-file /var/lib/tailscale/demo-cert.pem --key-file /var/lib/tailscale/demo-key.pem "$name" >/dev/null
-  # The Tailscale container has no right to change owners, so another one hands the files to the hub's user.
-  docker run --rm -v nedry-demo-state:/state:ro -v nedry-demo-cert:/cert nedry-demo sh -c '
-    rm -f /cert/*.pem; cp /state/demo-cert.pem /cert/cert.pem; cp /state/demo-key.pem /cert/key.pem
-    chown -R 65532 /cert; chmod 400 /cert/*.pem'
-
+  say "2/4  Starting the hub, with a certificate for $name (up to a minute)"
   # A passkey added earlier is kept.
   keys=$(docker exec nedry-demo-host-a cat /etc/nedry/approvers.yaml 2>/dev/null || true)
   docker rm -f nedry-demo-hub nedry-demo-host-a nedry-demo-host-b >/dev/null 2>&1 || true
+  docker volume rm nedry-demo-cert >/dev/null 2>&1 || true # from an older demo
   # Every device of the person who allowed this node may see the list of requests.
   viewers=$(ts status --json | awk -F'"' '/^ *"(ID|UserID)":/ {
     if ($2 == "ID" && $4 != "") id = $4
     else if ($2 == "UserID") { gsub(/[^0-9]/, "", $3); if (me == "") me = $3; else if ($3 == me && id != "") printf "%s\"%s\"", (n++ ? ", " : ""), id }
   }')
-  printf 'listen: 0.0.0.0:443\ncertificate: /cert/cert.pem\nprivate_key: /cert/key.pem\ndata: /data\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {}\n' "$viewers" |
-    docker run --rm -i -v nedry-demo-cert:/cert -v nedry-demo-data:/data nedry-demo sh -c 'cat > /cert/hub.yaml && rm -f /data/hosts.json && chown 65532 /data && chown 65532 /cert/hub.yaml && chmod 400 /cert/hub.yaml'
+  printf 'listen: 0.0.0.0:443\ncertificate: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\ndata: /data\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {}\n' "$viewers" |
+    docker run --rm -i -v nedry-demo-config:/config -v nedry-demo-data:/data nedry-demo sh -c 'cat > /config/hub.yaml && chmod 444 /config/hub.yaml && rm -f /data/hosts.json && chown 65532 /data'
   docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
-    --security-opt no-new-privileges --memory 64m -v nedry-demo-cert:/cert:ro \
-    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/cert/hub.yaml nedry-demo nedry-hub >/dev/null
+    --security-opt no-new-privileges --memory 64m -v nedry-demo-config:/config:ro \
+    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/config/hub.yaml nedry-demo nedry-hub >/dev/null
+  tries=0
+  until docker logs nedry-demo-hub 2>&1 | grep -q ready; do
+    tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
+    sleep 0.5
+  done
   for host in host-a host-b; do
     docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
       umask 077; mkdir -p /etc/nedry; cd /etc/nedry
@@ -131,7 +132,7 @@ case "${1:-}" in
   down)
     docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock logout 2>/dev/null || true
     docker rm -f nedry-demo-hub nedry-demo-host-a nedry-demo-host-b nedry-demo-ts >/dev/null 2>&1 || true
-    docker volume rm nedry-demo-state nedry-demo-cert nedry-demo-sock nedry-demo-data >/dev/null 2>&1 || true
+    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data >/dev/null 2>&1 || true
     docker network rm nedry-demo >/dev/null 2>&1 || true
     docker image rm nedry-demo >/dev/null 2>&1 || true
     echo "Removed. Delete the passkey for nedry-demo from your phone." ;;

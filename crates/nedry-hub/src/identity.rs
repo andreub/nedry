@@ -6,12 +6,8 @@ use std::time::Duration;
 use axum::extract::connect_info::Connected;
 use axum::serve::IncomingStream;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
-use crate::Tls;
-
-const MAX_ANSWER: u64 = 1024 * 1024;
+use crate::{Tls, tailscale};
 
 /// Another provider (for example OIDC) would be one more line here.
 #[derive(Debug, Default, Deserialize)]
@@ -43,7 +39,7 @@ impl Provider {
     pub async fn identify(&self, peer: Peer) -> Option<Device> {
         match self {
             Provider::None => None,
-            Provider::Tailscale { socket } => tokio::time::timeout(Duration::from_secs(2), whois(socket, peer.0)).await.ok()?,
+            Provider::Tailscale { socket } => whois(socket, peer.0).await,
         }
     }
 }
@@ -64,18 +60,8 @@ struct Node {
 }
 
 async fn whois(socket: &str, address: SocketAddr) -> Option<Device> {
-    let mut stream = UnixStream::connect(socket).await.ok()?;
     let address = address.to_string().replace('[', "%5B").replace(']', "%5D").replace(':', "%3A");
-    // HTTP/1.0, so the answer ends when the connection closes.
-    let ask = format!("GET /localapi/v0/whois?addr={address} HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n");
-    stream.write_all(ask.as_bytes()).await.ok()?;
-    let mut answer = Vec::new();
-    stream.take(MAX_ANSWER).read_to_end(&mut answer).await.ok()?;
-    let answer = String::from_utf8(answer).ok()?;
-    let (head, body) = answer.split_once("\r\n\r\n")?;
-    if head.split(' ').nth(1) != Some("200") {
-        return None;
-    }
-    let node = serde_json::from_str::<Whois>(body).ok()?.node;
+    let answer = tailscale::get(socket, &format!("whois?addr={address}"), Duration::from_secs(2)).await.ok()?;
+    let node = serde_json::from_str::<Whois>(&answer).ok()?.node;
     (!node.stable_id.is_empty()).then_some(Device { id: node.stable_id, name: node.computed_name })
 }

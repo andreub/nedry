@@ -64,9 +64,10 @@ pub struct World {
     pub push: Option<Platform>,
 }
 
-/// Answers `whois` like the local Tailscale daemon.
+/// Answers like the local Tailscale daemon. Its node has joined once `tailscale.pem` exists next to the socket.
 fn pretend_tailscale(socket: &Path, device: Arc<Mutex<Option<&'static str>>>) {
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    let pair = socket.with_file_name("tailscale.pem");
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut io = BufReader::new(stream);
@@ -75,8 +76,16 @@ fn pretend_tailscale(socket: &Path, device: Arc<Mutex<Option<&'static str>>>) {
             if !head.ends_with("\r\n\r\n") {
                 continue; // The hub was stopped in the middle of the question.
             }
-            assert!(head.starts_with("GET /localapi/v0/whois?addr=127.0.0.1%3A"), "{head}");
+            let path = head.strip_prefix("GET /localapi/v0/").and_then(|h| h.split(' ').next()).unwrap_or_default();
             let answer = match *device.lock().unwrap() {
+                _ if path == "status?peers=false" => {
+                    let names = if pair.exists() { format!("[\"{NAME}\"]") } else { "null".into() };
+                    format!("HTTP/1.0 200 OK\r\n\r\n{{\"CertDomains\":{names}}}")
+                }
+                _ if path == format!("cert/{NAME}?type=pair") => {
+                    format!("HTTP/1.0 200 OK\r\n\r\n{}", std::fs::read_to_string(&pair).unwrap())
+                }
+                _ if !path.starts_with("whois?addr=127.0.0.1%3A") => panic!("unexpected question: {head}"),
                 Some(id) => format!(
                     "HTTP/1.0 200 OK\r\n\r\n{{\"Node\":{{\"ID\":1,\"StableID\":\"{id}\",\"ComputedName\":\"my-phone\"}}}}"
                 ),
@@ -227,9 +236,13 @@ impl World {
         let device = Arc::new(Mutex::new(Some("phone-id")));
         let push = setup.list.then(Platform::new);
         let mut extra = String::new();
+        let mut certificate = format!("{{provider: files, certificate: {0}/cert.pem, private_key: {0}/key.pem}}", dir.display());
         if let Some(push) = &push {
             std::fs::create_dir(dir.join("data")).unwrap();
             std::fs::write(dir.join("push.pem"), &push.ca).unwrap();
+            let pem = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+            std::fs::write(dir.join("tailscale.pem"), pem("key.pem") + &pem("cert.pem")).unwrap();
+            certificate = format!("{{provider: tailscale, socket: {}/tailscaled.sock}}", dir.display());
             pretend_tailscale(&dir.join("tailscaled.sock"), device.clone());
             extra = format!(
                 "identity: {{provider: tailscale, socket: {0}/tailscaled.sock}}\nviewers: [phone-id]\ndata: {0}/data\npush: {{ca: {0}/push.pem, services: [localhost]}}\n",
@@ -239,8 +252,7 @@ impl World {
         private(
             &dir.join("hub.yaml"),
             &format!(
-                "listen: 127.0.0.1:{hub_port}\ncertificate: {0}/cert.pem\nprivate_key: {0}/key.pem\ncertificate_check_seconds: 1\nhosts:\n{hub_hosts}{extra}",
-                dir.display()
+                "listen: 127.0.0.1:{hub_port}\ncertificate: {certificate}\ncertificate_check_seconds: 1\nhosts:\n{hub_hosts}{extra}"
             ),
         );
         let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None, device, push };

@@ -1,10 +1,12 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
+mod certificate;
 mod hosts;
 mod identity;
 mod list;
 mod page;
 mod push;
+mod tailscale;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -36,10 +38,9 @@ const LONG_WAIT: Duration = Duration::from_secs(25);
 #[serde(deny_unknown_fields)]
 struct Config {
     listen: SocketAddr,
-    certificate: String,
-    private_key: String,
-    /// How often to look for a renewed certificate in those files.
-    #[serde(default = "a_minute")]
+    certificate: certificate::Source,
+    /// How often to look for a renewed certificate.
+    #[serde(default = "an_hour")]
     certificate_check_seconds: u64,
     /// Hosts that need no acceptance: name, and SHA-256 (hex) of the token.
     #[serde(default)]
@@ -57,45 +58,8 @@ struct Config {
     push: Option<push::Config>,
 }
 
-fn a_minute() -> u64 {
-    60
-}
-
-/// The certificate in use. Tailscale and Let's Encrypt renew theirs every few weeks, and a restart would cut every connection.
-struct Certificate {
-    paths: (String, String),
-    pem: (Vec<u8>, Vec<u8>),
-    acceptor: watch::Sender<TlsAcceptor>,
-}
-
-impl Certificate {
-    fn load(certificate: &str, private_key: &str) -> std::io::Result<Self> {
-        let pem = (std::fs::read(certificate)?, std::fs::read(private_key)?);
-        let acceptor = watch::Sender::new(TlsAcceptor::from(nedry_http::server_config(&pem.0, &pem.1)?));
-        Ok(Certificate { paths: (certificate.into(), private_key.into()), pem, acceptor })
-    }
-
-    /// Reads the files again. The two are replaced one after the other: until they match, the old pair stays.
-    fn refresh(&mut self) -> std::io::Result<bool> {
-        let pem = (std::fs::read(&self.paths.0)?, std::fs::read(&self.paths.1)?);
-        if pem == self.pem {
-            return Ok(false);
-        }
-        self.acceptor.send_replace(TlsAcceptor::from(nedry_http::server_config(&pem.0, &pem.1)?));
-        self.pem = pem;
-        Ok(true)
-    }
-
-    async fn keep_fresh(mut self, every: Duration) {
-        loop {
-            tokio::time::sleep(every).await;
-            match self.refresh() {
-                Ok(false) => {}
-                Ok(true) => eprintln!("nedry-hub: new certificate in use"),
-                Err(e) => eprintln!("nedry-hub: cannot use the new certificate, the old one stays: {e}"),
-            }
-        }
-    }
+fn an_hour() -> u64 {
+    3600
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,7 +415,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let data = config.data.ok_or("hub.yaml has no `data` folder")?;
         std::process::exit(hosts::command(&data, args.get(1..).unwrap_or_default()));
     }
-    let certificate = Certificate::load(&config.certificate, &config.private_key)?;
+    let certificate = certificate::Certificate::load(config.certificate).await?;
     let push = config
         .push
         .map(|c| push::Push::start(c, config.data.as_deref().ok_or("push needs a `data` folder")?, &config.viewers))

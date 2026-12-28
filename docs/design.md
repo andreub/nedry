@@ -458,7 +458,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `GET /enroll/{id}` | phone | Create a passkey ([section 11](#11-policy-and-enrollment)) |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
-  proxy it would only see internal addresses, and could not tell who connects. The certificate comes from a DNS challenge and is mounted read-only; the hub reloads it when it changes.
+  proxy it would only see internal addresses, and could not tell who connects. The hub asks the node's local API for the certificate (`TS_PERMIT_CERT_UID` allows it to that user only), keeps the key in memory, and asks again every hour, so a renewal needs no restart. PEM files are the other option.
 - **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
 - **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
 - **Denying** needs no signature, only the link: at worst, someone blocks a request.
@@ -917,7 +917,7 @@ This step **trusts the hub once**: a hub that is already compromised could swap 
 ### Releases
 
 `git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries the
-two programs and the systemd units for the host to copy. The hub looks at its certificate files every minute and uses a renewed pair without a restart; while the two files do not match, the old pair stays.
+two programs and the systemd units for the host to copy. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
 
 ### Adding a host
 
@@ -1105,6 +1105,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 | Full command in notifications | The last leg is assumed classical, so recorded commands could be read in the future; the second view replaces it |
 | Native app from the start, with ML-DSA in the Secure Enclave | The strongest option (iOS 26 or later), but it needs a paid account and much more work. It is phase 4 |
 | Tailscale or OIDC identity as the approval | It is not tied to a command, and whoever controls that account or service would become root |
+| Tailscale inside the hub's program | The Rust library is experimental: no HTTPS certificates and no post-quantum tunnel yet (December 2026). The C library puts Go in the hub, and a Tailscale update would need a Nedry release. Two containers also keep the node's key away from the process that answers the network. Look again when the Rust library has both |
 | Hub behind the shared reverse proxy | It would hide who connects; its own node also makes a later move to a VM easier |
 | Credentials per host | Fewer keys, but every assistant on a host would share the same access |
 | Tailscale as the only identity of requesters | It would open the automatic reads to whoever controls that account, and every local request would depend on the network |

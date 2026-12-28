@@ -145,3 +145,40 @@ fn a_test_only_goes_to_an_address_that_is_on() {
     assert_eq!(push(&w, "test", ORIGIN, &endpoint), 404);
     assert_eq!(platform.calls.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn the_certificate_comes_from_tailscale_and_is_renewed() {
+    let mut w = world();
+    let pair = w.dir.join("tailscale.pem");
+    let old = w.client(None);
+    let connects = |c: &nedry_http::Client| {
+        c.connect(Duration::from_secs(3)).and_then(|mut io| c.send(&mut io, "GET", "/manifest.webmanifest", b"", 10_000)).is_ok()
+    };
+    assert!(connects(&old));
+
+    // The hub starts before its node has joined: it waits, and does not exit.
+    w.stop_hub();
+    let first = std::fs::read(&pair).unwrap();
+    std::fs::remove_file(&pair).unwrap();
+    let late = std::thread::spawn({
+        let pair = pair.clone();
+        move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            std::fs::write(pair, first).unwrap();
+        }
+    });
+    let start = std::time::Instant::now();
+    w.start_hub();
+    late.join().unwrap();
+    assert!(start.elapsed() > Duration::from_millis(1200) && connects(&old));
+
+    let new = rcgen::generate_simple_self_signed(vec![NAME.into()]).unwrap();
+    std::fs::write(&pair, new.signing_key.serialize_pem() + &new.cert.pem()).unwrap();
+    std::fs::write(w.dir.join("cert.pem"), new.cert.pem()).unwrap();
+    let start = std::time::Instant::now();
+    while !connects(&w.client(None)) {
+        assert!(start.elapsed() < Duration::from_secs(5), "the new certificate is not in use");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!connects(&old));
+}
