@@ -74,8 +74,12 @@ pub fn add(dir: &Path, name: &str) -> Result<(), String> {
         status => return Err(format!("the hub answered {status}")),
     }
     let link = format!("{}/pair#{secret}", config.origin);
+    println!();
     if let Ok(code) = qrcode::QrCode::new(&link) {
-        println!("\n{}", code.render::<qrcode::render::unicode::Dense1x2>().build());
+        // Always black on white: in a dark terminal the colours would be the other way round, and some readers fail.
+        for line in code.render::<qrcode::render::unicode::Dense1x2>().build().lines() {
+            println!("\x1b[38;5;16;48;5;231m{line}\x1b[0m");
+        }
     }
     println!("Scan it with the phone, or open this link there (15 minutes):\n\n  {link}\n");
     println!("Do not share it: whoever opens it can become {name} on {}.", config.host);

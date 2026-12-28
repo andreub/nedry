@@ -109,10 +109,19 @@ fn only_a_registered_passkey_on_an_allowed_device_adds_a_host() {
     assert_eq!(w.pair_with(secret, key, |p| p.approver = "guest".into(), |_| ()), 403);
     assert_eq!(w.pair_with(secret, key, |_| (), |p| p.passkey.mldsa65 = b64(&other.mldsa65_public())), 403);
     assert_eq!(w.pair_with(secret, key, |_| (), |p| p.passkey.es256 = b64(&other.es256_public())), 403);
-    // Another web page, open on the phone.
+    // The id of a registered passkey with other keys, which sign well.
+    let mut fake = SoftKey::new();
+    fake.id = key.id.clone();
+    assert_eq!(w.pair(secret, &fake), 403);
+    // Another web page, open on the phone, that sends a good answer.
     let path = format!("/api/v1/pairings/{}", Pairing::id_of(&unb64(secret).unwrap()));
-    let any = Paired { device: String::new(), passkey: key.enroll(b"x", ORIGIN, NAME), mac: String::new() };
-    assert_eq!(w.post("https://evil.example", &path, &any), 403);
+    let mut good = None;
+    let spoil = |p: &mut Paired| {
+        good = Some(p.clone());
+        p.passkey.es256.clear();
+    };
+    assert_eq!(w.pair_with(secret, key, |_| (), spoil), 403);
+    assert_eq!(w.post("https://evil.example", &path, &good), 403);
     // The other host cannot read the answer.
     let answer = format!("{path}/answer");
     assert_eq!(w.call(Some(w.token("host-a")), "GET", &answer, b"").0, 202);

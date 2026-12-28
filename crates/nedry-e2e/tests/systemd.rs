@@ -149,7 +149,8 @@ fn the_service_works_with_its_sandbox() {
     // It restarts while a command runs, and the command ends its work.
     let asked = ask(&["--", "sh", "-c", "sleep 2; echo end > /root/nedry-probe"]);
     w.approve(&asked.id);
-    wait_for("the command starts", || !sh("pgrep -f 'nedry-prob[e]'").is_empty());
+    // Its own process: the text of the command is also in the arguments of `nedry run` and of `systemd-run`.
+    wait_for("the command starts", || !sh("pgrep -fx 'sleep 2'").is_empty());
     sh("systemctl restart nedryd");
     drop(asked);
     wait_for("the command ends", || sh("cat /root/nedry-probe").starts_with("end"));
