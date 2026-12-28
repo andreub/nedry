@@ -28,6 +28,12 @@ export const command = (argv) => el('p', { class: 'cmd' }, argv.map((a, i) => (i
 export const card = (extra, ...children) => el('div', { class: `card ${extra}` }, ...children);
 export const section = (title, ...children) => el('section', {}, el('h2', {}, ...[title].flat()), ...children);
 export const small = (...children) => el('p', { class: 'small' }, ...children);
+/** What the settings show now. */
+export async function settingsNow() {
+  const answer = await fetch('/settings', { cache: 'no-store' });
+  if (!answer.ok) throw new Error(String(answer.status));
+  return JSON.parse(new DOMParser().parseFromString(await answer.text(), 'text/html').getElementById('data').textContent);
+}
 export const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '' });
 
 // The colour is the state, and the same on every page. Orange: waiting. Green: approved. Red: denied, or an answer that is

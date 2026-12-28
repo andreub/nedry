@@ -411,21 +411,34 @@ fn the_settings_say_where_nobody_can_approve() {
     b.click("button.go");
     b.act(json!({ "op": "has", "at": "button.go", "text": "Check" }));
     b.click("button.go");
+    // The last step takes it to the hosts, with the first one. Nothing happens without that.
+    b.phase("spread");
+    assert!(b.text("main").contains("able to approve on host-a."));
+    b.shot("9-spread");
+    b.act(json!({ "op": "refuseOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "was not used" }));
+    assert!(!w.passkeys_on("host-a").contains("my-phone-2"));
+    b.click("button.go");
     b.phase("created");
+    assert!(b.text("main").contains("Works on host-a."));
+    b.shot("9-spread-done");
+    assert!(w.passkeys_on("host-a").contains("my-phone-2"));
     b.open("/settings");
-    let new = ".passkey:nth-of-type(2)";
-    assert!(b.text(new).contains("No host accepts it yet"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 2, "both can go");
+
+    // Whoever leaves it for later has it in the settings.
+    let third = SoftKey::new();
+    assert_eq!(w.register(&third), 200);
+    let new = ".passkey:nth-of-type(3)";
+    b.act(json!({ "op": "has", "at": new, "text": "No host accepts it yet" }));
     b.click(&format!("{new} button"));
     b.act(json!({ "op": "has", "at": new, "text": "able to approve on host-a" }));
-    b.shot("9-use-also");
-    b.act(json!({ "op": "refuseOnce" }));
-    b.click(&format!("{new} button"));
-    b.act(json!({ "op": "has", "at": new, "text": "was not used" }));
-    assert!(!w.passkeys_on("host-a").contains("my-phone-2"));
     b.click(&format!("{new} button"));
     b.act(json!({ "op": "has", "at": new, "text": "Works on host-a" }));
-    assert!(w.passkeys_on("host-a").contains("my-phone-2"));
-    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 2, "now both can go");
+    assert!(w.passkeys_on("host-a").contains("my-phone-3"));
+    assert_eq!(w.forget(&third.id, &third), 200);
+    b.act(json!({ "op": "gone", "at": new }));
 
     // Without host-b, only host-a is there.
     b.click(".host.nobody button");
@@ -441,6 +454,10 @@ fn the_settings_say_where_nobody_can_approve() {
     b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
     b.click(".passkey button");
     b.act(json!({ "op": "has", "at": ".gone", "text": "No host accepts it any more" }));
+    // Without loading the page again, the one that is left says that it cannot go, and has no button.
+    assert!(b.text(".passkey").contains("You cannot remove it: it is the only one on host-a"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 0);
+    b.shot("9-last");
     assert_eq!(w.passkeys_on("host-a").lines().count(), 1);
     b.no_problems();
 }

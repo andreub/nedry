@@ -120,6 +120,7 @@ button:disabled { opacity: .5; cursor: default; }
 .host[open] .state::after { transform: rotate(225deg); margin-bottom: 0; }
 .host.nobody .state { color: var(--bad); font-weight: 600; }
 .host > :not(summary) { margin-top: .6rem; }
+.gone:not(:empty) { margin-top: .6rem; }
 .command { display: block; user-select: all; overflow-wrap: anywhere; }
 .plain { width: 100%; margin-top: .8rem; color: inherit; }
 .plain + .small:not(:empty) { margin-top: .6rem; }

@@ -1,7 +1,7 @@
 // Creating the passkey, once for every host, and adding hosts with it.
 import { T, spanish } from './texts.js';
 import { NoPrf, b64, createPasskey, hmac, sha256, join, sign, unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, small, title } from './ui.js';
+import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
 const text = new TextEncoder();
 const explain = (e) => (e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : e.name === 'InvalidStateError' ? T.haveOne : e.message === '409' ? T.tooMany : T.failedSend);
@@ -23,23 +23,51 @@ export function passkeyPage(app, { passkeys }) {
   // Whoever comes from the link of a host goes back to it.
   const next = location.hash.length > 1 ? `/pair${location.hash}` : '/';
   const { button, status, say, does } = action(T.create);
-  const steps = section([], card('', el('p', {}, T.createWhy), small(T.createSteps)), card('claim', el('p', {}, T.createHint)));
+  let created;
+  const steps = section([], card('', el('p', {}, T.createWhy), small(passkeys.length ? T.createStepsMore : T.createSteps)), card('claim', el('p', {}, T.createHint)));
   const heading = title(T.createTitle), actions = el('div', { class: 'actions' }, button);
   app.replaceChildren(bar(heading), steps, actions, status);
   does(async () => {
     // Without asking for another one, a phone that has one already says so. To change it, the old one has to be there too.
     const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id));
+    created = passkey.id;
     button.textContent = T.check; button.disabled = false; say('');
     does(async () => {
       const { assertion, mldsa65Public } = await sign('nedry/v1/enroll', text.encode(location.hostname), [passkey.id]);
       await checked(await post('/api/v1/passkeys', { es256: b64(passkey.es256), mldsa65: b64(mldsa65Public), assertion }));
-      document.body.dataset.phase = 'created';
-      heading.textContent = T.created;
-      steps.replaceChildren(el('p', {}, next === '/' ? T.createdNext : T.createdBack));
-      actions.replaceChildren(el('a', { class: 'go button', href: next }, next === '/' ? T.all : T.goOn));
-      say('');
+      await spread();
     });
   });
+
+  const done = (...what) => {
+    document.body.dataset.phase = 'created';
+    heading.textContent = T.created;
+    steps.replaceChildren(...what);
+    actions.replaceChildren(el('a', { class: 'go button', href: next }, next === '/' ? T.all : T.goOn));
+    say('');
+  };
+  /** The last step: the hosts that trust another passkey of this person get this one too, with one signature of that one. */
+  async function spread(taken = []) {
+    const now = await settingsNow().catch(() => null), p = now?.passkeys.find((k) => k.id === created);
+    const more = p && missingOn(p, now);
+    const off = p ? now.hosts.filter((h) => !h.connected && h.passkeys?.length && !h.passkeys.includes(p.id)) : [];
+    const later = off.length ? [el('p', {}, `${T.spreadLater} `, ...names(off), '.')] : [];
+    if (!more) {
+      done(el('p', {}, ...(taken.length ? [`${T.worksOn} `, ...names(taken), '.'] : [next === '/' ? T.createdNext : T.createdBack])), ...later);
+      return;
+    }
+    document.body.dataset.phase = 'spread';
+    heading.textContent = T.spread;
+    steps.replaceChildren(card('', el('p', {}, `${T.useAlsoMeans} `, el('strong', {}, ...names(more.hosts)), '.'), small(T.spreadWith)), ...later);
+    button.textContent = T.spreadDo; button.disabled = false;
+    actions.replaceChildren(button, el('a', { class: 'button', href: next }, T.notNow));
+    say('');
+    does(async () => {
+      const took = await accept(p, more, now.passkeys);
+      if (!took.length) { button.disabled = false; say(T.tookNone, 'bad'); return; }
+      await spread([...taken, ...took]);
+    });
+  }
 }
 
 export async function pairPage(app, { passkeys }) {
@@ -88,6 +116,22 @@ async function proof(context, parts, ids, passkeys) {
 }
 const now = () => Math.floor(Date.now() / 1000);
 
+/** The connected hosts that do not have `p` yet and trust another one of these, and which ones can sign for it. */
+function missingOn(p, { hosts, passkeys }) {
+  const others = passkeys.filter((k) => k.id !== p.id).map((k) => k.id);
+  const missing = hosts.filter((h) => h.connected && !h.passkeys?.includes(p.id) && h.passkeys?.some((id) => others.includes(id)));
+  return missing.length ? { hosts: missing, able: others.filter((id) => missing.some((h) => h.passkeys.includes(id))) } : null;
+}
+/** Signs `p` with one of those. Returns the hosts that took it. */
+async function accept(p, { able }, passkeys) {
+  const at = now(), by = await proof('nedry/v1/trust', [p.id, p.es256, p.mldsa65, at], able, passkeys);
+  // The hub puts there what it has of the new one: from here it only needs which one it is.
+  const passkey = { es256: p.es256, mldsa65: p.mldsa65, assertion: { ...by.assertion, credential_id: p.id } };
+  const answer = await post('/api/v1/passkeys/trust', { passkey, at, by });
+  await checked(answer);
+  return answer.json();
+}
+
 /** A button that explains first, and does it on the second tap. `work` returns what to say if it is not over. */
 function twice(label, sure, means, work) {
   const button = el('button', { class: 'no plain', type: 'button' }, label), say = small('');
@@ -110,14 +154,14 @@ const leftOver = ({ device, waiting, refused }) => card('', el('p', {}, el('stro
   ...(refused.length ? [small(`${T.byHand} `, ...names(refused), ': sudo nedry approver list')] : []));
 
 /** For the settings: where each host is, who can approve there, and a way out. */
-export function hostList(hosts, passkeys) {
+export function hostList(hosts, passkeys, again) {
   const here = new Set(passkeys.map((p) => p.id));
   const rows = hosts.map((h) => {
     const nobody = h.passkeys?.length === 0;
     // One that the host trusts. If it trusts none of these, any of them.
     const able = passkeys.filter((p) => h.passkeys?.includes(p.id)), ids = (able.length ? able : passkeys).map((p) => p.id);
     // Closed, unless there is something to do: most of the time only the state matters.
-    const row = el('details', { class: `card host${nobody ? ' nobody' : ''}`, ...(nobody ? { open: '' } : {}) },
+    const row = el('details', { class: `card host${nobody ? ' nobody' : ''}`, 'data-name': h.name, ...(nobody ? { open: '' } : {}) },
       el('summary', { class: 'top' }, el('span', {}, ...safe(h.name)), el('span', { class: 'state' }, nobody ? T.nobody : h.connected ? T.connected : T.notConnected)));
     const on = passkeys.filter((p) => h.passkeys?.includes(p.id));
     if (on.length) row.append(small(`${T.approvesHere} `, ...names(on.map((p) => p.device))));
@@ -126,7 +170,7 @@ export function hostList(hosts, passkeys) {
     if (ids.length) row.append(...twice(T.removeHost, T.removeHostSure, T.removeHostMeans, async () => {
       const at = now();
       await checked(await post('/api/v1/hosts/remove', { host: h.name, at, by: await proof('nedry/v1/remove-host', [h.name, at], ids, passkeys) }));
-      location.reload();
+      await again();
     }));
     return row;
   });
@@ -134,7 +178,7 @@ export function hostList(hosts, passkeys) {
 }
 
 /** For the settings. */
-export function passkeyList(passkeys, removals, hosts) {
+export function passkeyList(passkeys, removals, hosts, again) {
   const day = (seconds) => new Date(seconds * 1000).toLocaleDateString(spanish ? 'es' : 'en', { dateStyle: 'medium' });
   const left = el('div', { class: 'left' }, ...removals.map(leftOver)), done = small('');
   done.setAttribute('role', 'status');
@@ -143,17 +187,10 @@ export function passkeyList(passkeys, removals, hosts) {
     const on = hosts.filter((h) => h.passkeys?.includes(p.id)), last = on.filter((h) => h.passkeys.length === 1);
     const row = card('passkey', el('p', {}, ...safe(p.device), `, ${day(p.created_at)}`), small(p.fingerprint),
       small(on.length ? `${T.worksOn} ` : T.worksNowhere, ...names(on)));
-    // The hosts that can take it: they are connected, and trust another one of these.
-    const missing = hosts.filter((h) => h.connected && h.passkeys?.length && !h.passkeys.includes(p.id));
-    const able = passkeys.filter((k) => missing.some((h) => h.passkeys.includes(k.id))).map((k) => k.id);
-    if (able.length) row.append(...twice(T.useAlso, T.useAlsoSure, `${T.useAlsoMeans} ${missing.map((h) => h.name).join(', ')}. ${T.useAlsoWith}`, async () => {
-      const at = now(), by = await proof('nedry/v1/trust', [p.id, p.es256, p.mldsa65, at], able, passkeys);
-      // The hub puts there what it has of the new one: from here it only needs which one it is.
-      const passkey = { es256: p.es256, mldsa65: p.mldsa65, assertion: { ...by.assertion, credential_id: p.id } };
-      const answer = await post('/api/v1/passkeys/trust', { passkey, at, by });
-      await checked(answer);
-      if (!(await answer.json()).length) return T.tookNone;
-      location.reload();
+    const more = missingOn(p, { hosts, passkeys });
+    if (more) row.append(...twice(T.useAlso, T.useAlsoSure, `${T.useAlsoMeans} ${more.hosts.map((h) => h.name).join(', ')}. ${T.useAlsoWith}`, async () => {
+      if (!(await accept(p, more, passkeys)).length) return T.tookNone;
+      await again();
     }));
     if (last.length) { row.append(small(`${T.onlyOne} `, ...names(last), `. ${T.onlyOneHow}`)); return row; }
     // This passkey or an older one, so that nobody can create theirs and remove yours with it.
@@ -163,9 +200,7 @@ export function passkeyList(passkeys, removals, hosts) {
       if (answer.status === 409) return T.onlyOneNow;
       await checked(answer);
       const still = await answer.json();
-      left.replaceChildren(...still.map(leftOver));
-      done.replaceChildren(...(still.length ? [] : [...safe(p.device), ` ${T.removed}. ${T.everywhere}`]));
-      row.remove();
+      await again(still.length ? '' : `${p.device} ${T.removed}. ${T.everywhere}`);
     }));
     return row;
   });

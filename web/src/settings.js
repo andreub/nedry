@@ -2,7 +2,7 @@
 import { T } from './texts.js';
 import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, small, title } from './ui.js';
+import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
 const tell = async (action, subscription) => {
   if (!(await post(`/api/v1/push/${action}`, { endpoint: subscription.endpoint })).ok) throw new Error('refused');
@@ -66,7 +66,33 @@ async function notifications(key) {
 
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
-  app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))),
-    hostList(data.hosts, data.passkeys), passkeyList(data.passkeys, data.removals, data.hosts),
+  const lists = () => [hostList(data.hosts, data.passkeys, again), passkeyList(data.passkeys, data.removals, data.hosts, again)];
+  const draw = () => {
+    const open = [...document.querySelectorAll('.host[open]')].map((h) => h.dataset.name);
+    const fresh = lists();
+    shown.forEach((old, i) => old.replaceWith(fresh[i]));
+    shown = fresh;
+    for (const h of document.querySelectorAll('.host')) if (open.includes(h.dataset.name)) h.open = true;
+  };
+  /** After each change everything is drawn again: what can be done with one passkey depends on the others. */
+  async function again(message = '') {
+    data = await settingsNow();
+    draw();
+    document.querySelector('.gone').textContent = message;
+  }
+  let shown = lists();
+  app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), ...shown,
     section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))));
+
+  // Somebody may change it on another device, or on a terminal. Not in the middle of a signature.
+  const busy = () => document.hidden || shown.some((s) => s.querySelector('button:disabled'));
+  const look = async () => {
+    if (busy()) return;
+    const now = await settingsNow().catch(() => null);
+    if (!now || busy() || JSON.stringify(now) === JSON.stringify(data)) return;
+    data = now;
+    draw();
+  };
+  setInterval(look, 4000);
+  document.addEventListener('visibilitychange', look);
 }
