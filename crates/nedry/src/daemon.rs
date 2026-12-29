@@ -14,8 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nedry_approval::{AuthorizedRequest, Site, authorize};
 use nedry_core::{
-    Ask, AskRead, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts,
-    MAX_MESSAGE_BYTES, PendingRequest, Requester, b64, build, check, code,
+    Ask, AskRead, AskReport, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts,
+    MAX_MESSAGE_BYTES, PendingRequest, PolicyChange, Report, Request, Requester, WaitingReport, b64, build, check, code,
+    policy_code,
 };
 use nedry_policy::{Decision, Policy, can_enter, flags, refused_program};
 
@@ -144,6 +145,9 @@ fn start(dir: &Path) -> Result<(), String> {
         reading: Mutex::default(),
     });
     daemon.open_sockets(requesters)?;
+    let socket = listen(&run_dir.join("root.sock"), 0).map_err(|e| format!("socket of root: {e}"))?;
+    let reporter = daemon.clone();
+    std::thread::spawn(move || reporter.answer_root(&socket));
     let follower = daemon.clone();
     std::thread::spawn(move || follower.follow_requesters());
     eprintln!("nedryd ready");
@@ -283,6 +287,10 @@ impl Daemon {
         if let Ok(read) = serde_json::from_str(&line) {
             return self.read(stream, cli, who, &read);
         }
+        if serde_json::from_str::<AskReport>(&line).is_ok() {
+            cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who))) });
+            return Ok(0);
+        }
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
 
         // Policy first: what it does not allow never reaches the hub or the phone.
@@ -363,6 +371,67 @@ impl Daemon {
         tell(if exit == 0 { EventKind::Done } else { EventKind::Failed });
         self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
         Ok(exit)
+    }
+
+    /// How this host is. For a requester only what is its own; `None` is root, which sees all.
+    fn report(&self, who: Option<&Requester>) -> Report {
+        let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
+        let mut report = Report {
+            host: self.config.host.clone(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            hub: self.hub.link(),
+            requester: who.cloned(),
+            ..Report::default()
+        };
+        let rules = config::lock_shared(&self.dir).and_then(|_lock| {
+            report.locked = config::not_locked(&self.dir, who.map(|w| w.name.as_str())).err();
+            if let Some(who) = who
+                && config::requesters(&self.dir)?.get(&who.name) != Some(&who.uid)
+            {
+                return Err("this account is not that requester any more".into());
+            }
+            config::policy(&self.dir)
+        });
+        match (rules, who) {
+            (Ok(policy), Some(who)) => report.can = policy.permissions(&who.name),
+            (Ok(_), None) => {}
+            (Err(e), _) => report.policy_error = Some(e),
+        }
+        for (bytes, policy) in self.hub.waiting() {
+            let one = if policy {
+                serde_json::from_slice::<PolicyChange>(&bytes).map(|c| WaitingReport {
+                    requester: None,
+                    code: policy_code(&bytes),
+                    expires_at: c.expires_at,
+                })
+            } else {
+                serde_json::from_slice::<Request>(&bytes).map(|r| WaitingReport {
+                    requester: Some(r.requester.name),
+                    code: code(&bytes),
+                    expires_at: r.expires_at,
+                })
+            };
+            report.waiting.extend(one.ok().filter(|w| who.is_none_or(|who| w.requester.as_ref() == Some(&who.name))));
+        }
+        report.waiting.sort_by_key(|w| w.expires_at);
+        report
+    }
+
+    /// The socket of root, that only answers how things are. One at a time.
+    fn answer_root(&self, listener: &UnixListener) {
+        for mut stream in listener.incoming().flatten() {
+            let root = rustix::net::sockopt::socket_peercred(&stream).is_ok_and(|c| c.uid.is_root());
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let asked = nedry_http::read_line(&mut BufReader::new(&stream), MAX_MESSAGE_BYTES);
+            if !root || !asked.is_ok_and(|line| serde_json::from_str::<AskReport>(&line).is_ok()) {
+                continue;
+            }
+            if let Ok(mut line) = serde_json::to_vec(&CliEvent::Report { report: Box::new(self.report(None)) }) {
+                line.push(b'\n');
+                let _ = stream.write_all(&line);
+            }
+        }
     }
 
     /// Reads a repository for a requester. Nobody is asked, so the policy and the lock are all there is, and the key can

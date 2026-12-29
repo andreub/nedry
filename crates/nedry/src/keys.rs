@@ -10,7 +10,7 @@ use nedry_core::Repo;
 
 use crate::config;
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 nedry key add REQUESTER REPO      make a key to read that repository, and say where to register it
 nedry key list
 nedry key remove REQUESTER REPO

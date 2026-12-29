@@ -21,7 +21,7 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 - There is no shell: for pipes or redirections write a script and run `nedry run --reason "..." -- bash fix.sh`. The person reads the script, and runs exactly what they read.
 - Options that avoid questions, such as `-y`: the command has no terminal.
 - **No secrets** in the command, the reason or a script. All of it is shown and logged.
-- `nedry run --help` has every option.
+- `nedry run --help` has every option, and `nedry whoami` says what you may ask for on this host.
 
 ## It waits for a person
 

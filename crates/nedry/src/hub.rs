@@ -1,13 +1,13 @@
 //! Link with the hub: one connection that sends, and one stream that receives. Both stay open.
 
 use std::collections::BTreeMap;
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nedry_core::{ActivePolicy, Assertion, CREDENTIALS_HEADER, HubMessage, PolicyRefused};
-use nedry_http::{Client, Connection};
+use nedry_core::{ActivePolicy, Assertion, CREDENTIALS_HEADER, HubMessage, HubReport, PROTOCOL_HEADER, PolicyRefused, Speaks};
+use nedry_http::{Client, Connection, Head};
 
 use crate::approver::Trusted;
 use crate::daemon::Daemon;
@@ -17,6 +17,7 @@ use crate::signed::{self, Proposal};
 /// The hub sends an empty line every 10 s, so a longer silence means a dead connection.
 const SILENCE: Duration = Duration::from_secs(25);
 const MAX_ANSWER: usize = 64 * 1024;
+const REQUESTS: &str = "/api/v1/requests";
 
 pub enum Answer {
     Assertion(Box<Assertion>),
@@ -57,12 +58,14 @@ pub struct Hub {
     sending: Arc<Slot>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
+    /// How the link is, for `nedry status`.
+    link: Arc<Mutex<HubReport>>,
 }
 
 impl Hub {
     pub fn new(client: Client, host: String, code: String) -> Self {
         let (reports, queue) = channel::<Report>();
-        let hub = Hub { client, host, code, sending: Arc::default(), waiting: Arc::default(), reports };
+        let hub = Hub { client, host, code, sending: Arc::default(), waiting: Arc::default(), reports, link: Arc::default() };
         let sender = hub.client.clone();
         // Reports have their own connection and order, so no command waits for them.
         std::thread::spawn(move || {
@@ -83,7 +86,7 @@ impl Hub {
     /// Publishes a request. The answer, if any, arrives through `answer`. `credentials` are the ids of the passkeys
     /// that may approve it, so that the phone offers the right one.
     pub fn publish(&self, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        self.publish_at("/api/v1/requests".into(), id, bytes, credentials, answer)
+        self.publish_at(REQUESTS.into(), id, bytes, credentials, answer)
     }
 
     /// The same for a new policy. `proposal` is the one that the phone waits for.
@@ -111,7 +114,20 @@ impl Hub {
         self.send_request(&waiting)
     }
 
+    pub fn link(&self) -> HubReport {
+        lock(&self.link).clone()
+    }
+
+    /// What waits for an answer: the bytes of each one, and whether it is a policy.
+    pub fn waiting(&self) -> Vec<(Vec<u8>, bool)> {
+        lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.path != REQUESTS)).collect()
+    }
+
     fn send_request(&self, w: &Waiting) -> Result<()> {
+        // Its answer would never arrive.
+        if let Some(why) = lock(&self.link).mismatch.clone() {
+            return Err(Error::other(why));
+        }
         match post(&self.client, &self.sending, &w.path, &[(CREDENTIALS_HEADER, &w.credentials)], &w.bytes)? {
             200 => Ok(()),
             status => Err(Error::other(format!("the hub answered {status}"))),
@@ -135,7 +151,9 @@ impl Hub {
         let mut last = String::new();
         let mut started = true;
         loop {
-            match self.listen_once(&mut started, trusted, daemon) {
+            let done = self.listen_once(&mut started, trusted, daemon);
+            lock(&self.link).connected = false;
+            match done {
                 Ok(()) => {
                     wait = Duration::from_millis(100);
                     last.clear();
@@ -188,11 +206,29 @@ impl Hub {
         Ok(())
     }
 
+    /// Whether the stream is open, and this host and the hub speak the same.
+    fn understand(&self, head: &Head) -> Result<()> {
+        if head.status == 401 {
+            return Err(Error::new(ErrorKind::PermissionDenied, "the hub does not know this host"));
+        }
+        let hub = Speaks::read(head.header(PROTOCOL_HEADER));
+        let mismatch = hub.mismatch("the hub", "this host");
+        let version = hub.version().to_owned();
+        let connected = head.status == 200 && mismatch.is_none();
+        *lock(&self.link) = HubReport { connected, version, protocol: hub.protocol, mismatch: mismatch.clone() };
+        match (mismatch, head.status) {
+            (Some(why), _) => Err(Error::other(why)),
+            (None, 200) => Ok(()),
+            (None, status) => Err(Error::other(format!("the hub answered {status}"))),
+        }
+    }
+
     /// `Ok` if the stream worked for a while and then ended.
     /// `started` is true until the hub knows that this process is new, and that what it had before is over.
     fn listen_once(&self, started: &mut bool, trusted: &Trusted, daemon: &Arc<Daemon>) -> Result<()> {
         let path = if *started { "/api/v1/stream?started=true" } else { "/api/v1/stream" };
-        let mut stream = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
+        let (head, mut stream) = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
+        self.understand(&head)?;
         *started = false;
         // The hub keeps requests in memory: after a restart it needs them again.
         let pending: Vec<_> = lock(&self.waiting).values().cloned().collect();

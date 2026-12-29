@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Repo, Step, valid_user};
+use nedry_core::{Ask, Permission, Repo, Step, valid_user};
 use serde::Deserialize;
 
 mod diff;
@@ -128,6 +128,19 @@ impl Policy {
             Some(rule) => Decision::Required { rule: rule.id.clone(), approvers: rule.approvers.clone() },
             None => Decision::Refused,
         }
+    }
+
+    /// Every rule of that requester, for `nedry whoami`.
+    pub fn permissions(&self, requester: &str) -> Vec<Permission> {
+        let mine = self.rules.iter().filter(|r| r.who == requester);
+        mine.map(|r| Permission {
+            rule: r.id.clone(),
+            can: if r.can == Can::Any { "any" } else { "git-read" }.into(),
+            run_as: r.run_as.clone(),
+            repos: r.repos.clone(),
+            approvers: r.approvers.clone(),
+        })
+        .collect()
     }
 
     /// Whether that requester may read that repository without asking.

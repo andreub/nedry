@@ -9,7 +9,7 @@ use std::process::Command;
 
 use nedry_core::{AskRead, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Repo, unb64};
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 nedry git setup     for this user, git clone, fetch and pull from GitHub go through Nedry
 nedry git remove    undo it
 Run it as the user of the agent, not as root. Addresses are like git@github.com:owner/name.git";
@@ -153,7 +153,7 @@ fn talk(ask: &AskRead) -> std::io::Result<i32> {
                 let _ = to.flush();
                 return Ok(exit);
             }
-            CliEvent::Pending { .. } | CliEvent::Notified { .. } => {}
+            CliEvent::Pending { .. } | CliEvent::Notified { .. } | CliEvent::Report { .. } => {}
         }
     }
 }

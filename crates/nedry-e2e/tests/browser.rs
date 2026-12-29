@@ -696,3 +696,34 @@ fn a_policy_is_changed_from_the_phone() {
     let problems = b.act(json!({ "op": "problems" }));
     assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains("422"), "{problems}");
 }
+
+/// The settings say which version each host has, and what to update when it does not work with the hub.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_settings_show_the_version_of_each_host() {
+    let mut w = with_list();
+    w.connected();
+    // From now on only the test talks in the name of host-b.
+    w.stop_host("host-b");
+    let mut client = w.client(Some(w.token("host-b")));
+    let mut say = |says: Option<&str>| {
+        client.says = says.map(|s| (nedry_core::PROTOCOL_HEADER, s.to_owned()));
+        let mut conn = client.connect(std::time::Duration::from_secs(5)).unwrap();
+        client.send(&mut conn, "POST", "/api/v1/ping", b"", 1024).unwrap().status
+    };
+    let mut b = Browser::new(&w, "en-GB", true);
+    assert_eq!(say(None), 200);
+    b.open("/settings");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".host.nobody" })), 0);
+    b.click("[data-name=host-a] summary");
+    assert!(b.text("[data-name=host-a]").contains(&format!("Nedry {}", env!("CARGO_PKG_VERSION"))));
+    b.click("[data-name=host-b] summary");
+    assert!(b.text("[data-name=host-b]").contains("Nedry 0.2.0 or older. Older than the hub: it works"));
+
+    assert_eq!(say(Some("9 9 9.0.0")), 426);
+    b.open("/settings");
+    let broken = b.text(".host.nobody");
+    assert!(broken.contains("host-b") && broken.contains("Not compatible") && broken.contains("Nedry 9.0.0"), "{broken}");
+    assert!(broken.contains("Update the hub"), "{broken}");
+    b.shot("B-versions");
+}

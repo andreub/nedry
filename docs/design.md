@@ -410,8 +410,12 @@ nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... -- CMD [ARGS...]
 nedry run --as deploy --reason "update X" -- git -C /srv/x pull
 nedry run --reason "deploy X" --step "git -C /srv/x pull" --step "systemctl restart x"
 nedry run --on host-b --reason "update" -- apt-get upgrade -y
-nedry status | logs ID | cancel ID
+nedry status [--json]    # if the hub answers, versions, locks, and what waits
+nedry whoami [--json]    # who this user is here, and what the policy lets it do
+nedry logs ID | cancel ID    # later
 ```
+
+`status` and `whoami` ask `nedryd`, which only answers and runs nothing. A requester sees what is its own. Root has its own socket, `/run/nedry/root.sock`, which only answers `status`, and sees the requests of everybody. Neither shows the link of a request.
 
 `--as` chooses the user that runs the command, by name; without it, root. The policy must list that user in `run_as`. The name is part of what is signed, and the page shows it at the top. The command runs in the current folder, or in the one of `--dir`; if that user cannot enter it, the request is refused before anybody is asked.
 
@@ -1075,6 +1079,18 @@ The home page shows, among the finished requests, each host and passkey that cam
 
 `git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
 `nedry` and `nedry-notify`; the systemd units are inside `nedry`. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
+
+### Versions that work together
+
+The hub and the hosts are updated one by one, so for a while they have different versions.
+
+- **The protocol has its own number**, `PROTOCOL`, apart from the version of Nedry. It goes up when a message between them changes so that the other side has to know it. Each version also says the oldest one that it still works with, `OLDEST_PROTOCOL`.
+- **Both say it on every connection**, in the header `X-Nedry-Protocol: PROTOCOL OLDEST VERSION`. Without it, the other side is 0.2.0 or older, which counts as protocol 0.
+- **If they do not work together, nothing is asked in vain.** The hub answers 426, the host refuses new requests at once (exit code 123), and both say what to update: `the hub has Nedry X, too new for this host (Y) … Update this host`. When it is updated, the link comes back alone.
+- **An older one that still works** keeps working, and the settings say that it is old.
+- **It only informs.** The number is not signed, and no check of a signature, a rule or an account looks at it. A hub that lies there can stop the requests, which it can do anyway, and nothing else. The hub says its version only to whoever brings a token.
+
+Update the hub first, and then the hosts. `nedry version` prints the numbers, `nedry status` says how the link is, and the settings and `nedry-hub host list` show the version of each host.
 
 ### Adding a host
 

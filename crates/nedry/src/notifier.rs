@@ -63,6 +63,8 @@ pub fn replies(stream: UnixStream, on_reply: impl Fn(NotifyReply)) {
 }
 
 /// `nedry notify test [CHANNEL]`, for the admin.
+pub const USAGE: &str = "nedry notify test [CHANNEL] [--config DIR]    send a test message";
+
 pub fn main(args: &[String]) -> i32 {
     let (mut dir, mut words) = ("/etc/nedry".to_owned(), Vec::new());
     let mut args = args.iter();
@@ -70,7 +72,7 @@ pub fn main(args: &[String]) -> i32 {
         if arg == "--config" { dir = args.next().cloned().unwrap_or_default() } else { words.push(arg.clone()) }
     }
     if words.first().map(String::as_str) != Some("test") || words.len() > 2 {
-        eprintln!("nedry notify test [CHANNEL] [--config DIR]    send a test message");
+        eprintln!("{USAGE}");
         return 2;
     }
     match test(Path::new(&dir), words.pop().filter(|w| w != "test")) {

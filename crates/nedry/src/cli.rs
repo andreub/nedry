@@ -12,7 +12,7 @@ use nedry_core::{
 };
 
 pub const USAGE: &str = "\
-Ask to run a command as root, or as another user. A person approves it on their phone.
+Run a command as root, or as another user, once a person approves it on their phone.
 
   nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
   nedry run [--as USER] [--dir DIR] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
@@ -20,10 +20,7 @@ Ask to run a command as root, or as another user. A person approves it on their 
 Without --as it runs as root. The policy of the host says which users are allowed.
 It runs in the current folder, or in the one of --dir.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
-Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.
-
-For agents: nedry skill show | setup | status | remove, nedry git setup | remove
-For the admin of the host: nedry install | verify | uninstall | approver | key | policy | lock | unlock | host | notify";
+Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
 
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
 
@@ -152,7 +149,7 @@ fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
             CliEvent::Notified { channel, ok: false } => {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
-            CliEvent::Started => {}
+            CliEvent::Started | CliEvent::Report { .. } => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

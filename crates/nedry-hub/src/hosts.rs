@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use nedry_approval::{Site, check_host_removal};
-use nedry_core::{HostRemoval, hex, host_code, sha256, valid_name};
+use nedry_core::{Fit, HostRemoval, PROTOCOL_HEADER, Speaks, hex, host_code, sha256, valid_name};
 use serde::{Deserialize, Serialize};
 
 use crate::history::What;
@@ -54,6 +54,8 @@ pub struct Hosts {
     file: Option<PathBuf>,
     known: Mutex<BTreeMap<String, Known>>,
     waiting: Mutex<Vec<Waiting>>,
+    /// What each one says that it speaks. Only to show it and to refuse what would not work.
+    speaks: Mutex<BTreeMap<String, Speaks>>,
     /// Wakes the open streams, so that the one of a removed host ends at once.
     pub removed: tokio::sync::Notify,
 }
@@ -149,13 +151,56 @@ impl Hosts {
 
     fn list(&self) -> String {
         let mut text = String::new();
+        let speaks = lock(&self.speaks).clone();
         for (name, k) in lock(&self.known).iter() {
-            text += &format!("accepted  {name}  {}\n", k.node.as_deref().unwrap_or("any device"));
+            let nedry = speaks.get(name).map_or(String::new(), |s| {
+                let note = if s.fit() == Fit::Good { String::new() } else { format!(" ({})", hint(s.fit())) };
+                format!("  Nedry {}{note}", s.version())
+            });
+            text += &format!("accepted  {name}  {}{nedry}\n", k.node.as_deref().unwrap_or("any device"));
         }
         for w in lock(&self.waiting).iter().filter(|w| w.seen.elapsed() < FORGET) {
             text += &format!("waiting   {}  {}  code {}\n", w.name, w.device, host_code(&w.name, &w.known.token));
         }
         if text.is_empty() { "no hosts yet".into() } else { text.trim_end().into() }
+    }
+}
+
+/// Says in this answer what the hub speaks, and stops a host that would not understand it, or the other way round.
+/// It proves nothing: whoever calls still needs its token, and every signature is checked as always.
+pub async fn versions(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    // Only hosts have a token.
+    if !request.headers().contains_key(header::AUTHORIZATION) {
+        return next.run(request).await;
+    }
+    let mut answer = if spoken(request.headers()).fit().works() {
+        next.run(request).await
+    } else {
+        // So that the settings say what happens to it.
+        let _ = hub.host(request.headers(), peer).await;
+        axum::response::IntoResponse::into_response(StatusCode::UPGRADE_REQUIRED)
+    };
+    if let Ok(says) = Speaks::this().to_string().parse() {
+        answer.headers_mut().insert(PROTOCOL_HEADER, says);
+    }
+    answer
+}
+
+fn spoken(headers: &HeaderMap) -> Speaks {
+    Speaks::read(headers.get(PROTOCOL_HEADER).and_then(|v| v.to_str().ok()))
+}
+
+fn hint(fit: Fit) -> &'static str {
+    match fit {
+        Fit::Good => "",
+        Fit::Older => "old, but it works",
+        Fit::TooOld => "too old for this hub: update it",
+        Fit::TooNew => "too new for this hub: update the hub",
     }
 }
 
@@ -168,18 +213,24 @@ pub struct Shown {
     passkeys: Option<Vec<String>>,
     /// Its policy can be seen.
     policy: bool,
+    /// Its version, if it has called since the hub started.
+    version: Option<String>,
+    fit: Option<Fit>,
 }
 
 impl Hub {
     pub fn known_hosts(&self) -> Vec<Shown> {
         let names: Vec<String> = lock(&self.hosts.known).keys().cloned().collect();
         let streams = lock(&self.streams);
+        let speaks = lock(&self.hosts.speaks).clone();
         names
             .into_iter()
             .map(|name| Shown {
                 connected: streams.get(&name).is_some_and(|s| !s.is_closed()),
                 passkeys: self.held.of(&name),
                 policy: self.policies.has(&name),
+                version: speaks.get(&name).map(|s| s.version().to_owned()),
+                fit: speaks.get(&name).map(Speaks::fit),
                 name,
             })
             .collect()
@@ -189,6 +240,7 @@ impl Hub {
     fn remove_host(&self, name: &str, from: &str) -> Result<String, String> {
         let done = self.hosts.remove(name)?;
         lock(&self.streams).remove(name);
+        lock(&self.hosts.speaks).remove(name);
         self.removals.without(name);
         self.held.without(name);
         self.policies.without(name);
@@ -207,6 +259,7 @@ impl Hub {
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
+        lock(&self.hosts.speaks).insert(name.clone(), spoken(headers));
         Ok((name, known))
     }
 
@@ -310,12 +363,13 @@ pub fn admin(hub: Arc<Hub>, data: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 nedry-hub host list
 nedry-hub host accept NAME CODE      CODE as `nedry host` shows it on that host
 nedry-hub host remove NAME
 nedry-hub passkey list
 nedry-hub passkey remove ID          for a lost one; otherwise use the settings page
+nedry-hub version | help
 The configuration is NEDRY_HUB_CONFIG, or /etc/nedry-hub/hub.yaml";
 
 /// `nedry-hub host …` and `nedry-hub passkey …`, next to the running hub.

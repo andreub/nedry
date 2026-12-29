@@ -228,7 +228,7 @@ impl Sender {
         let audience = endpoint.strip_suffix(path.as_str()).unwrap_or(endpoint);
         let authorization = format!("vapid t={}, k={}", self.token(audience)?, self.public_key);
         let headers = [("Authorization", authorization.as_str()), ("TTL", lasts), ("Urgency", "high")];
-        let client = Client { tls: self.tls.clone(), name, address: address.clone(), token: None };
+        let client = Client { tls: self.tls.clone(), name, address: address.clone(), token: None, says: None };
         let slot = self.open.entry(address).or_default();
         Ok(client.send_reusing(slot, Duration::from_secs(10), "POST", &path, &headers, b"", 64 * 1024)?.status)
     }

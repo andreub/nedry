@@ -10,7 +10,7 @@ use nedry_core::{
 
 use crate::config::{self, KeyEntry};
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 nedry approver add NAME              show a link to add this host, or a passkey, from the phone
 nedry approver list                  with their fingerprints
 nedry approver remove NAME DEVICE

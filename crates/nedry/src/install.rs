@@ -13,7 +13,7 @@ use nedry_policy::Policy;
 use crate::runner::EXTERNAL_USER;
 use crate::{approver, config};
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 On a host, as root:
 
   nedry install --name HOST --hub NAME[:PORT] [--config DIR] [--dry-run]
@@ -403,7 +403,9 @@ fn verify() -> Done {
                 c.host,
                 config::host_code(&c, dir)?
             )),
-            status => Err(format!("the hub answered {status}")),
+            status => Err(nedry_core::Speaks::read(answer.head.header(nedry_core::PROTOCOL_HEADER))
+                .mismatch("the hub", "this host")
+                .unwrap_or_else(|| format!("the hub answered {status}"))),
         }
     });
     match hub {

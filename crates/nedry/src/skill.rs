@@ -130,10 +130,9 @@ fn write(dir: &Path) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(dir)?;
     let new = dir.join(format!(".SKILL.md.{}", std::process::id()));
-    let done = std::fs::OpenOptions::new().write(true).create_new(true).open(&new).and_then(|mut f| {
-        f.write_all(STUB.as_bytes())?;
-        std::fs::rename(&new, dir.join("SKILL.md"))
-    });
+    // If it fails here, the file that is there is not from this call, and it stays.
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+    let done = file.write_all(STUB.as_bytes()).and_then(|()| std::fs::rename(&new, dir.join("SKILL.md")));
     if done.is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -337,6 +336,21 @@ mod tests {
         assert_eq!(seen("---\nname: nedry\n---\nmine\n"), State::Foreign);
         assert_eq!(seen("---\nname: nedry\n---\nThe other one says\n  managed-by: nedry\n"), State::Foreign);
         assert_eq!(seen(""), State::Foreign);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_temporary_file_of_somebody_else_stays() {
+        let dir = std::env::temp_dir().join(format!("nedry-skill-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let new = dir.join(format!(".SKILL.md.{}", std::process::id()));
+        std::fs::write(&new, "mine").unwrap();
+        assert_eq!(write(&dir).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "mine");
+        std::fs::remove_file(&new).unwrap();
+        // One of this call goes away if the skill cannot take its place.
+        std::fs::create_dir_all(dir.join("SKILL.md/x")).unwrap();
+        assert!(write(&dir).is_err() && !new.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

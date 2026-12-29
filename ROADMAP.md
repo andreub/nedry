@@ -70,7 +70,9 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [ ] A second real host
 - [ ] A request from one host to another (`--on`)
 - [ ] Named actions with checked parameters, such as `restart-service`
-- [ ] History of requests on disk, `nedry status` and `logs`
+- [x] The hub and the hosts know if their versions work together
+- [x] `nedry status`, and `nedry whoami` for a requester to see its own permissions
+- [ ] History of requests on disk, `nedry logs` and `nedry cancel`
 - [ ] More approvers, and OIDC if there are more people
 - [ ] Optional: a Tailscale node for each requester
 
@@ -84,7 +86,7 @@ Everything that needs approval asks a person. Before that changes it needs named
 
 ## Smaller things, in no order
 
-- `nedry policy` for a requester, to see its own permissions
+- `nedry completion`, for the shell
 - A `sudo` shim that calls `nedry run`
 - Channels without post-quantum TLS behind an explicit `allow_classical`, and more platforms than Telegram
 - Fuzzing of the request and signature parsers

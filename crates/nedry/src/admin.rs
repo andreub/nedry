@@ -8,7 +8,7 @@ use nedry_policy::{Change, What};
 
 use crate::{config, signed};
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 On a host, as root:
 
   nedry policy show          the policy and the requesters that are active

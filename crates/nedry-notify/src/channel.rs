@@ -55,7 +55,7 @@ pub struct Endpoint {
 impl Endpoint {
     pub fn new(url: &str, token: Option<String>, site: &Site) -> Result<Self, String> {
         let (name, address, path) = nedry_http::parse_url(url)?;
-        let client = Client { tls: site.tls.clone(), name, address, token };
+        let client = Client { tls: site.tls.clone(), name, address, token, says: None };
         Ok(Endpoint { client, connection: None, path })
     }
 

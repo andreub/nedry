@@ -27,6 +27,7 @@ jobs:
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use
+          commit=$(git log -1 --format='%h %cs')
           repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          docker buildx build --provenance=false --platform linux/amd64,linux/arm64 --target hub -t "$repo-hub:${GITHUB_REF_NAME#v}" --push .
-          docker buildx build --provenance=false --platform linux/amd64,linux/arm64 --target host -t "$repo-host:${GITHUB_REF_NAME#v}" --push .
+          docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target hub -t "$repo-hub:${GITHUB_REF_NAME#v}" --push .
+          docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target host -t "$repo-host:${GITHUB_REF_NAME#v}" --push .

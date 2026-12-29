@@ -8,6 +8,7 @@ use std::os::unix::fs::{PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -375,7 +376,7 @@ impl World {
 
     pub fn client(&self, token: Option<String>) -> Client {
         let tls = nedry_http::client_config(&std::fs::read(self.dir.join("cert.pem")).unwrap()).unwrap();
-        Client { tls, name: NAME.into(), address: format!("127.0.0.1:{}", self.hub_port), token }
+        Client { tls, name: NAME.into(), address: format!("127.0.0.1:{}", self.hub_port), token, says: None }
     }
 
     pub fn call(&self, token: Option<String>, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
@@ -586,6 +587,40 @@ impl Asked {
         self.stderr.read_to_string(&mut stderr).unwrap();
         Ended { code: self.child.wait().unwrap().code().unwrap(), stdout, stderr }
     }
+}
+
+/// In place of a hub that was stopped: it gives the same answer to everything, until dropped.
+pub struct PretendHub(Arc<AtomicBool>, u16);
+impl Drop for PretendHub {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+        // Wakes it up, and the port is free when it answers.
+        while TcpStream::connect(("127.0.0.1", self.1)).is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+pub fn pretend_hub(w: &World, status: &'static str, says: &'static str) -> PretendHub {
+    let pem = |name: &str| std::fs::read(w.dir.join(name)).unwrap();
+    let tls = nedry_http::server_config(&pem("cert.pem"), &pem("key.pem")).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", w.hub_port)).unwrap();
+    let over = Arc::new(AtomicBool::default());
+    let ended = over.clone();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            if ended.load(Ordering::SeqCst) {
+                return;
+            }
+            let stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp);
+            let mut io = BufReader::new(stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && io.read_line(&mut head).is_ok_and(|n| n > 0) {}
+            let answer = format!("HTTP/1.1 {status}\r\nX-Nedry-Protocol: {says}\r\nContent-Length: 0\r\n\r\n");
+            let _ = io.get_mut().write_all(answer.as_bytes()).and_then(|()| io.get_mut().flush());
+        }
+    });
+    PretendHub(over, w.hub_port)
 }
 
 /// A pretend platform (Telegram, or any webhook) that keeps what it receives.

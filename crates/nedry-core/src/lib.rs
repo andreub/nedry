@@ -1,5 +1,7 @@
 //! The request: what the requester asks, what the host builds from it, and the exact bytes that get signed.
 
+mod version;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -28,6 +30,8 @@ pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
+pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, Speaks, about};
+
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -646,6 +650,64 @@ pub enum CliEvent {
         exit: i32,
         why: String,
     },
+    Report {
+        report: Box<Report>,
+    },
+}
+
+/// Asks how things are. Nothing runs and nobody is told.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskReport {
+    pub report: bool,
+}
+
+/// How a host is, for `nedry status` and `nedry whoami`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Report {
+    pub host: String,
+    /// Of the service that is running, which may not be the program on the disk.
+    pub version: String,
+    pub hub: HubReport,
+    /// Why everything is refused, or everything of this requester.
+    pub locked: Option<String>,
+    /// Why the rules cannot be read. Until then everything is refused.
+    pub policy_error: Option<String>,
+    /// The ones of whoever asks. Root sees all.
+    pub waiting: Vec<WaitingReport>,
+    /// Nobody, if root asks.
+    pub requester: Option<Requester>,
+    /// What the policy gives to that requester.
+    pub can: Vec<Permission>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HubReport {
+    pub connected: bool,
+    /// Empty if it did not say it, as Nedry 0.2.0 and older do.
+    pub version: String,
+    pub protocol: u32,
+    /// Why this host and that hub do not understand each other.
+    pub mismatch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitingReport {
+    /// Nobody, if it is a new policy.
+    pub requester: Option<String>,
+    pub code: String,
+    pub expires_at: u64,
+}
+
+/// One rule, as its requester sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permission {
+    pub rule: String,
+    /// `any` (a command) or `git-read`, as in the policy.
+    pub can: String,
+    pub run_as: Vec<String>,
+    pub repos: Vec<Repo>,
+    pub approvers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

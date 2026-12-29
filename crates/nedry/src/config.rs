@@ -138,6 +138,7 @@ pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, Str
         name: config.hub_name.clone(),
         address: config.hub_address.clone(),
         token: Some(token(dir)?),
+        says: Some((nedry_core::PROTOCOL_HEADER, nedry_core::Speaks::this().to_string())),
     })
 }
 
