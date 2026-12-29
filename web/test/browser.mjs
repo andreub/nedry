@@ -29,10 +29,15 @@ const operations = {
     await page.click(at, { delay: (await page.$eval(at, (e) => e.classList.contains('hold'))) ? 1150 : 0 }); },
   tap: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
   // With a finger: `away` lifts it outside of the button.
-  finger: async ({ at, ms, away }) => {
-    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+  finger: async ({ at, ms, away, large }) => {
+    if (large) await page.evaluate(() => { document.documentElement.style.fontSize = '24px'; });
+    await page.$eval(at, (e) => e.scrollIntoView({ block: 'center' }));
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height - 4;
+    // With large letters the hint needs more lines, and it goes away while the button is held.
+    if (await page.evaluate(() => innerWidth) > 393) throw new Error('the page is wider than the screen');
     await page.touchscreen.touchStart(x, y);
     await new Promise((r) => setTimeout(r, ms));
+    const now = await page.$eval(at, (e) => e.getBoundingClientRect().height); if (now < box.height - 1) throw new Error(`the button went from ${box.height} to ${now}`);
     if (away) await page.touchscreen.touchMove(x, y - 200);
     await page.touchscreen.touchEnd();
   },

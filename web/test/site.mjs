@@ -34,7 +34,9 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
   const hold = async (ms, away) => {
     await p.$eval('#btn-approve', (e) => e.scrollIntoView({ block: 'center' }));
     const at = await (await p.$('#btn-approve')).boundingBox();
-    await p.mouse.move(at.x + 9, at.y + 9); await p.mouse.down(); await wait(ms);
+    // At the bottom edge: the button may not get smaller while it is held. And it shows how much is left.
+    await p.mouse.move(at.x + 9, at.y + at.height - 3); await p.mouse.down(); await wait(ms / 2);
+    ok(await p.$eval('#btn-approve', (e) => { const s = getComputedStyle(e); return /gradient/.test(s.backgroundImage) && !s.backgroundSize.startsWith('0'); }), 'it does not fill'); await wait(ms / 2);
     if (ms > 1000) ok(/let go|suelta/.test(await p.$eval('#btn-approve', (e) => e.textContent)), 'it does not say to let go');
     if (away) await p.mouse.move(at.x + 9, at.y - 60); await p.mouse.up();
   };

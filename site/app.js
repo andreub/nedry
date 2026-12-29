@@ -273,6 +273,7 @@
       asked = 0;
       clearTimeout(full);
       btnApprove.classList.remove('holding');
+      btnApprove.style.minHeight = '';
       btnApprove.classList.toggle('hold', held());
       label(t.approve, held() ? t.holdIt : '');
     }
@@ -281,6 +282,8 @@
       if (!held() || state !== 'pending' || !event.isPrimary || event.button) { return; }
       calm();
       btnApprove.setPointerCapture(event.pointerId);
+      // "let go" is shorter: the button must not shrink away from the finger.
+      btnApprove.style.minHeight = btnApprove.offsetHeight + 'px';
       since = performance.now();
       btnApprove.classList.add('holding');
       full = setTimeout(function () { label(t.letGo, ''); }, HOLD);

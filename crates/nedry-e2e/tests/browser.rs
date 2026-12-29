@@ -136,7 +136,7 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
     b.act(json!({ "op": "drag", "at": go }));
     still(&mut b);
     b.shot("C-hold");
-    b.act(json!({ "op": "finger", "at": go, "ms": 1200 }));
+    b.act(json!({ "op": "finger", "at": go, "ms": 1200, "large": true }));
     b.phase("succeeded");
     assert_eq!(asked.end().code, 0);
     // Whoever uses the keyboard presses twice.

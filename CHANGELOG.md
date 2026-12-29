@@ -12,11 +12,12 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 ### Better
 
+- The button that you hold to approve does not move or get smaller under the finger. With large letters, or right after a tap that was too short, holding it could do nothing.
 - A hub that accepts a connection and never answers cannot hold a change of the policy for more than a few seconds.
 
 ### When you update
 
-- It works with 0.2.0 and 0.3.0, hub or host. The images are the same as before, only public and with the licences: if yours is running well, there is no hurry.
+- It works with 0.2.0 and 0.3.0, hub or host. If yours is running well, there is no hurry.
 
 ## 0.3.0 (2026-12-29)
 
