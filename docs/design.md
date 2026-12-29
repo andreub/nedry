@@ -283,7 +283,7 @@ For common interpreters (`bash`, `sh`, `python3`, `node`, `perl`) the CLI attach
 
 What a snapshot does not cover: a script that calls other files, or commands that read a directory (`make -C dir`, `docker compose -f file`). If an
 argument, or the working directory, points to something the requester can write and that is not attached, the request gets the flag
-**`mutable-input`** and the page shows it in red. Deployments should start from a merged commit in a checkout the requester cannot write.
+**`mutable-input`**, and the page shows it in red with the paths (`mutable-input:PATH`, five at most). Deployments should start from a merged commit in a checkout the requester cannot write.
 
 ## 7. Execution
 
@@ -787,12 +787,22 @@ Files on **each host**, owned by root, mode 0600:
 # /etc/nedry/policy.yaml
 version: 1
 rules:
-  # "bot": full use, always asking for what matters
-  - id: bot-read
+  - id: bot-any
+    who: bot
+    can: any                  # any command
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+  - id: bot-read              # since 0.3.0
     who: bot
     can: git-read
     repos: ["github:example/web", "github:example/infra"]
-    approval: never           # v1 accepts this only for reads
+    approval: never           # only for reads
+```
+
+**Not yet.** This is how a later version will allow pushing. Today a file with this rule is rejected as a whole:
+
+```yaml
   - id: bot-push
     who: bot
     can: git-push
@@ -800,19 +810,6 @@ rules:
     branches: ["bot/*"]       # never main, not even with approval
     approval: required
     approvers: [admin]
-  - id: bot-any
-    who: bot
-    can: any                  # any command
-    run_as: [root]
-    approval: required
-    approvers: [admin]
-
-  # "reviewer": reads one repository and nothing else
-  - id: reviewer-read
-    who: reviewer
-    can: git-read
-    repos: ["github:example/web"]
-    approval: never
 ```
 
 ```yaml

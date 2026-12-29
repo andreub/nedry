@@ -176,6 +176,14 @@ fn denying_and_failing_are_shown_in_english() {
     let asked = w.ask("host-a", &["--", "touch", "/etc/sudoers.d/x"]);
     b.open(&format!("/r/{}", asked.id));
     assert!(b.text("main").contains("It touches the security of the machine"));
+    let main = b.text("main");
+    let warnings = b.text(".warn");
+    assert!(
+        warnings.contains("can still change this after you approve") && warnings.contains(w.home(BOT).to_str().unwrap()),
+        "{warnings}"
+    );
+    assert!(!main.contains("mutable-input"), "{main}");
+    assert!(main.find("Reason given").unwrap() < main.find("Warnings").unwrap(), "the reason is next to the command");
     b.shot("5-warning-dark");
     b.click("button.no");
     b.phase("denied");
@@ -224,7 +232,7 @@ fn the_list_is_live() {
     b.act(json!({ "op": "waiting", "is": 1 }));
     // What a notification opens: the only request, or the list if there are more.
     b.open("/?next");
-    b.click("button.no:not([hidden])[type=button]:last-child");
+    b.click("button.no:not([hidden])[type=button]");
     b.phase("denied");
     one.end();
     let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);

@@ -55,9 +55,7 @@ pub fn main(order: &str, args: &[String]) -> i32 {
 fn ask(root: bool) -> Result<Report, String> {
     let path = if root { std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| ROOT_SOCKET.into()) } else { cli::socket() };
     let mut stream = UnixStream::connect(&path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied if !root => {
-            "this user is no requester of this host, or the service is stopped".to_owned()
-        }
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied if !root => cli::no_service(&e),
         _ => format!("{path}: {e}. To see why: sudo nedry verify"),
     })?;
     let talk = || -> std::io::Result<CliEvent> {

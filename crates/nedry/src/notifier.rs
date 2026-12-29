@@ -21,12 +21,17 @@ impl Notifier {
         let (queue, events) = sync_channel::<(Event, OnReply)>(64);
         // One thread writes, so the events of a request keep their order.
         std::thread::spawn(move || {
+            // Said once, not for every request.
+            let mut down = false;
             for (event, on_reply) in events {
-                match send(Path::new(&socket), &event) {
+                let sent = send(Path::new(&socket), &event);
+                let was_down = std::mem::replace(&mut down, sent.is_err());
+                match sent {
                     Ok(stream) if event.kind == EventKind::Pending => {
                         std::thread::spawn(move || replies(stream, on_reply));
                     }
                     Ok(_) => {}
+                    Err(_) if was_down => {}
                     Err(e) => eprintln!("nedryd: nedry-notify is not available: {e}"),
                 }
             }

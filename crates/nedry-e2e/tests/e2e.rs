@@ -33,7 +33,8 @@ fn an_approved_command_runs_as_root_with_a_clean_environment() {
     assert_eq!(shown["host"], "host-a");
     assert_eq!(shown["requester"], serde_json::json!({ "name": "bot", "uid": 1002 }));
     assert_eq!(shown["reason"], "check");
-    assert_eq!(shown["flags"], serde_json::json!(["inline-shell", "mutable-input"]));
+    let home = format!("mutable-input:{}", w.home(BOT).display());
+    assert_eq!(shown["flags"], serde_json::json!(["inline-shell", "mutable-input", home]));
     w.approve(&asked.id);
     let id = asked.id.clone();
     let end = asked.end();
@@ -651,4 +652,26 @@ fn only_the_first_answer_counts() {
     assert_eq!(codes.iter().filter(|c| **c == 200).count(), 1, "{codes:?}");
     assert_eq!(asked.end().code, 0);
     assert_eq!(std::fs::read_to_string(w.dir.join("count")).unwrap(), "x\n");
+}
+
+/// Its socket does not exist, and "No such file or directory" would explain nothing.
+#[test]
+fn a_user_who_may_not_ask_is_told_so() {
+    let w = World::new();
+    let end = w.nedry("host-a", "somebody", BOT, &["--", "id"]).output().unwrap();
+    let said = String::from_utf8_lossy(&end.stderr);
+    assert_eq!(end.status.code(), Some(nedry_core::EXIT_UNAVAILABLE));
+    assert!(said.contains("not in requesters.yaml") && !said.contains("os error"), "{said}");
+}
+
+/// Without `nedry-notify` the log says it once, not for every request.
+#[test]
+fn a_missing_notifier_is_said_once() {
+    let w = World::new();
+    for _ in 0..3 {
+        let asked = w.ask("host-a", &["--", "true"]);
+        w.approve(&asked.id);
+        assert_eq!(asked.end().code, 0);
+    }
+    assert_eq!(w.log("host-a").matches("nedry-notify is not available").count(), 1);
 }

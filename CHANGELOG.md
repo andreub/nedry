@@ -21,6 +21,11 @@ To explore it: `demo/demo.sh tour 0.3`.
 - The messages are for any phone: they no longer send Android users to the iCloud Keychain. An Android phone that has nowhere to save the passkey is told what to check.
 - `nedry --help` has groups, and every command has its own `--help`.
 
+- Deny and Approve have the same size, the reason is next to the command, and the warning about files that can still change says which ones.
+- A finished request shows its exit code.
+- How to run a hub, and the files of a host ready to copy, in `examples`.
+- Clearer messages: for a user who may not ask, and for a hub that does not answer while a host is being installed. A notifier that is off is said once in the log, and not for every request.
+
 ### When you update
 
 - A hub with 0.3.0 works with hosts with 0.2.0, and the other way round.

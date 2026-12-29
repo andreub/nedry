@@ -507,3 +507,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(Tls::new(listener, acceptor, config.listen), app).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    /// `examples/hub` is what people copy.
+    #[test]
+    fn the_example_is_a_valid_configuration() {
+        let config: super::Config = serde_saphyr::from_str(include_str!("../../../examples/hub/hub.yaml")).unwrap();
+        assert!(config.push.is_some() && config.data.is_some() && config.viewers.len() == 1);
+    }
+}

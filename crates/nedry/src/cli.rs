@@ -130,8 +130,18 @@ fn leave_with_the_output(waiting: Arc<AtomicBool>) {
     });
 }
 
+/// The socket of a user is not there if the host does not know the user.
+pub fn no_service(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+            "this user may not ask here (it is not in requesters.yaml of this host), or the service is stopped".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
 fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
-    let mut stream = UnixStream::connect(socket)?;
+    let mut stream = UnixStream::connect(socket).map_err(|e| std::io::Error::other(no_service(&e)))?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');
     stream.write_all(&line)?;

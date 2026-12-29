@@ -45,7 +45,17 @@ demo/demo.sh down      # removes everything
 
 The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
 
-Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature. If an Android phone only offers NFC, USB or another device, it has nowhere to save it: check that it has a screen lock and that a password manager is on in its settings ("Passwords, passkeys and accounts").
+Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
+
+### An Android phone only offers NFC, USB or another device
+
+Then the phone has nowhere to save the passkey. Check this in its settings, and try again with Chrome:
+
+1. It has a screen lock: PIN, pattern or password.
+2. In "Passwords, passkeys and accounts", the password manager of Google is on. Some phones call it something else: search for "passkey" or "autofill". On a Xiaomi, choosing Google as the password service was what fixed it.
+3. Chrome, Google Play services and the system are up to date.
+
+If it is still the same, [open an issue](https://github.com/andreub/nedry/issues) with the model, the version of Android and the one of the maker's system (HyperOS or MIUI, for example).
 
 ## Try the tests
 
@@ -82,16 +92,36 @@ NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
 | `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
 | `systemd` | Service files for a host, with their sandbox |
+| `examples` | A hub and the files of a host, ready to copy |
 | `site` | The [project page](https://andreub.github.io/nedry/), in English and Spanish |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
 
-## Install on a host
+## Run a hub
 
-It needs systemd, a C library as new as the one of Debian 13, and the hub running. The program comes from the private image, so log in to ghcr.io first. Do it in a folder that no other user can write to, because root is going to run that file:
+One hub is enough for all your hosts. It needs Docker on a machine that is always on, preferably not one of the hosts it protects, and [Tailscale](https://tailscale.com) with HTTPS certificates enabled. It holds nothing that can approve a request.
 
 ```bash
-id=$(docker create ghcr.io/andreub/nedry-host:0.2.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+git clone https://github.com/andreub/nedry && cd nedry/examples/hub
+mkdir data && sudo chown 65532 data
+docker compose up -d tailscale
+docker compose exec tailscale tailscale up --hostname=nedry --accept-dns=false   # prints a link: open it and allow the node
+docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # the ID of your phone goes in hub.yaml, in viewers
+docker compose up -d --build
+```
+
+The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration. Your tailnet must let the hosts reach it on port 443.
+
+## Install on a host
+
+It needs systemd, a C library as new as the one of Debian 13, and the hub running. There are no public images yet, so you build the program. Do it in a folder that no other user can write to, because root is going to run that file:
+
+```bash
+git clone https://github.com/andreub/nedry && cd nedry
+docker build --target host -t nedry-host .
+id=$(docker create nedry-host /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+cp -r examples/host my-host   # what may be asked, and by whom: read both files and change them
+id bot                        # the user of requesters.yaml must exist already
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
@@ -113,7 +143,7 @@ The installer shows a QR code: scan it with your phone and add the host with you
 
 After that, **Settings → the host → Policy** on the hub's page.
 
-`my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+`my-host/` has [`policy.yaml`](examples/host/policy.yaml), what each requester may ask for, and [`requesters.yaml`](examples/host/requesters.yaml), which Unix user is behind each name. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
 By hand, on the host:
 

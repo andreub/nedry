@@ -67,6 +67,9 @@ fn a_host_from_nothing_to_nothing() {
     refused(&format!("{bin} install --name host-c --hub 'a.b/$(id)'"), "not the name of a hub");
     refused(&format!("setpriv --reuid 1002 --regid 1002 --clear-groups {} install", binary("nedry").display()), "only root");
     assert!(ok(&format!("{install} --dry-run")).contains("new:     /etc/nedry/policy.yaml"));
+    // The files that people copy.
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/host");
+    assert!(ok(&format!("{bin} install --name host-c --hub {hub} --config {example} --dry-run")).contains("requesters.yaml"));
     ok(NOTHING);
 
     let text = ok(&install);
@@ -80,7 +83,10 @@ fn a_host_from_nothing_to_nothing() {
     assert_ne!(ok("systemctl is-active nedry-notify || true").trim(), "active");
 
     let (good, text) = sh("nedry verify");
-    assert!(!good && text.contains("has not accepted this host") && text.contains("no passkey yet"), "{text}");
+    assert!(
+        !good && text.contains("has not accepted this host") && text.contains("no passkey yet: sudo nedry approver add admin"),
+        "{text}"
+    );
     assert_eq!(text.matches("FAIL").count(), 2, "{text}");
     let hub = format!("NEDRY_HUB_CONFIG={dir}/hub.yaml {}", binary("nedry-hub").display());
     // The phone adds it: one yes, and both sides know each other.

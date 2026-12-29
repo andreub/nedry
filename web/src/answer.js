@@ -59,5 +59,5 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
     show(data);
     const stop = follow(`/r/${request.id}/stream`, (s) => { show(s); if (!['pending', 'answered', 'running'].includes(s.phase)) stop(); });
   };
-  return { controls: [el('div', { class: 'actions' }, approve, deny), status, help], start };
+  return { controls: [el('div', { class: 'actions answer' }, deny, approve), status, help], start };
 }

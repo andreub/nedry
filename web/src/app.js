@@ -28,8 +28,11 @@ async function approvalPage() {
   const files = r.files.map(fileCard);
   const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
   const flags = [...(oddSeen ? ['odd'] : []), ...r.flags];
+  // `mutable-input:/some/path` says where, below its warning.
+  const about = (f) => flags.filter((x) => x.startsWith(`${f}:`)), kinds = flags.filter((f) => !flags.some((x) => x !== f && f.startsWith(`${x}:`)));
+  const paths = (f) => about(f).map((x) => el('p', { class: 'cmd' }, ...safe(x.slice(f.length + 1))));
   const warnings = flags.length
-    ? el('section', { class: 'warn' }, el('h2', {}, T.warnings), el('ul', {}, flags.map((f) => el('li', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f))))))
+    ? el('section', { class: 'warn' }, el('h2', {}, T.warnings), el('ul', {}, kinds.map((f) => el('li', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f)), ...paths(f)))))
     : el('section', {}, small(T.none));
 
   const clock = el('span', { class: 'clock' }), top = el('p', { class: 'title' }, T.title), wants = el('span', {}, T.wants);
@@ -38,7 +41,7 @@ async function approvalPage() {
     steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
     el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
   const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/approve', phases: T.phases, header, top, clock, wants });
-  app.replaceChildren(bar(top), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
+  app.replaceChildren(bar(top), header, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)), warnings,
     ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
     ...controls);
 

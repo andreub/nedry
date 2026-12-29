@@ -290,8 +290,11 @@ fn install(options: &Options) -> Done {
     println!("To teach an agent how to ask, as its user:  nedry skill setup");
     // With somebody at the terminal, the phone adds this host now.
     if let ([name], true) = (approvers.as_slice(), std::io::stdin().is_terminal()) {
-        approver::add(dir, name, false)?;
-        println!("To check it: sudo nedry verify");
+        match approver::add(dir, name, false) {
+            Ok(()) => println!("To check it: sudo nedry verify"),
+            // The installation went well: it must not look like a failed one.
+            Err(e) => println!("This host is not added yet: {e}.\nTo do it later:  sudo nedry approver add {name}"),
+        }
         return Ok(());
     }
     println!("To add it from the phone:  sudo nedry approver add {name}\nAnd then check it:  sudo nedry verify");
@@ -413,7 +416,9 @@ fn verify() -> Done {
         Err(e) => all.check(false, &e),
     }
     let keys = config::key_file(dir).map_or(0, |k| k.values().map(Vec::len).sum::<usize>());
-    all.check(keys > 0, if keys > 0 { "somebody can approve" } else { "no passkey yet: sudo nedry approver add NAME" });
+    let name = config::policy(dir).ok().and_then(|p| p.approvers().first().map(|a| (*a).to_owned())).unwrap_or("NAME".into());
+    let missing = format!("no passkey yet: sudo nedry approver add {name}");
+    all.check(keys > 0, if keys > 0 { "somebody can approve" } else { &missing });
     match all.0 {
         0 => Ok(()),
         n => Err(format!("{n} checks failed")),

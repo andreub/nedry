@@ -43,7 +43,7 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
   // On a wide screen each command is whole, and what is copied has no prompts.
   if (width === 1280) ok(await p.$eval('#panel-install pre', (e) => e.scrollWidth <= e.clientWidth), 'a command does not fit');
   const copied = await p.$eval('#code-install', (e) => e.textContent);
-  ok(!/^\$ /m.test(copied) && copied.trim().split('\n').length === 7 && copied.includes('my-host \\\n'), 'what is copied: ' + copied);
+  ok(!/^\$ /m.test(copied) && copied.trim().split('\n').length === 8 && copied.includes('my-host \\\n'), 'what is copied: ' + copied);
   await p.click('#panel-install [data-copy]'); await new Promise((r) => setTimeout(r, 200)); ok(/copied|copiado/.test(await p.$eval('#panel-install [data-copy]', (e) => e.textContent)), 'copy');
   ok(await p.evaluate(() => new Set([...document.querySelectorAll('[id]')].map((e) => e.id)).size === document.querySelectorAll('[id]').length), 'repeated id');
   await p.close();

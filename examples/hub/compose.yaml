@@ -1,0 +1,32 @@
+# A hub with its own Tailscale node, so nothing is published on this machine. See README.md, "Run a hub".
+# Passkeys are bound to the name of the node: choose it before the first start and never change it.
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: nedry
+    restart: unless-stopped
+    entrypoint: [tailscaled, --socket=/var/run/tailscale/tailscaled.sock, --statedir=/var/lib/tailscale]
+    environment:
+      TS_PERMIT_CERT_UID: "65532" # the user of the hub may ask for the certificate, and change nothing
+      TS_DEBUG_FIREWALL_MODE: nftables
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: [/dev/net/tun:/dev/net/tun]
+    volumes: [./state:/var/lib/tailscale, socket:/var/run/tailscale]
+
+  hub:
+    image: nedry-hub
+    build: {context: ../.., target: hub}
+    restart: unless-stopped
+    network_mode: "service:tailscale"
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    environment: {NEDRY_HUB_CONFIG: /etc/nedry-hub/hub.yaml}
+    volumes: [./hub.yaml:/etc/nedry-hub/hub.yaml:ro, ./data:/data, socket:/var/run/tailscale:ro]
+    depends_on: {tailscale: {condition: service_started, restart: true}}
+
+volumes:
+  socket:
