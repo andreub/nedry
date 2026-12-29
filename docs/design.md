@@ -469,6 +469,9 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 - Scripts attached to the request travel through the hub, as they already do to be shown.
 - **The output returns through the hub**, which could read it. It keeps it in memory only until it is delivered. `return_output: false` in the rule returns just the exit code.
 - The `ssh` type stays for machines without `nedryd`.
+- **The host of the hub is one more host**, so the hub can be updated this way too. The hub restarts in the middle of that request: the `nedryd` of its host goes on, and gives the result when the hub is back.
+  A hub that does not start could not approve its own repair, so what is approved there is a fixed script that goes back to the last version if the new one does not answer. SSH stays for emergencies.
+- **Secrets never go in the request**, nor in the output that comes back: both pass through the hub, and the requester reads the output. A script uses the ones that its host already has, and does not print them.
 
 ## 9. Hub and approval page
 

@@ -14,6 +14,16 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 7 | Native app | ⬜ Only if push falls short |
 | – | Automatic approval | ⬜ No date, on purpose |
 
+## Next: 0.4.0
+
+In this order:
+
+1. **Ask from one host for another** (`nedry run --on`), so that nobody needs a laptop with SSH keys to update a server. [Design](docs/design.md#asking-for-another-host).
+2. **Update the hub that way**, with a fixed script on its host that goes back to the last version if the new hub does not answer.
+3. **`git push` with approval** (phase 4).
+
+**Done when** the hub is updated with Face ID, asked from another host, and a version that does not start is undone without anybody.
+
 ## 1. First version
 
 **Done when** a requester installs a package after Face ID on a real host, and every denied case fails.
@@ -68,7 +78,7 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 
 - [x] Several hosts with one hub and one list
 - [ ] A second real host
-- [ ] A request from one host to another (`--on`)
+- [ ] A request from one host to another (`--on`). First in 0.4.0
 - [ ] Named actions with checked parameters, such as `restart-service`
 - [x] The hub and the hosts know if their versions work together
 - [x] `nedry status`, and `nedry whoami` for a requester to see its own permissions
