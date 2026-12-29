@@ -15,6 +15,10 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 run_host() {
   host=$1
   old=nedry-demo-old-$host
+  # One that never started has nothing to keep, and there is nothing to copy from it.
+  for c in "nedry-demo-$host" "$old"; do
+    case $(docker cp "$c:/etc/nedry" - 2>&1 >/dev/null) in *"Could not find the file"*) docker rm -f "$c" >/dev/null ;; esac
+  done
   if docker inspect "$old" >/dev/null 2>&1; then
     # An update that was cut: the old one still has the passkeys, and the new one has nothing yet.
     docker rm -f "nedry-demo-$host" >/dev/null 2>&1 || true
