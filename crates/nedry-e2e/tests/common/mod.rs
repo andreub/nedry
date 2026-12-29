@@ -332,6 +332,10 @@ impl World {
         self.hosts[host].1.lock().unwrap().clone()
     }
 
+    pub fn hub_log(&self) -> String {
+        self.hub.as_ref().map_or_else(String::new, |hub| hub.1.lock().unwrap().clone())
+    }
+
     pub fn socket(&self, host: &str, who: &str) -> PathBuf {
         self.dir.join(format!("run-{host}/r/{who}.sock"))
     }
