@@ -47,7 +47,7 @@ Save the passkey in the phone's own password manager (Apple Passwords, Google Pa
 
 ## Try the tests
 
-You only need Docker: nothing is installed on your machine. GitHub runs all of them on every pull request, and `main` only takes the ones that pass.
+You only need Docker: nothing is installed on your machine. GitHub runs all of them on every pull request, and `main` only takes the ones that pass and have an approval from a maintainer other than the author.
 
 ```bash
 docker build -t nedry-dev -f dev.Dockerfile .
