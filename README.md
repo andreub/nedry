@@ -7,6 +7,8 @@
 **Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with Face ID, and
 only then does the machine run it.
 
+**[See how it works](https://andreub.github.io/nedry/)**, with a simulation in the browser ([en español](https://andreub.github.io/nedry/es/)).
+
 > Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). Installing it on real machines is starting, with the images of each release.
 
 ```
