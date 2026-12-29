@@ -1,0 +1,42 @@
+# Asking for approval with nedry
+
+This host has Nedry {version}. You run without privileges. `nedry run` asks a person to approve one exact command on their phone, and then runs it as root, or as another user.
+
+## When to use it
+
+- For what you cannot do yourself: install a package, restart a service, change a file that belongs to root.
+- Not for your own files, and not as a habit: first see if the command works without it.
+- `sudo` does not work here. Do not look for another way to get privileges.
+
+## How to ask
+
+```
+nedry run --reason "Install jq to read the logs you asked about" -- apt-get install -y jq
+nedry run --reason "Apply the new configuration of nginx" --step 'nginx -t' --step 'systemctl reload nginx'
+nedry run --as www-data --reason "See if the site can read its cache" -- ls /var/cache/site
+```
+
+- `--reason` says why, in one sentence, for somebody who does not see your conversation.
+- Join the steps of one job in one request with `--step`. They run in order and stop at the first that fails.
+- There is no shell: for pipes or redirections write a script and run `nedry run --reason "..." -- bash fix.sh`. The person reads the script, and runs exactly what they read.
+- Options that avoid questions, such as `-y`: the command has no terminal.
+- **No secrets** in the command, the reason or a script. All of it is shown and logged.
+- `nedry run --help` has every option.
+
+## It waits for a person
+
+- Up to {minutes} minutes. Give the call a longer time limit than that, or run it in the background.
+- Stopping it cancels the request. Do not ask again while one waits.
+- Tell the person that you are waiting. The link that it prints is for them: you cannot approve it.
+
+## How it ended
+
+| Exit code | Meaning | What to do |
+|---|---|---|
+| {denied} | Denied, or cancelled | **Stop.** Do not repeat it, reword it or look for another way. Tell the person, and ask what they prefer |
+| {expired} | Nobody answered | Say so. Ask again only when they tell you |
+| {refused} | The rules of this host do not allow it, or there were too many requests | Read the message. Do not look for a way around it |
+| {unavailable} | Nedry is not working, or not set up for your user | Tell the person |
+| Any other | It was approved and it ran: the code is the command's own | Go on |
+
+Several denials in a row pause your requests for a while.

@@ -112,6 +112,16 @@ After that, **Settings → the host → Policy** on the hub's page.
 
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
+To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
+
+```bash
+nedry skill setup      # Claude Code, Codex or ~/.agents, whichever it finds
+nedry skill status     # current, outdated, missing or foreign
+nedry skill remove
+```
+
+It installs a small file that sends the agent to `nedry skill show`, so the guide always matches the installed version. It is help, not protection: the policy is what limits the agent.
+
 For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
 
 For a second view of each pending request, add `view_dir: /run/nedry/view` to `nedryd.yaml` (in memory, and the service can write nowhere else outside `/etc/nedry`). The host writes a plain HTML page there while the request waits, and removes it when it is answered. Serve that folder only to the people who compare: it has no buttons and no script.

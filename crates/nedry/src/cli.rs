@@ -22,11 +22,16 @@ It runs in the current folder, or in the one of --dir.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
 Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.
 
+For agents: nedry skill show | setup | status | remove
 For the admin of the host: nedry install | verify | uninstall | approver | host | notify";
 
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
 
 pub fn run(args: &[String]) -> i32 {
+    if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
+        println!("{USAGE}");
+        return 0;
+    }
     let result = parse(args).map(|ask| {
         let default = || format!("/run/nedry/r/{}.sock", std::env::var("USER").unwrap_or_default());
         (ask, std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| default()))
@@ -43,7 +48,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn parse(args: &[String]) -> Result<Ask, String> {
+pub fn parse(args: &[String]) -> Result<Ask, String> {
     let cwd = std::env::current_dir().ok().and_then(|d| d.to_str().map(str::to_owned)).ok_or("no working directory")?;
     let mut ask = Ask { env: BTreeMap::new(), ..Ask::default() };
     let mut dir = cwd.clone();
