@@ -116,7 +116,12 @@ fn start(dir: &Path) -> Result<(), String> {
         sockets: Mutex::default(),
     });
     daemon.open_sockets(requesters)?;
+    let follower = daemon.clone();
+    std::thread::spawn(move || follower.follow_requesters());
     eprintln!("nedryd ready");
+    if let Err(why) = config::not_locked(dir, None) {
+        eprintln!("{why}: sudo nedry unlock");
+    }
     if signed {
         eprintln!("this host takes new policies from the phone");
     }
@@ -214,9 +219,30 @@ impl Daemon {
         let _ = stream.shutdown(Shutdown::Both);
     }
 
-    /// The policy, if that account is still the one of that requester: a request may have been waiting since before a change.
+    /// Follows the changes that root makes in `requesters.yaml` by hand or with `nedry policy set`.
+    fn follow_requesters(self: &Arc<Self>) {
+        let mut last = String::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let done = {
+                let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
+                config::lock_shared(&self.dir)
+                    .and_then(|_lock| config::requesters(&self.dir).and_then(|wanted| self.open_sockets(wanted)))
+            };
+            // The same error is written once. Until it is good again, `policy_for` refuses everybody.
+            let error = done.err().unwrap_or_default();
+            if error != last && !error.is_empty() {
+                eprintln!("nedryd: {error}");
+            }
+            last = error;
+        }
+    }
+
+    /// Nothing if it is locked. The policy, if that account is still the one of that requester: a request may have been waiting since before a change.
     fn policy_for(&self, who: &Requester) -> Result<Policy, String> {
         let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
+        let _lock = config::lock_shared(&self.dir)?;
+        config::not_locked(&self.dir, Some(&who.name))?;
         if config::requesters(&self.dir)?.get(&who.name) != Some(&who.uid) {
             return Err("this account is not that requester any more".into());
         }

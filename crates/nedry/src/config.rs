@@ -233,10 +233,87 @@ pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
 /// Only one at a time changes the keys, here or in another process, until the answer goes away. Take it before reading, or
 /// a passkey that somebody has just removed could come back.
 pub fn lock_keys(dir: &Path) -> Result<std::fs::File, String> {
+    flock(dir, rustix::fs::FlockOperation::LockExclusive)
+}
+
+/// To read files that go together, while no process is in the middle of changing them.
+pub fn lock_shared(dir: &Path) -> Result<std::fs::File, String> {
+    flock(dir, rustix::fs::FlockOperation::LockShared)
+}
+
+fn flock(dir: &Path, how: rustix::fs::FlockOperation) -> Result<std::fs::File, String> {
     let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
     let folder = std::fs::File::open(dir).map_err(fail)?;
-    rustix::fs::flock(&folder, rustix::fs::FlockOperation::LockExclusive).map_err(|e| fail(e.into()))?;
+    rustix::fs::flock(&folder, how).map_err(|e| fail(e.into()))?;
     Ok(folder)
+}
+
+/// One name in each line, or `*` for the whole host. Without the file nothing is locked.
+const LOCKED: &str = "locked";
+const EVERYTHING: &str = "*";
+
+fn locks(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join(LOCKED);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        // Any other problem ends as an error, and an error refuses.
+        _ => Ok(read_private(&path)?.lines().map(str::to_owned).collect()),
+    }
+}
+
+/// An error if the whole host is locked, or that requester. A file that cannot be read locks everything.
+pub fn not_locked(dir: &Path, who: Option<&str>) -> Result<(), String> {
+    let locks = locks(dir).map_err(|e| format!("this host is locked: {e}"))?;
+    if locks.iter().any(|l| l == EVERYTHING) {
+        return Err("this host is locked by its admin, and refuses everything".into());
+    }
+    match who {
+        Some(who) if locks.iter().any(|l| l == who) => Err(format!("{who} is locked by the admin of this host")),
+        _ => Ok(()),
+    }
+}
+
+pub fn lock(dir: &Path, who: Option<&str>) -> Result<(), String> {
+    let _lock = lock_keys(dir)?;
+    let Some(who) = who else {
+        // Locking everything has to work also when the file is broken. The locks of each one stay, if they can be read.
+        let mut all = locks(dir).unwrap_or_default();
+        all.retain(|l| l != EVERYTHING);
+        all.push(EVERYTHING.into());
+        return replace(&dir.join(LOCKED), &(all.join("\n") + "\n"));
+    };
+    // A name with a mistake would lock nobody.
+    if !requesters(dir)?.contains_key(who) {
+        return Err(format!("{who:?} is not a requester of this host. Nothing was locked"));
+    }
+    let mut all = locks(dir)?;
+    if !all.iter().any(|l| l == who) {
+        all.push(who.to_owned());
+    }
+    replace(&dir.join(LOCKED), &(all.join("\n") + "\n"))
+}
+
+/// Without a name it takes away every lock.
+pub fn unlock(dir: &Path, who: Option<&str>) -> Result<(), String> {
+    let _lock = lock_keys(dir)?;
+    let mut all = if who.is_some() { locks(dir)? } else { Vec::new() };
+    if let Some(who) = who {
+        if all.iter().any(|l| l == EVERYTHING) {
+            return Err("the whole host is locked: sudo nedry unlock takes away every lock".into());
+        }
+        let before = all.len();
+        all.retain(|l| l != who);
+        if all.len() == before {
+            return Err(format!("{who:?} was not locked"));
+        }
+    }
+    if !all.is_empty() {
+        return replace(&dir.join(LOCKED), &(all.join("\n") + "\n"));
+    }
+    match std::fs::remove_file(dir.join(LOCKED)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{LOCKED}: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// Replaces the file in one step, so nobody reads half of it. The caller has `lock_keys`. JSON is valid YAML, and quotes every value.

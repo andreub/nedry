@@ -244,6 +244,7 @@ impl Trusted {
     /// Accepts one more passkey for the same person that signed it. `None` if it was here.
     pub fn accept(&self, order: &Endorsement) -> Result<Option<String>, String> {
         let _lock = config::lock_keys(&self.dir)?;
+        config::not_locked(&self.dir, None)?;
         let mut keys = config::key_file(&self.dir)?;
         let (owner, _) = Self::signer(&keys, &order.by)?;
         let new = check_endorsement(order, &self.site()).map_err(|e| format!("the signature is not good ({e:?})"))?;

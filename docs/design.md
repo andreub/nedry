@@ -723,7 +723,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 
 - At most 10 requests waiting at once and 20 per hour, for each requester and host (`limits` in `nedryd.yaml`). They are answered in any order, and each one has its own 5 minutes.
 - After 2 denials in a row, 5 minutes without new requests.
-- `sudo nedry lock` stops a host at once; `unlock` needs the admin user. Stopping the hub stops all of them.
+- `sudo nedry lock` stops a host at once: it refuses new requests, the ones that were waiting even with a good signature, new policies and new passkeys. A passkey can still be removed. A command that is already running goes on. `sudo nedry lock NAME` stops one requester. It is a file that only root can write, so it stays after a restart, and one that cannot be read locks everything. Only root unlocks, with `sudo nedry unlock`. Stopping the hub stops all of them.
 
 ### Warning flags
 
@@ -813,7 +813,7 @@ admin:
 - **Permissions and credentials belong to the requester**, not to the host ([below](#requester-identity)).
 - The first matching rule applies. In v1, `can` accepts `any` (commands), `git-read`, `git-push`, `ssh`, `api-read` and `api-write`, each from the phase that builds it. `approval: never` is only valid
   for `git-read` and `api-read`. A file with anything else, or with unknown fields, is rejected as a whole and `nedryd` refuses every request.
-- `nedry policy` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check` validates a file and lists what each requester would gain or lose before applying it.
+- `nedry policy` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them. (The first one does not exist yet.)
 - What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
 - Later, `can` accepts **named actions** (`restart-service`, `deploy`) with validated parameters. Granular permissions only mean something with named actions:
   whoever may approve `any` can grant full root.
@@ -876,11 +876,11 @@ use, expiry, its own host name and the hybrid signature.
 - It takes effect at once. New requesters get their socket and the others lose theirs without a restart, and a request that was waiting from an account that is not that requester any more does not run.
 - It is refused if the files changed while it waited: it carries the hash of the ones that it replaces.
 - The audit log keeps the old and the new hash, the differences and `signature:<approver>:<credential>`, written before the change.
-- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `nedry policy show`, `nedry policy set` and `nedry lock` do not exist yet.
+- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `sudo nedry policy set DIR` does it with a check first: it shows what each requester gains and loses, asks, and replaces both files as one, unless somebody signed another one in the meantime. New sockets appear in a few seconds, without a restart.
 
 **A new host**: `nedry install` without `--config`, which refuses everything, add it from the phone, set `policy: signed` with its second view, give the permission to the passkey, and sign its policy from the phone.
 
-**Taking a permission away in a hurry** should not depend on this: a compromised hub can hold back a proposal, and what it shows as active is only its word. On the host, editing `policy.yaml` takes effect with the next request.
+**Taking a permission away in a hurry** should not depend on this: a compromised hub can hold back a proposal, and what it shows as active is only its word. On the host, `sudo nedry lock` stops everything at once, and editing `policy.yaml` takes effect with the next request.
 
 **Moving to it**: with `policy: signed`, the file that the host already has stays active and is where the first proposal starts. From then on the hub knows what each requester may do, as it already sees every request.
 

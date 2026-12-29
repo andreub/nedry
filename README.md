@@ -112,6 +112,16 @@ After that, **Settings → the host → Policy** on the hub's page.
 
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
+By hand, on the host:
+
+```bash
+sudo nedry lock                  # refuse everything now, also what was waiting; add a requester's name for only one
+sudo nedry unlock
+sudo nedry policy show
+sudo nedry policy check my-host  # what each requester would gain and lose
+sudo nedry policy set my-host    # the same, asks, and changes it without a restart
+```
+
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 
 ```bash

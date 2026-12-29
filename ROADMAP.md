@@ -37,7 +37,8 @@ The policy of every host is edited in one place, also from the phone, and a host
 - [x] The host turns a proposal into its own request and applies it
 - [x] The page: edit, history, what each requester gains and loses
 - [ ] The second view served on a real host, and the first policy signed there
-- [ ] `nedry policy show` and `set`, to do the same by hand
+- [x] `nedry policy show`, `check` and `set`, to do the same by hand
+- [x] `nedry lock`, to refuse everything at once, or one requester
 
 ## 4. External services
 
@@ -82,7 +83,7 @@ Everything that needs approval asks a person. Before that changes it needs named
 
 ## Smaller things, in no order
 
-- `nedry lock`, to refuse everything at once
+- `nedry policy` for a requester, to see its own permissions
 - A `sudo` shim that calls `nedry run`
 - Channels without post-quantum TLS behind an explicit `allow_classical`, and more platforms than Telegram
 - Fuzzing of the request and signature parsers

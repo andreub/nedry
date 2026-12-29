@@ -343,6 +343,10 @@ fn verify() -> Done {
         Ok(_) => all.check(true, "the policy is valid"),
         Err(e) => all.check(false, &e),
     }
+    match config::not_locked(dir, None) {
+        Ok(()) => all.check(true, "the host is not locked"),
+        Err(e) => all.check(false, &format!("{e}: sudo nedry unlock")),
+    }
     let requesters = config::requesters(dir).unwrap_or_else(|e| {
         all.check(false, &e);
         BTreeMap::new()

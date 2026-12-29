@@ -23,7 +23,7 @@ pub struct Proposal {
 }
 
 /// What each requester would gain and lose. It fails if one of the files is not valid as a whole.
-fn compare(old: (&str, &str), new: (&str, &str)) -> Result<Vec<Change>, String> {
+pub fn compare(old: (&str, &str), new: (&str, &str)) -> Result<Vec<Change>, String> {
     let policy = |text: &str| Policy::parse(text).map_err(|e| format!("policy.yaml: {e}"));
     let mut found = account_changes(&config::accounts_in(old.1)?, &config::accounts_in(new.1)?);
     found.extend(changes(&policy(old.0)?, &policy(new.0)?));
@@ -63,6 +63,7 @@ impl Daemon {
     }
 
     fn prepare(&self, new: &Proposal) -> Result<(PendingPolicy, Vec<String>), String> {
+        config::not_locked(&self.dir, None)?;
         let view = self.config.signed_view()?.ok_or("this host only takes its policy from its own files (policy: file)")?;
         let credentials: Vec<String> =
             config::approvers(&self.dir)?.into_iter().filter(|k| k.policy).map(|k| k.credential_id).collect();
@@ -71,6 +72,7 @@ impl Daemon {
         }
         let (policy, requesters) = {
             let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
+            let _lock = config::lock_shared(&self.dir)?;
             config::policy_texts(&self.dir)?
         };
         let (old, new) = ((policy.as_str(), requesters.as_str()), (new.policy.as_str(), new.requesters.as_str()));
@@ -117,6 +119,9 @@ impl Daemon {
     fn take_policy(self: &Arc<Self>, pending: PendingPolicy, answer: &nedry_core::Assertion) -> Result<(), String> {
         // Until the end nobody reads half of the change, and the files are the ones that were compared.
         let writing = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        // Also against `nedry policy set`, which is another process.
+        let _lock = config::lock_keys(&self.dir)?;
+        config::not_locked(&self.dir, None)?;
         let (policy, requesters) = config::policy_texts(&self.dir)?;
         let pinned = config::approvers(&self.dir)?;
         let site = Site { origin: &self.config.origin, rp_id: &self.config.hub_name };
