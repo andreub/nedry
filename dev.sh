@@ -3,11 +3,12 @@
 #   ./dev.sh cargo test
 #   ./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
 #   ./dev.sh --browser cargo test -p nedry-e2e --test browser -- --ignored
+# Another checkout at the same time needs its own build volume: NEDRY_TARGET=nedry-target-2 ./dev.sh ...
 set -eu
 cd "$(dirname "$0")"
 set -- "$PWD" "$@"
 src=$1; shift
-common="-v nedry-cargo:/usr/local/cargo/registry -v nedry-target:/target -e CARGO_TARGET_DIR=/target -e CARGO_TERM_COLOR=never -e NEDRY_SHOTS"
+common="-v nedry-cargo:/usr/local/cargo/registry -v ${NEDRY_TARGET:-nedry-target}:/target -e CARGO_TARGET_DIR=/target -e CARGO_TERM_COLOR=never -e NEDRY_SHOTS"
 if [ "$1" = --systemd ]; then
   shift
   # systemd needs its own control groups, so this container is privileged. It only runs these tests.

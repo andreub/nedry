@@ -61,6 +61,12 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 ./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
 ```
 
+The builds are kept in the Docker volume `nedry-target`. If you work in several checkouts (Git worktrees, for example), give each one its own volume, so that they do not wait for each other or reuse each other's builds:
+
+```bash
+NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
+```
+
 `crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
 
 | Folder | What it is |
