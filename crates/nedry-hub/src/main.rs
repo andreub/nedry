@@ -280,9 +280,6 @@ async fn result(
     };
     match lock(&hub.requests).get_mut(&id) {
         Some(entry) if entry.host == host => {
-            if entry.summary.policy && outcome.state == Phase::Succeeded {
-                hub.policies.signed(&host, &entry.bytes);
-            }
             hub.set(entry, outcome.state, outcome.exit);
             StatusCode::OK
         }

@@ -146,24 +146,48 @@ pub fn token_hash(dir: &Path) -> Result<String, String> {
 }
 
 pub fn policy(dir: &Path) -> Result<Policy, String> {
+    whole(dir)?;
     Policy::parse(&read_private(&dir.join("policy.yaml"))?).map_err(|e| format!("policy.yaml: {e}"))
 }
 
 /// The text of `policy.yaml` and `requesters.yaml`.
 pub fn policy_texts(dir: &Path) -> Result<(String, String), String> {
+    whole(dir)?;
     Ok((read_private(&dir.join("policy.yaml"))?, read_private(&dir.join("requesters.yaml"))?))
 }
 
 const NEXT_POLICY: &str = "policy.next";
 
-/// Replaces both files. They are two, so the whole change is written down first: after a cut, `finish_policy` ends it, and
-/// a host never stays with one file of each.
-pub fn write_policy(dir: &Path, policy: &str, requesters: &str) -> Result<(), String> {
-    let both = serde_json::to_string(&(policy, requesters)).map_err(|e| e.to_string())?;
-    replace(&dir.join(NEXT_POLICY), &both)?;
-    finish_policy(dir)
+/// While a change is half done, the two files may not belong together: nobody uses them.
+fn whole(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir.join(NEXT_POLICY)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("a change of the policy is half done ({NEXT_POLICY}), and nedryd is trying to end it")),
+    }
 }
 
+/// Replaces both files. They are two, so the whole change is written down first: after a cut, `finish_policy` ends it, and
+/// a host never uses one file of each. If it fails, the old ones stay. The caller has `lock_keys`.
+pub fn write_policy(dir: &Path, policy: &str, requesters: &str) -> Result<(), String> {
+    let old = policy_texts(dir)?;
+    let both = serde_json::to_string(&(policy, requesters)).map_err(|e| e.to_string())?;
+    replace(&dir.join(NEXT_POLICY), &both)?;
+    finish_policy(dir).map_err(|why| {
+        let back = |name: &str, text: &str| {
+            let path = dir.join(name);
+            if read_private(&path)? == text { Ok(()) } else { replace(&path, text) }
+        };
+        let undone = back("policy.yaml", &old.0)
+            .and_then(|()| back("requesters.yaml", &old.1))
+            .and_then(|()| std::fs::remove_file(dir.join(NEXT_POLICY)).map_err(|e| e.to_string()));
+        match undone {
+            Ok(()) => format!("{why}. The old policy stays"),
+            Err(_) => format!("{why}. It is half done: this host refuses everything until nedryd can end it"),
+        }
+    })
+}
+
+/// Ends a change that was cut. The caller has `lock_keys`.
 pub fn finish_policy(dir: &Path) -> Result<(), String> {
     let next = dir.join(NEXT_POLICY);
     if !next.exists() {
@@ -192,6 +216,7 @@ pub fn account(name: &str) -> Result<Account, String> {
 }
 
 pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {
+    whole(dir)?;
     requesters_in(&read_private(&dir.join("requesters.yaml"))?)
 }
 

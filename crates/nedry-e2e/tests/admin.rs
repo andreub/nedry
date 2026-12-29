@@ -6,7 +6,6 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
 use common::*;
 use nedry_core::EXIT_REFUSED;
@@ -35,14 +34,6 @@ fn files(w: &World) -> (String, String) {
     let read = |name: &str| std::fs::read_to_string(w.dir.join("host-a").join(name)).unwrap();
     (read("policy.yaml"), read("requesters.yaml"))
 }
-fn soon(what: &str, done: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !done() {
-        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 #[test]
 fn a_locked_host_runs_nothing_not_even_what_was_waiting() {
     let mut w = World::with(Setup { list: true, ..Setup::default() });
@@ -175,8 +166,14 @@ fn root_changes_the_policy_by_hand() {
     // Somebody else changes it while this one waits for the answer.
     let mut child = Command::new(binary("nedry"));
     child.args(["policy", "set", new, "--config"]).arg(w.dir.join("host-a"));
-    let mut child = child.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // When it asks, it has read the old one.
+    let (mut said, mut byte) = (Vec::new(), [0]);
+    let out = child.stdout.as_mut().unwrap();
+    while !said.ends_with(b"Type yes to change it: ") {
+        assert_eq!(std::io::Read::read(out, &mut byte).unwrap(), 1, "{}", String::from_utf8_lossy(&said));
+        said.push(byte[0]);
+    }
     std::fs::write(w.dir.join("host-a/policy.yaml"), format!("{}# a note\n", before.0)).unwrap();
     child.stdin.take().unwrap().write_all(b"yes\n").unwrap();
     let out = child.wait_with_output().unwrap();

@@ -23,6 +23,7 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
     document.body.dataset.phase = phase;
     header.className = `ask ${TONE[phase]}`;
     if (phase === 'pending') return;
+    settled();
     // The top says it too: on a finished request it must not look as if an answer were missing.
     top.textContent = `${T.short[phase]} ${T.inHost}`;
     clock.textContent = '';
@@ -43,7 +44,7 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
     }
   };
   // A new policy already shows what it gives and takes, and asks to compare it: one tap.
-  confirmed(approve, dangerous(request) ? way() : 'once', say, () => send(async () => {
+  const settled = confirmed(approve, dangerous(request) ? way() : 'once', say, () => send(async () => {
     say(T.signing);
     const { assertion } = await sign(context, bytes, data.credentials);
     say(T.sending);

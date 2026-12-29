@@ -161,3 +161,15 @@ fn a_host_says_what_to_update_and_does_not_ask_in_vain() {
     w.approve(&asked.id);
     assert_eq!(asked.end().code, 0);
 }
+
+/// `nedry status --json > file` with a full disk must not look like a good answer.
+#[test]
+fn an_answer_that_cannot_be_written_is_a_failure() {
+    let w = World::new();
+    let mut c = Command::new(binary("nedry"));
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    c.args(["whoami", "--json"]).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT).stdout(full);
+    let out = c.stderr(std::process::Stdio::piped()).spawn().unwrap().wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("could not be written"));
+}

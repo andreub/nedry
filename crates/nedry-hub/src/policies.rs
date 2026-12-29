@@ -102,13 +102,6 @@ impl Policies {
             let _ = phone.send(answer);
         }
     }
-
-    /// The host said that it is the one that it has now.
-    pub fn signed(&self, host: &str, change: &[u8]) {
-        if let Ok(PolicyChange { policy, requesters, .. }) = serde_json::from_slice(change) {
-            self.set(host, ActivePolicy { signed: true, policy, requesters });
-        }
-    }
 }
 
 /// The host says which policy it has.

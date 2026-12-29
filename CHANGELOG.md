@@ -28,6 +28,7 @@ To explore it: `demo/demo.sh tour 0.3`.
 
 ### When you update
 
+- The name of a requester can have 32 letters at most.
 - A hub with 0.3.0 works with hosts with 0.2.0, and the other way round.
 
 ## 0.2.0 (2026-12-29)

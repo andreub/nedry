@@ -42,11 +42,10 @@ enum Report {
     PolicyRefused(PolicyRefused),
 }
 
-/// What the hub knows of this host, to say it again only when it changes.
+/// The passkeys that the hub knows of this host, to say them again only when they change.
 #[derive(Default)]
 struct Told {
     passkeys: Option<Vec<String>>,
-    policy: Option<ActivePolicy>,
 }
 
 #[derive(Clone)]
@@ -56,6 +55,8 @@ pub struct Hub {
     host: String,
     code: String,
     sending: Arc<Slot>,
+    /// The policy that the hub knows. Locked while it is read and sent, so an older one never arrives after a newer one.
+    policy: Arc<Mutex<Option<ActivePolicy>>>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
@@ -65,7 +66,16 @@ pub struct Hub {
 impl Hub {
     pub fn new(client: Client, host: String, code: String) -> Self {
         let (reports, queue) = channel::<Report>();
-        let hub = Hub { client, host, code, sending: Arc::default(), waiting: Arc::default(), reports, link: Arc::default() };
+        let hub = Hub {
+            client,
+            host,
+            code,
+            sending: Arc::default(),
+            policy: Arc::default(),
+            waiting: Arc::default(),
+            reports,
+            link: Arc::default(),
+        };
         let sender = hub.client.clone();
         // Reports have their own connection and order, so no command waits for them.
         std::thread::spawn(move || {
@@ -198,10 +208,16 @@ impl Hub {
             send("/api/v1/passkeys/held", serde_json::to_vec(&passkeys))?;
             told.passkeys = passkeys;
         }
+        self.tell_policy(daemon)
+    }
+
+    pub fn tell_policy(&self, daemon: &Daemon) -> Result<()> {
+        let mut told = lock(&self.policy);
         let policy = signed::active(&daemon.dir, daemon.config.policy);
-        if policy.is_some() && told.policy != policy {
-            send("/api/v1/policies/active", serde_json::to_vec(&policy))?;
-            told.policy = policy;
+        if policy.is_some() && *told != policy {
+            let body = serde_json::to_vec(&policy).map_err(Error::other)?;
+            post(&self.client, &self.sending, "/api/v1/policies/active", &[], &body)?;
+            *told = policy;
         }
         Ok(())
     }
@@ -236,6 +252,7 @@ impl Hub {
             self.send_request(&waiting)?;
         }
         let mut told = Told::default();
+        *lock(&self.policy) = None;
         self.tell(trusted, daemon, &mut told)?;
         while let Ok(line) = stream.read_line() {
             if line.is_empty() {
