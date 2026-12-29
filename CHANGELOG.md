@@ -2,7 +2,7 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
-## 0.3.0 (not published yet)
+## 0.3.0 (2026-12-29)
 
 To explore it: `demo/demo.sh tour 0.3`.
 
