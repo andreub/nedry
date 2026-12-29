@@ -7,6 +7,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 ### New
 
 - [`llms.txt`](https://andreub.github.io/nedry/llms.txt) on the project page: give that address to your assistant, and it finds how to set up a hub and a host, and which steps are only for you.
+- The project page has a demonstration of changing the policy from the phone.
 
 ## 0.3.0 (2026-12-29)
 

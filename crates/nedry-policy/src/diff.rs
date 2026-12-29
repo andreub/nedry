@@ -123,6 +123,29 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
 mod tests {
     use super::*;
 
+    /// The demonstration of the project page must not say something else than a host.
+    #[test]
+    fn the_site_shows_what_a_host_computes() {
+        for page in [include_str!("../../../site/index.html"), include_str!("../../../site/es/index.html")] {
+            let data = page.split(r#"id="pol-data">"#).nth(1).unwrap().split("</script>").next().unwrap();
+            let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            let policy = |v: &serde_json::Value| Policy::parse(v["policy"].as_str().unwrap()).unwrap();
+            let scenarios = data["scenarios"].as_array().unwrap();
+            assert_eq!(scenarios.len(), 3);
+            for one in scenarios {
+                let real: Vec<_> = changes(&policy(&data), &policy(one))
+                    .into_iter()
+                    .map(|c| {
+                        let mut shown = serde_json::to_value(c.what).unwrap();
+                        shown["gain"] = c.gain.into();
+                        shown
+                    })
+                    .collect();
+                assert_eq!(serde_json::Value::from(real), one["changes"]);
+            }
+        }
+    }
+
     #[test]
     fn another_account_behind_the_same_name_is_a_gain() {
         let map = |list: &[(&str, &str)]| list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();

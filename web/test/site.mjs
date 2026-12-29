@@ -37,6 +37,18 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
   await p.focus('#sim-tab-1'); await p.keyboard.press('ArrowRight'); ok(/rm -rf/.test(await term()), 'arrow');
   await p.click('#btn-deny'); ok(await state() === 'denied' && /nedry: denied/.test(await term()), 'deny');
   await p.click('#btn-replay'); ok(await state() === 'pending', 'replay');
+  // The policy: each change, signed and denied.
+  const pol = () => p.$eval('#pol', (e) => e.innerText);
+  for (const [i, line, gain, after, before] of [[0, '+     run_as: [www-data]', 'www-data', 'any command as www-data, if', 'any command as root, if'],
+    [1, '+     run_as: [root, www-data]', 'www-data', 'any command as root or www-data', 'any command as root, if'], [2, '+     who: ci', 'deploy', 'any command as deploy', 'gives it nothing']]) {
+    await p.click(`#pol-tab-${i}`); const shown = await p.$eval('#pol-term', (e) => e.textContent);
+    ok(shown.includes(line) && !shown.includes('whoami') && (await p.$eval('#pol-gains', (e) => e.innerText)).includes(gain), `policy ${i}: ${await pol()}`);
+    ok((await p.$eval('#pol-losses', (e) => e.innerText)).includes('root') === (i === 0), 'what it takes away ' + i);
+    await p.click('#pol-deny'); ok((await pol()).includes(before) && await p.$eval('#pol-approve', (e) => e.disabled), 'policy denied ' + i);
+    await p.click('#pol-replay'); await p.click('#pol-approve'); ok((await pol()).includes(after) && await p.$eval('#pol-phone', (e) => e.dataset.state) === 'approved', 'policy signed ' + i);
+    ok(await wide() <= 0, 'the policy scrolls the page');
+  }
+  if (process.env.NEDRY_SHOTS && lang === 'es') { await p.click('#pol-tab-0'); await (await p.$('#policy')).screenshot({ path: `${process.env.NEDRY_SHOTS}/policy-${width}.png` }); }
   for (const w of ['hub', 'phone']) { await p.click('#t-' + w); ok(await p.$eval('.is-taken', (e) => e.dataset.node) === w && await p.$eval('#p-' + w, (e) => !e.hidden) && await p.$eval('#p-agent', (e) => e.hidden), 'attack ' + w); }
   await p.click('#tab-install'); ok(await p.$eval('#panel-install', (e) => !e.hidden), 'install'); ok(await wide() <= 0, 'install scrolls');
   ok(await p.evaluate(() => { const r = (q) => document.querySelector('#panel-install ' + q).getBoundingClientRect(); const [c, k, x] = [r('[data-copy]'), r('#code-install'), r('.codebox')]; return c.top < k.top + 20 && x.right - c.right < 20; }), 'the copy button is not at the top right');

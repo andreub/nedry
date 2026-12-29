@@ -259,6 +259,83 @@
     });
   }
 
+  // Changing the policy. The changes in the page are the ones that the host computes: a test of nedry-policy compares them.
+  function initPolicy(data) {
+    var t = data.texts;
+    var term = $('pol-term');
+    var phone = $('pol-phone');
+    var approve = $('pol-approve');
+    var deny = $('pol-deny');
+    var current = 0;
+
+    function line(text, kind) {
+      var p = document.createElement('p');
+      p.className = 'term-line' + (kind ? ' ' + kind : '');
+      p.textContent = text;
+      term.appendChild(p);
+    }
+
+    function setState(state) {
+      phone.setAttribute('data-state', state);
+      $('pol-state').textContent = t.state[state];
+      approve.disabled = deny.disabled = state !== 'pending';
+      $('pol-status').textContent = state === 'pending' ? t.idle : t[state];
+    }
+
+    // The lines of the file that change, between the first and the last different one.
+    function showDiff(before, after) {
+      var a = before.trim().split('\n');
+      var b = after.trim().split('\n');
+      var start = 0;
+      var end = 0;
+      while (start < a.length && a[start] === b[start]) { start += 1; }
+      while (end < a.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) { end += 1; }
+      line('policy.yaml', 'dim');
+      a.slice(start, a.length - end).forEach(function (text) { line('- ' + text, 'no'); });
+      b.slice(start, b.length - end).forEach(function (text) { line('+ ' + text, 'ok'); });
+    }
+
+    function list(id, changes, empty) {
+      var ul = $(id);
+      ul.textContent = '';
+      (changes.length ? changes : [null]).forEach(function (c) {
+        var li = document.createElement('li');
+        li.textContent = c ? fill(t[c.kind], c) : empty;
+        if (!c) { li.className = 'none'; }
+        ul.appendChild(li);
+      });
+    }
+
+    function reset(index) {
+      current = index;
+      var s = data.scenarios[index];
+      term.textContent = '';
+      showDiff(data.policy, s.policy);
+      list('pol-gains', s.changes.filter(function (c) { return c.gain; }), t.none);
+      list('pol-losses', s.changes.filter(function (c) { return !c.gain; }), t.noLoss);
+      setState('pending');
+    }
+
+    function answer(state) {
+      if (phone.getAttribute('data-state') !== 'pending') { return; }
+      setState(state);
+      line('$ nedry whoami', 'cmd');
+      line(data.scenarios[current][state === 'approved' ? 'after' : 'before'], '');
+      term.scrollTop = term.scrollHeight;
+    }
+
+    approve.addEventListener('click', function () { answer('approved'); });
+    deny.addEventListener('click', function () { answer('denied'); });
+    $('pol-replay').addEventListener('click', function () { reset(current); });
+    initTabs($('pol-tabs'), {
+      hidePanels: false,
+      onSelect: function (tab) { reset(Number(tab.getAttribute('data-index'))); }
+    });
+  }
+
+  var policyData = $('pol-data');
+  if ($('pol') && policyData) { initPolicy(JSON.parse(policyData.textContent)); }
+
   var simData = $('sim-data');
   if ($('sim') && simData) {
     initSimulation(JSON.parse(simData.textContent));

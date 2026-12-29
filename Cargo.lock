@@ -667,6 +667,7 @@ dependencies = [
  "nedry-core",
  "serde",
  "serde-saphyr",
+ "serde_json",
 ]
 
 [[package]]

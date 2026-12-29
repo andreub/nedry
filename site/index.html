@@ -256,6 +256,39 @@
       <li>The first matching rule applies. Anything without a rule is refused at once.</li>
       <li>The policy comes before the person: an approver cannot approve something outside it.</li>
     </ul>
+    <h3 class="subhead" id="h-change">change it from the phone</h3>
+    <p>Pick a change. The host compares both policies and says what it means. The hub only carries it.</p>
+    <p class="nojs">With JavaScript, here you can try three changes and see what the host answers.</p>
+    <div class="sim" id="pol">
+      <div role="tablist" aria-label="changes" class="tablist" id="pol-tabs">
+        <button type="button" role="tab" id="pol-tab-0" data-index="0" aria-controls="pol-panel" aria-selected="true" tabindex="0">www-data instead of root</button>
+        <button type="button" role="tab" id="pol-tab-1" data-index="1" aria-controls="pol-panel" aria-selected="false" tabindex="-1">allow one more user</button>
+        <button type="button" role="tab" id="pol-tab-2" data-index="2" aria-controls="pol-panel" aria-selected="false" tabindex="-1">add another agent</button>
+      </div>
+      <div class="sim-grid" id="pol-panel" role="tabpanel" aria-label="change it from the phone">
+        <div class="side">
+          <div class="term" id="pol-term" tabindex="0" aria-label="the change, and what the agent may do"></div>
+          <p class="sim-status" id="pol-status" aria-live="polite"></p>
+          <button type="button" class="btn small" id="pol-replay">replay</button>
+        </div>
+        <div class="phone" id="pol-phone" data-state="pending">
+          <div class="ph-top">
+            <span class="ph-title">host-a</span>
+            <span class="state" id="pol-state">pending</span>
+          </div>
+          <p class="ph-head">it would allow</p>
+          <ul class="ph-list gain" id="pol-gains"></ul>
+          <p class="ph-head">it would take away</p>
+          <ul class="ph-list loss" id="pol-losses"></ul>
+          <div class="ph-actions">
+            <button type="button" class="btn primary" id="pol-approve">approve</button>
+            <button type="button" class="btn" id="pol-deny">deny</button>
+          </div>
+          <p class="ph-note">In the real one, you type the change in the settings, and this asks for your face or finger.</p>
+        </div>
+      </div>
+    </div>
+    <p>It is off until you turn it on, on each host. The host also shows the change on its own page, so that you can catch a hub that lies.</p>
   </div>
 </section>
 
@@ -278,6 +311,7 @@
     <h3 class="subhead">not yet</h3>
     <ul class="list">
       <li>A security audit by somebody else.</li>
+      <li>Reading private repositories without asking you.</li>
       <li>Pushing to git with your approval, with a key that only Nedry has.</li>
     </ul>
   </div>
@@ -290,6 +324,99 @@
   <p class="foot-links"><a href="https://github.com/andreub/nedry">source code</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> <a href="https://github.com/andreub/nedry/blob/main/CHANGELOG.md">changelog</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licence</a></p>
 </footer>
 
+<script type="application/json" id="pol-data">
+{
+ "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n",
+ "texts": {
+  "state": {
+   "pending": "pending",
+   "approved": "approved",
+   "denied": "denied"
+  },
+  "idle": "nothing changes until you answer on the phone.",
+  "approved": "signed. the host uses it now, without a restart.",
+  "denied": "denied. the host keeps the old one.",
+  "none": "nothing new.",
+  "noLoss": "nothing.",
+  "requester": "{name} has rules",
+  "run-as": "{requester} asks to run anything as {user}",
+  "approver": "{approver} approves what {requester} asks as {user}"
+ },
+ "scenarios": [
+  {
+   "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [www-data]\n    approval: required\n    approvers: [admin]\n",
+   "changes": [
+    {
+     "gain": true,
+     "kind": "run-as",
+     "requester": "bot",
+     "user": "www-data"
+    },
+    {
+     "gain": true,
+     "kind": "approver",
+     "requester": "bot",
+     "user": "www-data",
+     "approver": "admin"
+    },
+    {
+     "gain": false,
+     "kind": "run-as",
+     "requester": "bot",
+     "user": "root"
+    }
+   ],
+   "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
+   "after": "bot on host-a (uid 1002)\n  any command as www-data, if admin approves it"
+  },
+  {
+   "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n",
+   "changes": [
+    {
+     "gain": true,
+     "kind": "run-as",
+     "requester": "bot",
+     "user": "www-data"
+    },
+    {
+     "gain": true,
+     "kind": "approver",
+     "requester": "bot",
+     "user": "www-data",
+     "approver": "admin"
+    }
+   ],
+   "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
+   "after": "bot on host-a (uid 1002)\n  any command as root or www-data, if admin approves it"
+  },
+  {
+   "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n  - id: ci-deploy\n    who: ci\n    can: any\n    run_as: [deploy]\n    approval: required\n    approvers: [admin]\n",
+   "changes": [
+    {
+     "gain": true,
+     "kind": "requester",
+     "name": "ci"
+    },
+    {
+     "gain": true,
+     "kind": "run-as",
+     "requester": "ci",
+     "user": "deploy"
+    },
+    {
+     "gain": true,
+     "kind": "approver",
+     "requester": "ci",
+     "user": "deploy",
+     "approver": "admin"
+    }
+   ],
+   "before": "ci on host-a (uid 1003)\n  The policy gives it nothing.",
+   "after": "ci on host-a (uid 1003)\n  any command as deploy, if admin approves it"
+  }
+ ]
+}
+</script>
 <script type="application/json" id="sim-data">
 {
  "texts": {
