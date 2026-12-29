@@ -18,6 +18,7 @@ To explore it: `demo/demo.sh tour 0.3`.
 ### Better
 
 - The hub and the hosts know if their versions work together, and say what to update. The settings show the version of each host.
+- The messages are for any phone: they no longer send Android users to the iCloud Keychain.
 - `nedry --help` has groups, and every command has its own `--help`.
 
 ### When you update

@@ -5,7 +5,7 @@
 Status: **prototype in progress, nothing installed** (2026-12-28). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
 
 Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
-will run, on their phone, and approves it with Face ID; only then does the machine run it. One hub serves any number of machines.
+will run, on their phone, and approves it with their face, fingerprint or PIN; only then does the machine run it. One hub serves any number of machines.
 
 ### Terms
 
@@ -23,7 +23,7 @@ The document uses only these terms.
 - **Requester**: an assistant or service with its own isolated user on a host. It has no `sudo` and gets none.
 - **`nedryd`**: the broker, a small root daemon **on every host**. One is enough for all the requesters of that host, each with its own identity, permissions and credentials. It takes requests on a Unix socket, verifies the approval and runs the command.
 - **`nedry-hub`**: a single web service. It shows the pending requests of all hosts and relays the signed answers. It can refuse, never approve.
-- **Approval**: a **hybrid signature** over the exact request, from one Face ID: the passkey's ES256 and a post-quantum ML-DSA-65. `nedryd` verifies both against
+- **Approval**: a **hybrid signature** over the exact request, from one confirmation (face, fingerprint or PIN): the passkey's ES256 and a post-quantum ML-DSA-65. `nedryd` verifies both against
   public keys pinned on that host.
 - **Access**: who may reach the hub and see requests comes from a replaceable identity module, Tailscale at first. It never approves anything ([section 9](#identity-and-access)).
 - **Post-quantum everywhere Nedry decides**: connections without ML-KEM are refused, and there is no fallback to a classical signature ([section 10](#post-quantum)).
@@ -152,7 +152,7 @@ sequenceDiagram
   N->>T: code and links
   T-->>P: notification
   P->>S: open the link, read R
-  P->>P: compute the challenge from R, Face ID, sign twice (ES256, ML-DSA-65)
+  P->>P: compute the challenge from R, face or fingerprint, sign twice (ES256, ML-DSA-65)
   P->>S: both signatures
   S-->>N: both signatures, pushed through the stream
   N->>N: verify against its own R and the pinned keys, mark as used
@@ -193,7 +193,7 @@ Rule: nothing in Nedry polls, sleeps or opens a connection while a request is wa
 on a laptop. It has to be measured again on the first host, where starting a unit is slower.
 
 The distance between host and hub sets the floor: a hub on the same local network would save about 20 ms per round trip. Outside the budget: the channel's delivery, the phone's own
-connection, Face ID and the person.
+connection, the check of the face or fingerprint and the person.
 
 How it is achieved:
 
@@ -373,7 +373,7 @@ Nobody creates deploy keys by hand. When a requester uses a repository that the 
 
 1. `nedryd` generates an SSH key pair on the host. **The private key never leaves it.**
 2. The request shows the host, the requester, the repository, read or write, and the fingerprint of the public key.
-3. The approver uses Face ID once. The page signs the request, as always, and **the phone itself registers the public key at GitHub**.
+3. The approver confirms once. The page signs the request, as always, and **the phone itself registers the public key at GitHub**.
 4. `nedryd` verifies the signature, tests the key against GitHub and continues with the operation that was waiting.
 
 Keys are **not shared**: two requesters that use the same repository have two keys, registered at GitHub as `nedry/<host>/<requester>/<read or write>`. This way GitHub shows who used each one,
@@ -384,7 +384,7 @@ After that, reads do not ask again, and each push asks as usual. The first push 
 **The master key.** Registering keys needs a GitHub App with the `Administration` permission, which can also delete repositories, so its private key must not be on any server:
 
 - It is stored on the hub **encrypted** with AES-256-GCM. The encryption key is derived from the passkey's PRF output, with a different label than the signing key (`nedry/v1/github-app`).
-- Only the phone can decrypt it, after Face ID and only when a key must be registered or removed. With it, the page obtains a GitHub token limited to **that one repository**, uses it and forgets both.
+- Only the phone can decrypt it, after that check and only when a key must be registered or removed. With it, the page obtains a GitHub token limited to **that one repository**, uses it and forgets both.
 - There is one encrypted copy for each enrolled passkey, so a backup passkey can also use it.
 - It is created once, from the phone, and installed only on the repositories that Nedry may manage.
 
@@ -687,7 +687,7 @@ The central policy, the timed permissions and the last two touch what decides, s
 1. The request is `pending` and has not expired, by the host's clock.
 2. The credential id is pinned, and the policy **in force now** still allows this request and lets that approver decide it.
 3. `clientDataJSON`: type `webauthn.get`, the recomputed challenge, the exact origin, not cross-origin.
-4. `authenticatorData`: the RP ID hash, user present **and user verified** (Face ID, Touch ID or the device passcode).
+4. `authenticatorData`: the RP ID hash, user present **and user verified** (face, fingerprint or the device PIN).
 5. The passkey signature is valid with the pinned ES256 key.
 6. The ML-DSA-65 signature is valid with the pinned post-quantum key **of the same credential**. A missing one is a failure, never a downgrade.
 7. The request is marked as used **before** the command starts.
@@ -698,7 +698,7 @@ The signature counter is not used: synced passkeys do not maintain one.
 
 Apple's passkeys only sign with ES256 today, which a quantum computer could forge. Nedry adds a second signature without asking for a second gesture:
 
-1. The page asks for the assertion with the WebAuthn **PRF extension** and a fixed input. After Face ID, the passkey returns, along with the signature, a 32-byte secret that is
+1. The page asks for the assertion with the WebAuthn **PRF extension** and a fixed input. After the check, the passkey returns, along with the signature, a 32-byte secret that is
    always the same for that credential. PRF is symmetric (HMAC), so a quantum computer does not break it.
 2. `seed = HKDF-SHA256(prf_output, info = "nedry/v1/ml-dsa-65")`; the ML-DSA-65 key is derived from that seed (FIPS 204).
 3. The page signs `request_bytes`, sends the signature and forgets the key. Nothing is stored on the phone, and the key follows the passkey to the approver's other devices.
@@ -733,7 +733,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 | A quantum computer | Forge ES256 and impersonate a TLS server while connected | Forge an approval, decrypt recorded traffic | ML-DSA-65, ML-KEM only |
 | A requester that still has its own credential | Use the external service without asking | Use the ones Nedry keeps | Remove and revoke its credentials before enabling the service |
 | A requester **and** the hub | Show a harmless page for a harmful request | Change the second view | **Residual risk**: open the second view for anything serious |
-| An unlocked phone | Open the page | Approve without Face ID or the passcode | User verification is mandatory |
+| An unlocked phone | Open the page | Approve without the face, fingerprint or PIN | User verification is mandatory |
 | The passcode, or the account that syncs the passkeys | **Approve** | | Remove it in the settings, which reaches every host; optionally pin a hardware key instead |
 | The identity module or its account (Tailscale, Pocket ID) | Let someone read, deny or fake requests | Approve, or run anything | Signatures do not depend on it; roles by stable id |
 | root on one host | Everything there, including the service credentials stored on it; send false requests in that host's name | Run anything on other hosts through Nedry | Each host has its own credentials, limited to what it needs |
@@ -854,7 +854,7 @@ sequenceDiagram
     D->>H: request: differences, full text, new id, 10 minutes
     H->>A: page: what each requester gains and loses
     A->>A: open the second view of host-a and compare
-    A->>H: Face ID, both signatures
+    A->>H: face or fingerprint, both signatures
     H->>D: assertion
     D->>D: verify, replace the active policy in one step
     D->>H: active policy: hash and time
@@ -971,7 +971,7 @@ answer "**yes, and for the next hour**" to one concrete operation:
 nedry run --for 1h --reason "adjusting its configuration" -- systemctl restart web
 ```
 
-The page then has two buttons, "Only this time" and "For 1 hour", and both ask for Face ID. The requester proposes the time, the policy limits it and the approver decides.
+The page then has two buttons, "Only this time" and "For 1 hour", and both ask for the passkey. The requester proposes the time, the policy limits it and the approver decides.
 
 ```yaml
 # Future example, rejected by v1
@@ -1225,7 +1225,7 @@ fuzz/                   request and assertion parsers
 - **Channels**: one shared test suite that every channel must pass against a fake server (timeout, rejection, retry, expiry, no post-quantum group). An event never contains the command.
 - **Speed**: the end-to-end suite adds a 21 ms round trip between host and hub, and fails if the 95th percentile exceeds the [budget](#speed). It also covers a slow or blocked channel, and a
   hub connection cut in the middle of a request. `nedry logs --timing <id>` shows the time of each step in production.
-- **By hand**: Face ID on a real phone, Telegram, and expiry.
+- **By hand**: a passkey on a real iPhone and a real Android phone, Telegram, and expiry.
 
 ## 14. Deployment
 
@@ -1302,6 +1302,6 @@ The format and the hub support several hosts since the prototype. Independent of
 | Decision made on the hub | A compromised hub would mean root on every host |
 | Time windows for everything ("root for 1 hour") | An assistant that was misled would have a whole hour as root with nobody looking |
 | Policy decided by the hub, or stored there without a signature | The hub could grant itself permissions. [Signed](#central-policy), it can be edited there |
-| One signed policy document for all hosts, with a version number | One Face ID for everything, but each host would need to remember the last version, a reinstalled one would accept an old one, and nobody would see the differences with what is active on each |
+| One signed policy document for all hosts, with a version number | One confirmation for everything, but each host would need to remember the last version, a reinstalled one would accept an old one, and nobody would see the differences with what is active on each |
 | Go | Fewer dependencies and simpler builds, but more memory and weaker compile-time guarantees for a root daemon |
 | `NOPASSWD` wrapper through `sudo` | See [section 3](#why-a-daemon-and-not-sudo) |

@@ -4,7 +4,7 @@
 
 <img src="docs/assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="140">
 
-**Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with Face ID, and
+**Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with your face, fingerprint or PIN, and
 only then does the machine run it.
 
 > Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). Installing it on real machines is starting, with the images of each release.
@@ -12,7 +12,7 @@ only then does the machine run it.
 ```
 assistant ──► nedry run -- apt-get install -y jq
                  │
-              nedryd (root, on that machine) ──► hub ──► your phone: read it, Face ID
+              nedryd (root, on that machine) ──► hub ──► your phone: read it, approve
                  ▲                                            │
                  └──────── verifies your signature ◄──────────┘   …and only then runs it
 ```
@@ -21,7 +21,7 @@ What makes it different from an "Approve" button in a chat:
 
 - **The machine checks your signature itself.** Taking over the hub, the notification channel or the network is not enough to run anything.
 - **You approve exact bytes.** Scripts are shown in full, and the approved copy is the one that runs.
-- **Post-quantum.** Every approval has two signatures from one Face ID (ES256 and ML-DSA-65), and Nedry's connections require X25519MLKEM768.
+- **Post-quantum.** Every approval has two signatures from one confirmation (ES256 and ML-DSA-65), and Nedry's connections require X25519MLKEM768.
 - **Many machines, one passkey.** Each machine keeps its own rules and its own list of accepted keys.
 
 ## Read more

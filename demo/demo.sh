@@ -170,7 +170,7 @@ case "${1:-}" in
     say "4/4  First request. Open the link on the phone"
     ask host-a --reason "First test of Nedry" -- sh -c 'echo "Hello from $(hostname), I am $(whoami)"' || echo "exit code $?"
     say "Your list of requests: https://$name"
-    echo "On the iPhone: Share, Add to Home Screen, open it from the icon and turn on notifications."
+    echo "For notifications: turn them on in the settings of that page. On an iPhone, first Share, Add to Home Screen, and open it from the icon."
     say "Try more, for example:"
     echo "  demo/demo.sh tour 0.3"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
