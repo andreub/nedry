@@ -5,7 +5,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | | Phase | State |
 |---|---|---|
 | 0 | Prototype | ✅ Done |
-| 1 | First version | 🔶 In use on a real host, first real denial pending |
+| 1 | First version | 🔶 In use on a real host, first real package pending |
 | 2 | Push and live list | ✅ Done |
 | 3 | Central policy | 🔶 Built, not used on a real host yet |
 | 4 | External services | ⬜ Next |
@@ -34,7 +34,8 @@ In this order:
 - [x] Telegram and webhook notifications, optional
 - [x] Release 0.2.0
 - [x] First approval on a real host (2026-12-29)
-- [ ] First denial on a real host
+- [x] First denial on a real host (2026-12-29)
+- [ ] First package installed that way
 - [x] `nedry skill`: agents know how to ask ([#16](https://github.com/andreub/nedry/issues/16))
 
 ## 3. Central policy
