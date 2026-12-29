@@ -106,8 +106,13 @@ impl Daemon {
         let state = match answer {
             Ok(Answer::Assertion(assertion)) => match self.take_policy(pending, &assertion) {
                 Ok(()) => {
-                    // Before the page says that it is done. If it fails, the next heartbeat says it.
-                    let _ = self.hub.tell_policy(self);
+                    // Before the page says that it is done. If the hub is away for longer, it hears it when it is back.
+                    for wait in [1, 2, 4, 0] {
+                        if matches!(self.hub.tell_policy(self), Ok(true)) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(wait));
+                    }
                     "succeeded"
                 }
                 Err(why) => {

@@ -197,29 +197,32 @@ impl Hub {
         }
     }
 
-    /// Which passkeys this host trusts and what policy it has, when it changes: also from the terminal. A hub that is
-    /// older does not mind.
+    /// Which passkeys this host trusts and what policy it has, when it changes: also from the terminal. What the hub did
+    /// not take is said again with the next heartbeat, and it is not an error: a hub that is older does not know it.
     fn tell(&self, trusted: &Trusted, daemon: &Daemon, told: &mut Told) -> Result<()> {
-        let send = |path: &str, body: serde_json::Result<Vec<u8>>| {
-            post(&self.client, &self.sending, path, &[], &body.map_err(Error::other)?).map(drop)
-        };
         let passkeys = trusted.ids().ok();
-        if passkeys.is_some() && told.passkeys != passkeys {
-            send("/api/v1/passkeys/held", serde_json::to_vec(&passkeys))?;
+        if passkeys.is_some() && told.passkeys != passkeys && self.takes("/api/v1/passkeys/held", &passkeys)? {
             told.passkeys = passkeys;
         }
-        self.tell_policy(daemon)
+        self.tell_policy(daemon).map(drop)
     }
 
-    pub fn tell_policy(&self, daemon: &Daemon) -> Result<()> {
+    fn takes(&self, path: &str, what: &impl serde::Serialize) -> Result<bool> {
+        let body = serde_json::to_vec(what).map_err(Error::other)?;
+        Ok(post(&self.client, &self.sending, path, &[], &body)? == 200)
+    }
+
+    /// Whether the hub knows the policy of now.
+    pub fn tell_policy(&self, daemon: &Daemon) -> Result<bool> {
         let mut told = lock(&self.policy);
         let policy = signed::active(&daemon.dir, daemon.config.policy);
         if policy.is_some() && *told != policy {
-            let body = serde_json::to_vec(&policy).map_err(Error::other)?;
-            post(&self.client, &self.sending, "/api/v1/policies/active", &[], &body)?;
+            if !self.takes("/api/v1/policies/active", &policy)? {
+                return Ok(false);
+            }
             *told = policy;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Whether the stream is open, and this host and the hub speak the same.
