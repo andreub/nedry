@@ -1,4 +1,4 @@
-# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` passes and a maintainer approved.
+# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` passes and a maintainer approved (the owner can skip the approval, not the tests).
 name: test
 on:
   pull_request:
