@@ -5,7 +5,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | | Phase | State |
 |---|---|---|
 | 0 | Prototype | ✅ Done |
-| 1 | First version | 🔶 Built, first real approval pending |
+| 1 | First version | 🔶 In use on a real host, first real denial pending |
 | 2 | Push and live list | ✅ Done |
 | 3 | Central policy | 🔶 Built, not used on a real host yet |
 | 4 | External services | ⬜ Next |
@@ -33,7 +33,8 @@ In this order:
 - [x] One passkey for every host, created, replaced and removed from the settings
 - [x] Telegram and webhook notifications, optional
 - [x] Release 0.2.0
-- [ ] First approval and first denial on a real host
+- [x] First approval on a real host (2026-12-29)
+- [ ] First denial on a real host
 - [x] `nedry skill`: agents know how to ask ([#16](https://github.com/andreub/nedry/issues/16))
 
 ## 3. Central policy
@@ -77,7 +78,7 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 **Done when** a second host is added with the steps of the design, without touching the first.
 
 - [x] Several hosts with one hub and one list
-- [ ] A second real host
+- [x] A second real host
 - [ ] A request from one host to another (`--on`). First in 0.4.0
 - [ ] Named actions with checked parameters, such as `restart-service`
 - [x] The hub and the hosts know if their versions work together
