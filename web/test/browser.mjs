@@ -45,6 +45,13 @@ const operations = {
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
   colour: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => getComputedStyle(e).backgroundColor); },
   elements: async ({ at }) => (await page.$$(at)).length,
+  // A phone that only offers security keys and other devices: the person closes the question.
+  android: async () => page.setUserAgent('Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36'),
+  refuseCreateOnce: async () => page.evaluate(() => {
+    const real = navigator.credentials.create.bind(navigator.credentials);
+    navigator.credentials.create = async () => { navigator.credentials.create = real; throw new DOMException('no', 'NotAllowedError'); };
+  }),
+  hidden: async ({ at }) => page.$eval(at, (e) => e.hidden),
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
   // No real push service here: only what the page does with the answer of the browser.
   pretendPush: async ({ endpoint }) => page.evaluateOnNewDocument((e) => {

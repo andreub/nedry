@@ -18,6 +18,16 @@ function action(label) {
 }
 const checked = async (answer) => { if (!answer.ok) throw new Error(String(answer.status)); };
 
+/** Some Android phones offer only security keys and other devices, and the browser does not tell the page why. */
+function nowhereHelp() {
+  if (!/Android/.test(navigator.userAgent)) return null;
+  const help = card('help', el('p', {}, el('strong', {}, T.nowhere)), small(T.nowhereWhy), el('ul', { class: 'small' }, ...T.nowhereDo.map((t) => el('li', {}, t))));
+  help.hidden = true;
+  // Known before trying, if the phone has no screen lock.
+  window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().then((can) => { if (!can) help.hidden = false; }, () => {});
+  return help;
+}
+
 /**
  * A passkey that was created but not checked. The hub does not know it yet, and the browser gives its public key only once,
  * so without this it would be lost for whoever leaves in the middle. It stays on this device, and has nothing secret.
@@ -41,10 +51,15 @@ export function passkeyPage(app, { passkeys }) {
   let created;
   const steps = section([], card('', el('p', {}, T.createWhy), small(passkeys.length ? T.createStepsMore : T.createSteps)), card('claim', el('p', {}, T.createHint)));
   const heading = title(T.createTitle), actions = el('div', { class: 'actions' }, button);
-  app.replaceChildren(bar(heading), steps, actions, status);
+  const help = nowhereHelp();
+  app.replaceChildren(bar(heading), steps, actions, status, ...(help ? [help] : []));
   const create = () => does(async () => {
     // Without asking for another one, a phone that has one already says so. To change it, the old one has to be there too.
-    const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id));
+    const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id)).catch((e) => {
+      if (help && e.name === 'NotAllowedError') help.hidden = false;
+      throw e;
+    });
+    if (help) help.hidden = true;
     const p = { id: passkey.id, es256: b64(passkey.es256), at: now() };
     unfinished.keep(p);
     await check(p);

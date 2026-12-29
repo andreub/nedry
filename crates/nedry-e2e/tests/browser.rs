@@ -79,6 +79,32 @@ fn a_notification_that_failed_is_told_later() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Some Android phones only offer NFC, USB or another device, and the browser does not say why.
+#[test]
+#[ignore = "needs the browser image"]
+fn an_android_phone_without_a_place_for_the_passkey_gets_help() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    b.open("/passkey");
+    b.act(json!({ "op": "refuseCreateOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "No se ha usado la passkey" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".help" })), 0, "only on Android");
+
+    b.act(json!({ "op": "android" }));
+    b.open("/passkey");
+    assert_eq!(b.act(json!({ "op": "hidden", "at": ".help" })), true, "not before it is needed");
+    b.act(json!({ "op": "refuseCreateOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": ".help:not([hidden])", "text": "NFC, USB u otro dispositivo" }));
+    assert!(b.text(".help").contains("bloqueo de pantalla"));
+    b.shot("10-android");
+    // With the phone ready, the same button works.
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "h1", "text": "Falta un paso" }));
+    assert_eq!(b.act(json!({ "op": "hidden", "at": ".help" })), true);
+}
+
 #[test]
 #[ignore = "needs node"]
 fn no_message_is_only_for_apple() {
@@ -322,13 +348,13 @@ fn a_notification_says_who_came_in() {
     assert!(terminal.end().0);
     push.wait(2);
     let asked = w.ask("host-b", &["--", "true"]);
-    assert_eq!(
-        ring(&mut b),
-        json!([
-            "news: host-a: passkey added | From my-phone, TIME. Was it not you? Check it now.",
-            "pending: host-b asks for permission | It is waiting for your answer."
-        ])
-    );
+    let waiting = "pending: host-b asks for permission | It is waiting for your answer.";
+    let mut told = ring(&mut b);
+    // The worker waits 2.5 seconds for the news and then tells them with the next push. They are never lost.
+    if told == json!([waiting]) {
+        told = ring(&mut b);
+    }
+    assert_eq!(told, json!(["news: host-a: passkey added | From my-phone, TIME. Was it not you? Check it now.", waiting]));
     assert_eq!(ring(&mut b), json!(["pending: host-b asks for permission | It is waiting for your answer."]), "only once");
     w.deny(&asked.id);
     asked.end();

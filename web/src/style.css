@@ -87,7 +87,7 @@ button:disabled { opacity: .5; cursor: default; }
 .status { font: 700 1.4rem/1.25 var(--sign); margin-top: 1rem; min-height: 1.25em; overflow-wrap: anywhere; }
 .status:empty { min-height: 0; margin: 0; }
 .status.good { color: var(--good); } .status.bad { color: var(--bad); }
-.help { margin-top: 1rem; } .help a { color: inherit; font-weight: 600; display: inline-block; padding: .6rem 0; }
+.help { margin-top: 1rem; } .help ul { margin: .4rem 0 0; padding-left: 1.2rem; } .help li + li { margin-top: .3rem; } .help a { color: inherit; font-weight: 600; display: inline-block; padding: .6rem 0; }
 
 :where(a.item) { display: block; color: inherit; text-decoration: none; }
 .item.ask { border-radius: 8px; overflow: hidden; }

@@ -45,7 +45,7 @@ demo/demo.sh down      # removes everything
 
 The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
 
-Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
+Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature. If an Android phone only offers NFC, USB or another device, it has nowhere to save it: check that it has a screen lock and that a password manager is on in its settings ("Passwords, passkeys and accounts").
 
 ## Try the tests
 
