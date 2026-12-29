@@ -79,7 +79,10 @@ enum Mode {
 }
 
 fn change(dir: &Path, from: &Path, mode: Mode) -> Result<(), String> {
-    let old = config::policy_texts(dir)?;
+    let old = {
+        let _lock = config::lock_shared(dir)?;
+        config::policy_texts(dir)?
+    };
     let file = |name: &str, now: &str| match std::fs::read_to_string(from.join(name)) {
         Ok(text) if text.len() > MAX_POLICY_BYTES => Err(format!("{name} is too long")),
         Ok(text) => Ok((text, true)),

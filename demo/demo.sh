@@ -1,7 +1,7 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
-#   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, lock, GitHub without asking…
+#   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, status, lock…
 #   demo/demo.sh up             only start or update it, keeping the hosts and the passkeys
 #   demo/demo.sh ask HOST CMD…  ask as the user "bot" on host-a or host-b
 #   demo/demo.sh new HOST       a new host, that you add from the phone with the passkey
@@ -14,9 +14,14 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 run_host() {
   host=$1
-  old=; if docker inspect "nedry-demo-$host" >/dev/null 2>&1; then
-    old=nedry-demo-old; docker rm -f $old >/dev/null 2>&1 || true
-    docker stop -t 1 "nedry-demo-$host" >/dev/null; docker rename "nedry-demo-$host" $old
+  old=nedry-demo-old-$host
+  if docker inspect "$old" >/dev/null 2>&1; then
+    # An update that was cut: the old one still has the passkeys, and the new one has nothing yet.
+    docker rm -f "nedry-demo-$host" >/dev/null 2>&1 || true
+  elif docker inspect "nedry-demo-$host" >/dev/null 2>&1; then
+    docker stop -t 1 "nedry-demo-$host" >/dev/null; docker rename "nedry-demo-$host" "$old"
+  else
+    old=
   fi
   docker create --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -v nedry-demo-view:/view -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
     umask 077; mkdir -p /etc/nedry; cd /etc/nedry
@@ -27,9 +32,14 @@ run_host() {
     test -s approvers.yaml || echo "{}" > approvers.yaml
     umask 022; exec nedry daemon' >/dev/null
   # Its passkeys, its policy and its token go to the new container.
-  [ -z "$old" ] || docker cp -q "$old:/etc/nedry" - | docker cp -q - "nedry-demo-$host:/etc"
+  if [ -n "$old" ]; then
+    kept=$(mktemp)
+    if docker cp -q "$old:/etc/nedry" - > "$kept" && docker cp -q - "nedry-demo-$host:/etc" < "$kept"; then rm -f "$kept"; else
+      rm -f "$kept"; echo "The passkeys of $host could not be copied. Nothing is lost: run it again."; exit 1
+    fi
+  fi
   docker start "nedry-demo-$host" >/dev/null
-  [ -z "$old" ] || docker rm -f $old >/dev/null
+  [ -z "$old" ] || docker rm -f "$old" >/dev/null
 }
 
 ready() {

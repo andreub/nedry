@@ -89,16 +89,17 @@ impl Policy {
         }
     }
 
-    /// Every rule of that requester, for `nedry whoami`.
+    /// What each rule gives that requester, for `nedry whoami`. As in `decide`, only the first rule for a user counts.
     pub fn permissions(&self, requester: &str) -> Vec<Permission> {
-        let mine = self.rules.iter().filter(|r| r.who == requester);
-        mine.map(|r| Permission {
-            rule: r.id.clone(),
-            can: "any".into(),
-            run_as: r.run_as.clone(),
-            approvers: r.approvers.clone(),
-        })
-        .collect()
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for r in self.rules.iter().filter(|r| r.who == requester) {
+            let run_as: Vec<_> = r.run_as.iter().filter(|u| seen.insert(u.as_str())).cloned().collect();
+            if !run_as.is_empty() {
+                found.push(Permission { rule: r.id.clone(), can: "any".into(), run_as, approvers: r.approvers.clone() });
+            }
+        }
+        found
     }
 }
 
@@ -114,6 +115,10 @@ pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32
     let mut found = BTreeMap::new();
     let mut uids = BTreeSet::new();
     for (name, entry) in entries {
+        // It is part of the path of a socket, which cannot be longer than 107 bytes.
+        if name.len() > 32 {
+            return Err(format!("requester name longer than 32 letters: {name:?}"));
+        }
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return Err(format!("requester name not allowed: {name:?}"));
         }
@@ -261,6 +266,22 @@ mod tests {
 
     fn step(argv: &[&str]) -> Step {
         Step { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: "/".into() }
+    }
+
+    #[test]
+    fn whoami_says_the_same_as_decide() {
+        let rule = |id: &str, users: &str, by: &str| {
+            format!("  - {{id: {id}, who: bot, can: any, run_as: [{users}], approval: required, approvers: [{by}]}}\n")
+        };
+        let text = format!(
+            "version: 1\nrules:\n{}{}{}",
+            rule("one", "root", "admin"),
+            rule("two", "root", "other"),
+            rule("three", "root, www-data", "other")
+        );
+        let policy = Policy::parse(&text).unwrap();
+        let shown: Vec<_> = policy.permissions("bot").into_iter().map(|p| (p.rule, p.run_as)).collect();
+        assert_eq!(shown, [("one".to_owned(), vec!["root".to_owned()]), ("three".to_owned(), vec!["www-data".to_owned()])]);
     }
 
     #[test]

@@ -878,7 +878,7 @@ use, expiry, its own host name and the hybrid signature.
 
 - `nedryd.yaml` has `policy: file` (the default) or `policy: signed`. Only root changes it, on the host. With `file`, proposals are refused, and the hub only shows the policy.
 - A policy that is not valid as a whole is refused before anybody is asked, and the page shows why.
-- The two files are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts.
+- The two files are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts. If a file cannot be written, the old two stay; if not even that is possible, the host refuses everything until `nedryd` can end the change, which it tries every 2 seconds.
 - It takes effect at once. New requesters get their socket and the others lose theirs without a restart, and a request that was waiting from an account that is not that requester any more does not run.
 - It is refused if the files changed while it waited: it carries the hash of the ones that it replaces.
 - The audit log keeps the old and the new hash, the differences and `signature:<approver>:<credential>`, written before the change.

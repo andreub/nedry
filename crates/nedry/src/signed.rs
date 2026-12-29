@@ -32,6 +32,7 @@ pub fn compare(old: (&str, &str), new: (&str, &str)) -> Result<Vec<Change>, Stri
 }
 
 pub fn active(dir: &Path, source: PolicySource) -> Option<ActivePolicy> {
+    let _lock = config::lock_shared(dir).ok()?;
     let (policy, requesters) = config::policy_texts(dir).ok()?;
     Some(ActivePolicy { signed: source == PolicySource::Signed, policy, requesters })
 }
@@ -104,7 +105,11 @@ impl Daemon {
         drop(shown);
         let state = match answer {
             Ok(Answer::Assertion(assertion)) => match self.take_policy(pending, &assertion) {
-                Ok(()) => "succeeded",
+                Ok(()) => {
+                    // Before the page says that it is done. If it fails, the next heartbeat says it.
+                    let _ = self.hub.tell_policy(self);
+                    "succeeded"
+                }
                 Err(why) => {
                     self.audit_policy("ALERT new policy refused", &serde_json::json!({ "id": id, "why": why }));
                     "rejected"

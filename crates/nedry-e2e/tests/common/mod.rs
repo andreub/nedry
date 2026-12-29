@@ -762,3 +762,11 @@ impl Drop for Terminal {
         let _ = self.process.wait();
     }
 }
+
+pub fn soon(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

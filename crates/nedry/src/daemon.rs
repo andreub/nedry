@@ -86,7 +86,10 @@ fn start(dir: &Path) -> Result<(), String> {
     }
     let signed = config.signed_view()?.is_some();
     // If it was cut in the middle of a change.
-    config::finish_policy(dir)?;
+    {
+        let _lock = config::lock_keys(dir)?;
+        config::finish_policy(dir)?;
+    }
     // A broken file stops the start, instead of the first request.
     config::policy(dir)?;
     config::approvers(dir)?;
@@ -223,16 +226,24 @@ impl Daemon {
         let _ = stream.shutdown(Shutdown::Both);
     }
 
-    /// Follows the changes that root makes in `requesters.yaml` by hand or with `nedry policy set`.
+    /// Follows the changes that root makes in `requesters.yaml` by hand or with `nedry policy set`, and ends a change that
+    /// could not be written whole.
     fn follow_requesters(self: &Arc<Self>) {
         let mut last = String::new();
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let done = {
+            let half_done = config::lock_shared(&self.dir).and_then(|_lock| config::policy_texts(&self.dir)).is_err();
+            let ended = if half_done {
+                let _writing = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+                config::lock_keys(&self.dir).and_then(|_lock| config::finish_policy(&self.dir))
+            } else {
+                Ok(())
+            };
+            let done = ended.and_then(|()| {
                 let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
                 config::lock_shared(&self.dir)
                     .and_then(|_lock| config::requesters(&self.dir).and_then(|wanted| self.open_sockets(wanted)))
-            };
+            });
             // The same error is written once. Until it is good again, `policy_for` refuses everybody.
             let error = done.err().unwrap_or_default();
             if error != last && !error.is_empty() {

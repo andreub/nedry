@@ -133,6 +133,8 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
     still(&mut b);
     b.act(json!({ "op": "finger", "at": go, "ms": 1200, "away": true }));
     still(&mut b);
+    b.act(json!({ "op": "drag", "at": go }));
+    still(&mut b);
     b.shot("C-hold");
     b.act(json!({ "op": "finger", "at": go, "ms": 1200 }));
     b.phase("succeeded");
@@ -168,10 +170,22 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
     still(&mut b);
     b.act(json!({ "op": "status", "has": "Pulsa otra vez" }));
     b.shot("C-twice");
+    b.act(json!({ "op": "wait", "ms": 6100 }));
+    b.act(json!({ "op": "held", "at": go }));
+    still(&mut b);
     b.act(json!({ "op": "wait", "ms": 400 }));
     b.act(json!({ "op": "tap", "at": go }));
     b.phase("succeeded");
     assert_eq!(asked.end().code, 0);
+
+    b.open("/settings");
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.click("button.no");
+    b.phase("denied");
+    b.act(json!({ "op": "wait", "ms": 6300 }));
+    b.act(json!({ "op": "status", "has": "Rechazada" }));
+    asked.end();
 
     b.open("/settings");
     b.act(json!({ "op": "tap", "at": "input[value=once]" }));

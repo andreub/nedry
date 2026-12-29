@@ -48,7 +48,13 @@ pub fn main(order: &str, args: &[String]) -> i32 {
         (false, _) => whoami(&report),
     };
     // Not `println`, which panics if somebody closes the pipe.
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let mut out = std::io::stdout();
+    if let Err(e) = writeln!(out, "{text}").and_then(|()| out.flush())
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        eprintln!("nedry: the answer could not be written: {e}");
+        return 1;
+    }
     i32::from(order == "status" && !trouble.is_empty())
 }
 

@@ -36,6 +36,17 @@ const operations = {
     if (away) await page.touchscreen.touchMove(x, y - 200);
     await page.touchscreen.touchEnd();
   },
+  // With a mouse: lifted above the button, and then pressed there and lifted on the button.
+  drag: async ({ at }) => {
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    for (const [from, to] of [[y, y - 200], [y - 200, y]]) {
+      await page.mouse.move(x, from); await page.mouse.down();
+      await new Promise((r) => setTimeout(r, 600));
+      await page.mouse.move(x, to); await page.mouse.up();
+    }
+  },
+  // Enter kept down: the keyboard repeats it.
+  held: async ({ at }) => { await page.focus(at); for (let i = 0; i < 8; i++) { await page.keyboard.down('Enter'); await new Promise((r) => setTimeout(r, 100)); } await page.keyboard.up('Enter'); },
   key: async ({ at, key }) => { await page.focus(at); await page.keyboard.press(key); },
   wait: async ({ ms }) => { await new Promise((r) => setTimeout(r, ms)); },
   phaseNow: async () => page.evaluate(() => document.body.dataset.phase),
