@@ -312,6 +312,7 @@ nedry-hub host accept NAME CODE      CODE as `nedry host` shows it on that host
 nedry-hub host remove NAME
 nedry-hub passkey list
 nedry-hub passkey remove ID          for a lost one; otherwise use the settings page
+nedry-hub version
 The configuration is NEDRY_HUB_CONFIG, or /etc/nedry-hub/hub.yaml";
 
 /// `nedry-hub host …` and `nedry-hub passkey …`, next to the running hub.

@@ -35,6 +35,10 @@ fn main() -> ExitCode {
         }
         Some(order @ ("install" | "verify" | "uninstall")) => install::main(order, args.get(1..).unwrap_or_default()),
         Some("skill") => skill::main(args.get(1..).unwrap_or_default()),
+        Some("version" | "--version" | "-V") => {
+            println!("nedry {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
         Some("run") => cli::run(args.get(1..).unwrap_or_default()),
         _ => {
             eprintln!("{}", cli::USAGE);

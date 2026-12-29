@@ -402,6 +402,11 @@ impl axum::serve::Listener for Tls {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before the configuration: it also has to work when that one is wrong.
+    if args.first().is_some_and(|a| matches!(a.as_str(), "version" | "--version" | "-V")) {
+        println!("nedry-hub {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
     let order = args.first().is_some_and(|a| a == "host" || a == "passkey");
     let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };

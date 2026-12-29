@@ -23,7 +23,8 @@ Files given with --file are shown to the approver; use {name} in the command for
 Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.
 
 For agents: nedry skill show | setup | status | remove
-For the admin of the host: nedry install | verify | uninstall | approver | host | notify";
+For the admin of the host: nedry install | verify | uninstall | approver | host | notify
+Which version this is: nedry version";
 
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
 

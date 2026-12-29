@@ -28,6 +28,8 @@ What makes it different from an "Approve" button in a chat:
 
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
 
+To see which version is installed: `nedry version` on a host, and `docker exec nedry-hub nedry-hub version` for the hub.
+
 ## Try it with your phone
 
 Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificates enabled, and Tailscale on the phone. Everything runs in containers on your computer.
