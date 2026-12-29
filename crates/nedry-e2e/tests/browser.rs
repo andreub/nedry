@@ -105,10 +105,10 @@ fn an_android_phone_without_a_place_for_the_passkey_gets_help() {
     assert_eq!(b.act(json!({ "op": "hidden", "at": ".help" })), true);
 }
 
-/// The brake for commands as root: held by default, and each device can change it.
+/// The brake for dangerous commands: held by default, and each device can change it.
 #[test]
 #[ignore = "needs the browser image"]
-fn approving_root_takes_more_than_a_tap() {
+fn approving_something_dangerous_takes_more_than_a_tap() {
     let w = with_list();
     let mut b = Browser::new(&w, "es-ES", true);
     enroll(&w, &mut b);
@@ -145,7 +145,15 @@ fn approving_root_takes_more_than_a_tap() {
     b.act(json!({ "op": "key", "at": go, "key": "Enter" }));
     b.phase("succeeded");
     assert_eq!(asked.end().code, 0);
-    // Only root has the brake.
+    // Another user has the brake too, if the warning is serious.
+    let asked = open(&mut b, &["--as", "www-data", "--dir", "/", "--", "ls", "/etc/passwd"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.act(json!({ "op": "status", "has": "Mantenlo pulsado un segundo" }));
+    still(&mut b);
+    b.click(go);
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    // Anything else needs one tap.
     let asked = open(&mut b, &["--as", "www-data", "--dir", "/", "--", "true"]);
     b.act(json!({ "op": "tap", "at": go }));
     b.phase("succeeded");

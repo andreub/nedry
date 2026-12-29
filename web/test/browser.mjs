@@ -25,7 +25,7 @@ await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2
 const operations = {
   goto: async ({ url }) => { const r = await page.goto(url); await page.waitForSelector('h1'); return { status: r.status(), bytes: (await r.buffer()).length }; },
   click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); 
-    // The button for root is held, like a person does. `tap` presses it for a moment.
+    // The button for something dangerous is held, like a person does. `tap` presses it for a moment.
     await page.click(at, { delay: (await page.$eval(at, (e) => e.classList.contains('hold'))) ? 1150 : 0 }); },
   tap: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
   // With a finger: `away` lifts it outside of the button.

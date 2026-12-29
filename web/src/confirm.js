@@ -1,9 +1,17 @@
-// How to press Approve for a command as root, so that nobody approves out of habit. It is a brake for the person, not a
+// How to press Approve for something dangerous, so that nobody approves out of habit. It is a brake for the person, not a
 // security check: the passkey is always asked for after it.
 import { T } from './texts.js';
 import { el, section, small } from './ui.js';
 
 const WAYS = ['hold', 'twice', 'once'], HOLD = 1000, TOO_SOON = 400, FORGET = 6000;
+
+// Warnings that make a command dangerous for any user, not only for root.
+const SERIOUS = ['guardrail', 'network-exec', 'docker-privileged'];
+
+/** The only place that says what is dangerous. New kinds of requests, such as a push, add their case here. */
+export function dangerous(request) {
+  return Boolean(request.steps) && (request.run_as === 'root' || (request.flags ?? []).some((f) => SERIOUS.includes(f)));
+}
 
 /** On this device. Without it, or with something else in it, the button has to be held. */
 export function way() {
@@ -18,7 +26,7 @@ export function choice() {
     input.onchange = () => { try { localStorage.setItem('confirm', w); } catch { /* It stays as it was. */ } };
     return el('label', { class: 'card row' }, el('span', {}, T.ways[w]), input);
   };
-  return section(T.confirmRoot, el('div', { class: 'ways', role: 'radiogroup', 'aria-label': T.confirmRoot }, ...WAYS.map(option)), small(T.confirmWhat));
+  return section(T.confirmTitle, el('div', { class: 'ways', role: 'radiogroup', 'aria-label': T.confirmTitle }, ...WAYS.map(option)), small(T.confirmWhat));
 }
 
 /** Calls `go` when the button was pressed in the chosen way. `say` tells the person what is missing. */

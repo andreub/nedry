@@ -1,6 +1,6 @@
 // The buttons of a request, and what happened with it. The same for a command and for a new policy.
 import { T } from './texts.js';
-import { confirmed, way } from './confirm.js';
+import { confirmed, dangerous, way } from './confirm.js';
 import { NoPrf, sign } from './sign.js';
 import { TONE, card, el, follow, post } from './ui.js';
 
@@ -43,7 +43,7 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
     }
   };
   // A new policy already shows what it gives and takes, and asks to compare it: one tap.
-  confirmed(approve, request.run_as === 'root' && request.steps ? way() : 'once', say, () => send(async () => {
+  confirmed(approve, dangerous(request) ? way() : 'once', say, () => send(async () => {
     say(T.signing);
     const { assertion } = await sign(context, bytes, data.credentials);
     say(T.sending);
