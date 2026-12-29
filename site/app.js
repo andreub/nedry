@@ -179,6 +179,7 @@
 
     function setState(next) {
       state = next;
+      calm();
       phone.setAttribute('data-state', next);
       chip.textContent = t.state[next];
       btnApprove.disabled = next !== 'pending';
@@ -204,7 +205,7 @@
       current = index;
       var s = scenarios[index];
       term.textContent = '';
-      addLine('$ nedry run --reason "' + s.reason + '" -- ' + s.argv, 'cmd');
+      addLine('$ nedry run ' + (s.runAs === 'root' ? '' : '--as ' + s.runAs + ' ') + '--reason "' + s.reason + '" -- ' + s.argv, 'cmd');
       addLine('nedry: waiting for approval, code ' + s.code, 'dim');
       addLine('nedry: https://nedry.example.com/r/' + s.code, 'dim');
       fields.host.textContent = s.host;
@@ -214,6 +215,7 @@
       fields.reason.textContent = s.reason;
       fields.flags.textContent = s.flags;
       fields.code.textContent = s.code;
+      $('ph-note').textContent = held() ? t.noteRoot : t.noteOther;
       remaining = TOTAL;
       fields.countdown.textContent = fill(t.left, { t: format(remaining) });
       setState('pending');
@@ -249,7 +251,64 @@
       printLines([{ text: 'nedry: expired', kind: 'dim' }]);
     }
 
-    btnApprove.addEventListener('click', approve);
+    // As in the real page: what runs as root is approved by holding the button for a second.
+    var HOLD = 1000;
+    var since = 0;
+    var full = null;
+    var asked = 0;
+
+    function label(name, hint) {
+      btnApprove.textContent = name;
+      if (hint) {
+        var small = document.createElement('small');
+        small.textContent = hint;
+        btnApprove.appendChild(small);
+      }
+    }
+
+    function held() { return scenarios[current].runAs === 'root'; }
+
+    function calm() {
+      since = 0;
+      asked = 0;
+      clearTimeout(full);
+      btnApprove.classList.remove('holding');
+      btnApprove.style.minHeight = '';
+      btnApprove.classList.toggle('hold', held());
+      label(t.approve, held() ? t.holdIt : '');
+    }
+
+    btnApprove.addEventListener('pointerdown', function (event) {
+      if (!held() || state !== 'pending' || !event.isPrimary || event.button) { return; }
+      calm();
+      btnApprove.setPointerCapture(event.pointerId);
+      // "let go" is shorter: the button must not shrink away from the finger.
+      btnApprove.style.minHeight = btnApprove.offsetHeight + 'px';
+      since = performance.now();
+      btnApprove.classList.add('holding');
+      full = setTimeout(function () { label(t.letGo, ''); }, HOLD);
+    });
+    btnApprove.addEventListener('pointerup', function (event) {
+      if (!since) { return; }
+      var long = performance.now() - since >= HOLD;
+      var box = btnApprove.getBoundingClientRect();
+      var inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+      calm();
+      if (long && inside) { approve(); } else { statusEl.textContent = long ? t.idle : t.holdMore; }
+    });
+    btnApprove.addEventListener('pointercancel', calm);
+    btnApprove.addEventListener('contextmenu', function (event) { if (held()) { event.preventDefault(); } });
+    // Enter that is kept down is not a second press.
+    btnApprove.addEventListener('keydown', function (event) { if (event.repeat) { event.preventDefault(); } });
+    // A keyboard only sends a click, so there it is twice.
+    btnApprove.addEventListener('click', function (event) {
+      if (!held()) { approve(); return; }
+      if (event.detail !== 0 || state !== 'pending') { return; }
+      if (asked) { approve(); return; }
+      asked = 1;
+      label(t.sure, '');
+      statusEl.textContent = t.again;
+    });
     btnDeny.addEventListener('click', deny);
     btnReplay.addEventListener('click', function () { reset(current); });
 
@@ -258,6 +317,85 @@
       onSelect: function (tab) { reset(Number(tab.getAttribute('data-index'))); }
     });
   }
+
+  // Changing the policy. The changes in the page are the ones that the host computes: a test of nedry-policy compares them.
+  function initPolicy(data) {
+    var t = data.texts;
+    var term = $('pol-term');
+    var phone = $('pol-phone');
+    var approve = $('pol-approve');
+    var deny = $('pol-deny');
+    var current = 0;
+
+    function line(text, kind) {
+      var p = document.createElement('p');
+      p.className = 'term-line' + (kind ? ' ' + kind : '');
+      p.textContent = text;
+      term.appendChild(p);
+    }
+
+    function setState(state) {
+      phone.setAttribute('data-state', state);
+      $('pol-state').textContent = t.state[state];
+      approve.disabled = deny.disabled = state !== 'pending';
+      $('pol-status').textContent = state === 'pending' ? t.idle : t[state];
+    }
+
+    // The lines of the file that change, between the first and the last different one.
+    function showDiff(file, before, after) {
+      if (before === after) { return; }
+      var a = before.trim().split('\n');
+      var b = after.trim().split('\n');
+      var start = 0;
+      var end = 0;
+      while (start < a.length && a[start] === b[start]) { start += 1; }
+      while (end < a.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) { end += 1; }
+      line(file, 'dim');
+      a.slice(start, a.length - end).forEach(function (text) { line('- ' + text, 'no'); });
+      b.slice(start, b.length - end).forEach(function (text) { line('+ ' + text, 'ok'); });
+    }
+
+    function list(id, changes, empty) {
+      var ul = $(id);
+      ul.textContent = '';
+      (changes.length ? changes : [null]).forEach(function (c) {
+        var li = document.createElement('li');
+        li.textContent = c ? fill(t[c.kind], c) : empty;
+        if (!c) { li.className = 'none'; }
+        ul.appendChild(li);
+      });
+    }
+
+    function reset(index) {
+      current = index;
+      var s = data.scenarios[index];
+      term.textContent = '';
+      showDiff('policy.yaml', data.policy, s.policy);
+      showDiff('requesters.yaml', data.requesters, s.requesters);
+      list('pol-gains', s.changes.filter(function (c) { return c.gain; }), t.none);
+      list('pol-losses', s.changes.filter(function (c) { return !c.gain; }), t.noLoss);
+      setState('pending');
+    }
+
+    function answer(state) {
+      if (phone.getAttribute('data-state') !== 'pending') { return; }
+      setState(state);
+      line('$ nedry whoami', 'cmd');
+      line(data.scenarios[current][state === 'approved' ? 'after' : 'before'], '');
+      term.scrollTop = term.scrollHeight;
+    }
+
+    approve.addEventListener('click', function () { answer('approved'); });
+    deny.addEventListener('click', function () { answer('denied'); });
+    $('pol-replay').addEventListener('click', function () { reset(current); });
+    initTabs($('pol-tabs'), {
+      hidePanels: false,
+      onSelect: function (tab) { reset(Number(tab.getAttribute('data-index'))); }
+    });
+  }
+
+  var policyData = $('pol-data');
+  if ($('pol') && policyData) { initPolicy(JSON.parse(policyData.textContent)); }
 
   var simData = $('sim-data');
   if ($('sim') && simData) {

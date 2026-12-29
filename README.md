@@ -30,8 +30,9 @@ What makes it different from an "Approve" button in a chat:
 
 - [Roadmap](ROADMAP.md): what is done and what comes next.
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
+- For your assistant: [llms.txt](https://andreub.github.io/nedry/llms.txt) says where everything is, and which steps are only for you.
 
-To see which version is installed: `nedry version` on a host, and `docker exec nedry-hub nedry-hub version` for the hub. `nedry status` says if the two work together, and `nedry --help` lists every command.
+To see which version is installed: `nedry version` on a host, and `docker compose exec hub nedry-hub version` in the folder of its `compose.yaml`. `nedry status` says if the two work together, and `nedry --help` lists every command.
 
 ## Try it with your phone
 
@@ -109,26 +110,35 @@ mkdir data && sudo chown 65532 data
 docker compose up -d tailscale
 docker compose exec tailscale tailscale up --hostname=nedry --accept-dns=false   # prints a link: open it and allow the node
 docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # the ID of your phone goes in hub.yaml, in viewers
-docker compose up -d --build
+docker compose up -d
 ```
 
 The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration. Your tailnet must let the hosts reach it on port 443.
 
 ## Install on a host
 
-It needs systemd, a C library as new as the one of Debian 13, and the hub running. There are no public images yet, so you build the program. Do it in a folder that no other user can write to, because root is going to run that file:
+It needs systemd, a C library as new as the one of Debian 13, and the hub running. Use a folder that no other user can write to, because root is going to run that file:
 
 ```bash
-git clone https://github.com/andreub/nedry && cd nedry
-docker build --target host -t nedry-host .
-id=$(docker create nedry-host /nedry) && docker cp "$id":/nedry . && docker rm "$id"
-cp -r examples/host my-host   # what may be asked, and by whom: read both files and change them
+id=$(docker create ghcr.io/andreub/nedry-host:0.3.1 x)
+docker cp "$id":/nedry . && docker cp "$id":/my-host . && docker rm "$id"
+nano my-host/*.yaml           # what may be asked, and by whom: read both files and change them
 id bot                        # the user of requesters.yaml must exist already
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
 
 The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
+
+**To check that an image is the one that this repository made**, before you use it, with the [GitHub CLI](https://cli.github.com) signed in. It works for `nedry-hub` too:
+
+```bash
+image=ghcr.io/andreub/nedry-host:0.3.1
+docker pull $image
+gh attestation verify "oci://$(docker inspect --format '{{index .RepoDigests 0}}' $image)" -R andreub/nedry
+```
+
+To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.3.1 .` in a clone of the version (`git clone -b v0.3.1 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
 
 **Changing the policy from the phone** is off until you turn it on, on the host:
 
@@ -173,7 +183,7 @@ For a second view of each pending request, add `view_dir: /run/nedry/view` to `n
 
 ## Publish a version
 
-Set `version` in `Cargo.toml` and the date in `CHANGELOG.md`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, and the section of the changelog as a release.
+Set `version` in `Cargo.toml` and in every command that names it (the test of the site finds them), and the date in `CHANGELOG.md`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, signed as made by it, and the section of the changelog as a release.
 
 To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
 drop-in, only in that container. A real amd64 host does not need it.

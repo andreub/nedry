@@ -15,8 +15,8 @@ services:
     volumes: [./state:/var/lib/tailscale, socket:/var/run/tailscale]
 
   hub:
-    image: nedry-hub
-    build: {context: ../.., target: hub}
+    # To build it yourself, in the root of the repository: docker build --target hub -t ghcr.io/andreub/nedry-hub:0.3.1 .
+    image: ghcr.io/andreub/nedry-hub:0.3.1
     restart: unless-stopped
     network_mode: "service:tailscale"
     user: "65532:65532"

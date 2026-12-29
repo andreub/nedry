@@ -13,3 +13,6 @@ workspace = true
 nedry-core.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

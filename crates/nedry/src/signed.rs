@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nedry_approval::{Site, authorize_policy};
 use nedry_core::{ActivePolicy, PendingPolicy, PolicyChange, PolicyRefused, policy_code};
@@ -107,12 +107,13 @@ impl Daemon {
             Ok(Answer::Assertion(assertion)) => match self.take_policy(pending, &assertion) {
                 Ok(()) => {
                     // Before the page says that it is done. If the hub is away for longer, it hears it when it is back.
-                    for wait in [1, 2, 4, 0] {
-                        if matches!(self.hub.tell_policy(self), Ok(true)) {
-                            break;
+                    let daemon = Arc::clone(self);
+                    at_most(Duration::from_secs(5), move || {
+                        let start = Instant::now();
+                        while !matches!(daemon.hub.tell_policy(&daemon), Ok(true)) && start.elapsed() < Duration::from_secs(5) {
+                            std::thread::sleep(Duration::from_secs(1));
                         }
-                        std::thread::sleep(Duration::from_secs(wait));
-                    }
+                    });
                     "succeeded"
                 }
                 Err(why) => {
@@ -158,5 +159,32 @@ impl Daemon {
 
     fn audit_policy(&self, event: &str, detail: &serde_json::Value) {
         eprintln!("{}", serde_json::json!({ "audit": event, "host": self.config.host, "detail": detail }));
+    }
+}
+
+/// Waits for `work`, but no longer than `limit`. After that it goes on alone: a call to a hub that never answers takes
+/// longer than that to give up.
+fn at_most(limit: Duration, work: impl FnOnce() + Send + 'static) {
+    let (done, wait) = channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(limit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_waits_for_the_work_and_never_longer_than_the_limit() {
+        let start = Instant::now();
+        at_most(Duration::from_millis(50), || std::thread::sleep(Duration::from_secs(20)));
+        assert!((Duration::from_millis(50)..Duration::from_secs(10)).contains(&start.elapsed()));
+
+        let (tx, rx) = channel();
+        at_most(Duration::from_secs(20), move || tx.send("told").unwrap());
+        assert_eq!(rx.try_recv(), Ok("told"), "it was waited for");
     }
 }

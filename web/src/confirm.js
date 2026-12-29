@@ -54,14 +54,16 @@ export function confirmed(button, how, say, go) {
 
   // The browser only opens the passkey after a gesture has ended, so it is when the finger is lifted, and not at the second.
   let since = 0, full;
-  const release = () => { since = 0; clearTimeout(full); button.classList.remove('holding', 'full'); name.textContent = T.approve; hint.textContent = T.holdIt; };
+  const release = () => { since = 0; clearTimeout(full); button.classList.remove('holding', 'full'); name.textContent = T.approve; hint.textContent = T.holdIt; button.style.minHeight = ''; };
   button.classList.add('hold');
   button.onpointerdown = (e) => {
+    // The message below stays until the finger is lifted: without it the page is shorter, and the button may move.
     if (button.disabled || !e.isPrimary || e.button) return;
-    say('');
     // If it is lifted outside, the button has to know too.
     button.setPointerCapture(e.pointerId);
     since = performance.now();
+    // "Let go" is shorter: the button must not shrink away from the finger.
+    button.style.minHeight = `${button.offsetHeight}px`;
     button.classList.add('holding');
     full = setTimeout(() => { button.classList.add('full'); name.textContent = T.letGo; hint.textContent = ''; }, HOLD);
   };
