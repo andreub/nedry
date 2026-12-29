@@ -470,6 +470,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 - **The output returns through the hub**, which could read it. It keeps it in memory only until it is delivered. `return_output: false` in the rule returns just the exit code.
 - The `ssh` type stays for machines without `nedryd`.
 - **The host of the hub is one more host**, so the hub can be updated this way too. The hub restarts in the middle of that request: the `nedryd` of its host goes on, and gives the result when the hub is back.
+- **`nedryd` can update itself too**, in two parts, because a restart loses whatever it is running. The approved command only checks and prepares the new program: a version of the official image, named in the request and pinned by its digest. When it has ended and its result is saved, a separate systemd unit changes the program, restarts `nedryd` and waits for it to answer `nedry verify`. If it does not, the unit puts the last program back. The request never names a file that the requester can write, and an older version than the installed one is refused, unless the approver sees that it is a step back.
   A hub that does not start could not approve its own repair, so what is approved there is a fixed script that goes back to the last version if the new one does not answer. SSH stays for emergencies.
 - **Secrets never go in the request**, nor in the output that comes back: both pass through the hub, and the requester reads the output. A script uses the ones that its host already has, and does not print them.
 

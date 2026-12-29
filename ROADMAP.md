@@ -20,9 +20,10 @@ In this order:
 
 1. **Ask from one host for another** (`nedry run --on`), so that nobody needs a laptop with SSH keys to update a server. [Design](docs/design.md#asking-for-another-host).
 2. **Update the hub that way**, with a fixed script on its host that goes back to the last version if the new hub does not answer.
-3. **`git push` with approval** (phase 4).
+3. **`nedryd` updates itself** with an approved request. Today `nedry install` refuses while an approved command runs, and here that command is the update. [Design](docs/design.md#asking-for-another-host).
+4. **`git push` with approval** (phase 4).
 
-**Done when** the hub is updated with Face ID, asked from another host, and a version that does not start is undone without anybody.
+**Done when** the hub and a `nedryd` are updated with an approval from the phone, asked from another host, and a version that does not start is undone without anybody.
 
 ## 1. First version
 
