@@ -209,7 +209,7 @@ How it is achieved:
   53-57 ms in JavaScript on the approver's phone (measured 2026-12-28). The result is pushed to the page.
 - **Every check still runs.** Speed comes from removing waits, never from skipping verification. The local audit line is written before the command starts.
 
-**Avoiding the third party** (phase 2): with the approval page already open, new requests appear on it through the same kind of stream, with no notification involved. This needs
+**Avoiding the third party**: with the approval page already open, new requests appear on it through the same kind of stream, with no notification involved. This needs
 the `viewer` role ([section 9](#identity-and-access)): it can read requests, never approve them.
 
 ## 5. The request
@@ -1204,20 +1204,10 @@ This repository ships programs and an image, never a real configuration. Each in
 
 ## 15. Phases
 
-| Phase | Content | Done when |
-|---|---|---|
-| 0. Prototype | Hub, two hosts and CLI in throwaway containers, software passkey. A test page to check PRF on the real phone (**done**, 2026-12-28) | The adversarial tests pass, and the phone returns the same PRF secret twice, in the browser and as a home-screen app |
-| 1. First version | Real passkey, Telegram, Tailscale identity, the hub and one host installed | A requester installs a package after Face ID, and every denied case fails |
-| 1a. Central policy | Built, not used on a real host yet: the second view, history on the hub, proposals that each host turns into a request, and the page with what is gained and lost ([section 11](#central-policy)) | A host installed without files gets its policy from the phone, and a hub that lies cannot change one |
-| 1b. External services | Reads through `nedry-read` and `git-push` first, then `ssh`. Keys created on demand from the phone. The requester's own credentials removed and revoked | `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push |
-| 1c. Timed permissions | "For 1 hour" on one concrete operation, open ones on the home page with "End now" ([section 11](#timed-permissions-future)) | A service is restarted three times with one Face ID, and a changed argument asks again |
-| 2. Web push | The page installed on the phone's home screen, a second channel, and the live list | A push opens the request, an open page shows new ones without a notification, and the second channel was added without touching `nedryd` |
-| 3. More hosts and users | Second real host, requests from one host to another, optional Tailscale node for each requester, named actions, more approvers, history page, OIDC identity if there are more people | The second host is added with the steps of section 11, without touching the first |
-| 4. Native app | Approve from the notification, ML-DSA key inside the Secure Enclave | Only if phase 2 falls short; push needs a paid Apple developer account |
+The phases, what is left in each one and when it counts as done are in the [roadmap](../ROADMAP.md). Automatic approval has no phase yet: it needs named actions, some months of audit log to choose which ones are worth it, and its own
+security review.
 
-Automatic approval has no phase yet. It needs named actions (phase 3), some months of audit log to choose which ones are worth it, and its own security review.
-
-**Phase 0 so far.** Works: each command in its own systemd unit, as root or as the user of `--as`, the service files of `systemd/` with their sandbox, new hosts joining with a code, the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
+**What works today**: each command in its own systemd unit, as root or as the user of `--as`, the service files of `systemd/` with their sandbox, new hosts joining with a code, the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
 The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done with iOS, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone. `/settings` turns push on or off for the device and sends a test.
@@ -1231,16 +1221,7 @@ Notifications work through `nedry-notify`, with Telegram and `webhook`, tested a
 - The fingerprint is 80 bits of SHA-256 over the credential id and both public keys. The settings and `nedry approver list` show it, to check by eye that both have the same.
 - For now the keys are read again from `approvers.yaml` for each request, so adding or removing a passkey takes effect at once.
 
-Not yet in the prototype, on purpose:
-
-| Missing | Today instead |
-|---|---|
-| History of requests on disk | Requests in memory, with the last 20 finished ones in the list. Hosts and passkeys that came in or left are on disk (`history.json`, the last 50) |
-| Channels without post-quantum TLS (`allow_classical`), and other platforms than Telegram and `webhook` | They are refused |
-| Second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
-| Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
-
-The format and the hub support several hosts from phase 0; phase 3 only installs them. Independent of the phases: moving the hub to its own VM, with the same name.
+The format and the hub support several hosts since the prototype. Independent of the phases: moving the hub to its own VM, with the same name.
 
 ## 16. Open questions
 
@@ -1265,7 +1246,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 | `sudo-approve` as it is | Closest design (signature verified on the host), but it does not require user verification, seems not to receive the real command, and its domains are fixed in the code |
 | Passkey signature alone (ES256) | Not post-quantum |
 | Full command in notifications | The last leg is assumed classical, so recorded commands could be read in the future; the second view replaces it |
-| Native app from the start, with ML-DSA in the Secure Enclave | The strongest option (iOS 26 or later), but it needs a paid account and much more work. It is phase 4 |
+| Native app from the start, with ML-DSA in the Secure Enclave | The strongest option (iOS 26 or later), but it needs a paid account and much more work. It is the last one in the [roadmap](../ROADMAP.md) |
 | Tailscale or OIDC identity as the approval | It is not tied to a command, and whoever controls that account or service would become root |
 | Tailscale inside the hub's program | The Rust library is experimental: no HTTPS certificates and no post-quantum tunnel yet (December 2026). The C library puts Go in the hub, and a Tailscale update would need a Nedry release. Two containers also keep the node's key away from the process that answers the network. Look again when the Rust library has both |
 | Hub behind the shared reverse proxy | It would hide who connects; its own node also makes a later move to a VM easier |
