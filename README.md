@@ -26,6 +26,7 @@ What makes it different from an "Approve" button in a chat:
 
 ## Read more
 
+- [Roadmap](ROADMAP.md): what is done and what comes next.
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
 
 ## Try it with your phone

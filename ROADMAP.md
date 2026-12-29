@@ -1,0 +1,88 @@
+# Roadmap
+
+What is done and what comes next. The [technical design](docs/design.md) says how each part works; a phase is finished only when its "done when" is true.
+
+| | Phase | State |
+|---|---|---|
+| 0 | Prototype | ✅ Done |
+| 1 | First version | 🔶 Built, first real approval pending |
+| 2 | Push and live list | ✅ Done |
+| 3 | Central policy | 🔶 In progress |
+| 4 | External services | ⬜ Next |
+| 5 | Timed permissions | ⬜ |
+| 6 | More hosts and people | ⬜ Partly built |
+| 7 | Native app | ⬜ Only if push falls short |
+| – | Automatic approval | ⬜ No date, on purpose |
+
+## 1. First version
+
+**Done when** a requester installs a package after Face ID on a real host, and every denied case fails.
+
+- [x] Hub, `nedryd`, both signatures, policy, limits against tired approvals
+- [x] `nedry install`, `verify`, `uninstall`, and a new host added from the phone with a QR code
+- [x] One passkey for every host, created, replaced and removed from the settings
+- [x] Telegram and webhook notifications, optional
+- [ ] Release 0.2.0
+- [ ] First approval and first denial on a real host
+- [ ] `nedry skill`: agents know how to ask ([#16](https://github.com/andreub/nedry/issues/16))
+
+## 3. Central policy
+
+The policy of every host is edited in one place, also from the phone, and a host only takes one that carries the approver's signature. [Design](docs/design.md#central-policy-next-phase).
+
+**Done when** a host installed without files gets its policy from the phone, and a hub that lies cannot change one.
+
+- [ ] Second view: the host writes its own page of each request ([#11](https://github.com/andreub/nedry/pull/11))
+- [ ] Differences between two policies, and the signature of a policy ([#11](https://github.com/andreub/nedry/pull/11))
+- [ ] The host turns a proposal into its own request and applies it
+- [ ] The page: edit, history, what each requester gains and loses
+- [ ] The second view served on a real host
+
+## 4. External services
+
+Nedry keeps the credentials, so a requester has none of its own. [Design](docs/design.md#external-services).
+
+**Done when** `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push.
+
+- [ ] Reads that never ask, only from the repositories in the policy
+- [ ] `git-push`, with the commits on the page
+- [ ] Keys created on demand from the phone, one for each requester
+- [ ] `ssh` to machines without Nedry
+- [ ] The old credentials removed and revoked
+
+## 5. Timed permissions
+
+"For 1 hour", for one exact operation. [Design](docs/design.md#timed-permissions-future).
+
+**Done when** a service is restarted three times with one Face ID, and a changed argument asks again.
+
+- [ ] Signature with an end time, in its own context
+- [ ] Open permissions on the home page, with "End now"
+
+## 6. More hosts and people
+
+**Done when** a second host is added with the steps of the design, without touching the first.
+
+- [x] Several hosts with one hub and one list
+- [ ] A second real host
+- [ ] A request from one host to another (`--on`)
+- [ ] Named actions with checked parameters, such as `restart-service`
+- [ ] History of requests on disk, `nedry status` and `logs`
+- [ ] More approvers, and OIDC if there are more people
+- [ ] Optional: a Tailscale node for each requester
+
+## 7. Native app
+
+Approve from the notification itself, with the ML-DSA key inside the Secure Enclave. Only if push in the browser falls short: it needs a paid developer account.
+
+## Automatic approval
+
+Everything that needs approval asks a person. Before that changes it needs named actions, some months of audit log to choose which ones are worth it, and its own security review. [Design](docs/design.md#automatic-approval-future).
+
+## Smaller things, in no order
+
+- `nedry lock`, to refuse everything at once
+- A `sudo` shim that calls `nedry run`
+- Channels without post-quantum TLS behind an explicit `allow_classical`, and more platforms than Telegram
+- Fuzzing of the request and signature parsers
+- An independent review of the code that runs as root
