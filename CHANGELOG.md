@@ -2,13 +2,21 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
-## 0.3.1 (not published yet)
+## 0.3.1 (2026-12-29)
 
 ### New
 
 - [`llms.txt`](https://andreub.github.io/nedry/llms.txt) on the project page: give that address to your assistant, and it finds how to set up a hub and a host, and which steps are only for you.
 - **Public images**, so you do not have to build anything: `ghcr.io/andreub/nedry-hub` and `ghcr.io/andreub/nedry-host`, for amd64 and arm64. GitHub signs that this repository made them, and they carry the licences of the libraries inside. The host image has the example policy too, in `/my-host`.
 - The project page has a demonstration of changing the policy from the phone.
+
+### Better
+
+- A hub that accepts a connection and never answers cannot hold a change of the policy for more than a few seconds.
+
+### When you update
+
+- It works with 0.2.0 and 0.3.0, hub or host. The images are the same as before, only public and with the licences: if yours is running well, there is no hurry.
 
 ## 0.3.0 (2026-12-29)
 
