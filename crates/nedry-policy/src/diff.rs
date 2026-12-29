@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Policy;
+use crate::{Can, Policy};
 
 /// One difference. `gain` is true when the new policy allows more.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub gain: bool,
-    /// Every gain is serious; a loss never is.
+    /// Every gain is serious, except reading a repository; a loss never is.
     pub serious: bool,
     pub what: What,
 }
@@ -25,6 +25,8 @@ pub enum What {
     RunAs { requester: String, user: String },
     /// Which account of the host asks with that name.
     Account { requester: String, account: String },
+    /// May read that repository without asking.
+    Read { requester: String, repo: String },
     /// Who may approve it.
     Approver { requester: String, user: String, approver: String },
 }
@@ -34,7 +36,7 @@ type Grants = BTreeMap<(String, String), BTreeSet<String>>;
 
 fn grants(policy: &Policy) -> Grants {
     let mut grants = Grants::new();
-    for rule in &policy.rules {
+    for rule in policy.rules.iter().filter(|r| r.can == Can::Any) {
         for user in &rule.run_as {
             // The first rule for the pair decides; a later one has no effect.
             grants.entry((rule.who.clone(), user.clone())).or_insert_with(|| rule.approvers.iter().cloned().collect());
@@ -45,6 +47,11 @@ fn grants(policy: &Policy) -> Grants {
 
 fn requesters(policy: &Policy) -> BTreeSet<String> {
     policy.rules.iter().map(|r| r.who.clone()).collect()
+}
+
+fn reads(policy: &Policy) -> BTreeSet<(String, String)> {
+    let rules = policy.rules.iter().filter(|r| r.can == Can::GitRead);
+    rules.flat_map(|r| r.repos.iter().map(|repo| (r.who.clone(), repo.to_string()))).collect()
 }
 
 fn change(gain: bool, what: What) -> Change {
@@ -80,6 +87,14 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
             Some(now) => found.extend(approvers.difference(now).map(|a| change(false, approver(requester, user, a)))),
         }
     }
+    let (before, after) = (reads(old), reads(new));
+    let read = |gain, (requester, repo): &(String, String)| Change {
+        gain,
+        serious: false,
+        what: What::Read { requester: requester.clone(), repo: repo.clone() },
+    };
+    found.extend(after.difference(&before).map(|r| read(true, r)));
+    found.extend(before.difference(&after).map(|r| read(false, r)));
     found.sort_by(|a, b| order(a).cmp(&order(b)));
     found
 }
@@ -113,6 +128,7 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
     let (requester, user, approver) = match &c.what {
         What::Requester { name } => (name.as_str(), "", ""),
         What::RunAs { requester, user } => (requester.as_str(), user.as_str(), ""),
+        What::Read { requester, repo } => (requester.as_str(), "", repo.as_str()),
         What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
     };
@@ -122,6 +138,19 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repositories_that_can_be_read() {
+        let policy = |repos: &str| {
+            let rule = format!("  - id: r\n    who: bot\n    can: git-read\n    repos: [{repos}]\n    approval: never\n");
+            Policy::parse(&format!("version: 1\nrules:\n{rule}")).unwrap()
+        };
+        let (old, new) = (policy("\"github:a/b\", \"github:a/c\""), policy("\"github:A/B\", \"github:a/d\""));
+        let read =
+            |gain, repo: &str| Change { gain, serious: false, what: What::Read { requester: "bot".into(), repo: repo.into() } };
+        assert_eq!(changes(&old, &new), [read(true, "github:a/d"), read(false, "github:a/c")]);
+        assert_eq!(changes(&old, &old), []);
+    }
 
     #[test]
     fn another_account_behind_the_same_name_is_a_gain() {

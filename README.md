@@ -59,7 +59,7 @@ docker build -t nedry-browser -f browser.Dockerfile .
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test git -- --ignored --test-threads 1'
 ```
 
 The builds are kept in the Docker volume `nedry-target`. If you work in several checkouts (Git worktrees, for example), give each one its own volume, so that they do not wait for each other or reuse each other's builds:
@@ -120,6 +120,21 @@ sudo nedry unlock
 sudo nedry policy show
 sudo nedry policy check my-host  # what each requester would gain and lose
 sudo nedry policy set my-host    # the same, asks, and changes it without a restart
+```
+
+To let a requester read private repositories of GitHub without asking, add a rule to its policy and make a key for each one:
+
+```yaml
+  - id: bot-read
+    who: bot
+    can: git-read
+    repos: ["github:example/web"]
+    approval: never
+```
+
+```bash
+sudo nedry key add bot github:example/web   # says where to register the key, without write access
+nedry git setup                             # as the user of the requester: git pull works as always
 ```
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:

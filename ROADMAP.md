@@ -46,7 +46,8 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 
 **Done when** `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push.
 
-- [ ] Reads that never ask, only from the repositories in the policy
+- [x] Reads that never ask, only from the repositories in the policy
+- [ ] The first `git pull` of a real private repository, on a real host
 - [ ] `git-push`, with the commits on the page
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry

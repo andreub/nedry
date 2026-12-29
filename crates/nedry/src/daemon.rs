@@ -14,14 +14,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nedry_approval::{AuthorizedRequest, Site, authorize};
 use nedry_core::{
-    Ask, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts, MAX_MESSAGE_BYTES,
-    PendingRequest, Requester, b64, build, check, code,
+    Ask, AskRead, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts,
+    MAX_MESSAGE_BYTES, PendingRequest, Requester, b64, build, check, code,
 };
 use nedry_policy::{Decision, Policy, can_enter, flags, refused_program};
 
 use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
 use crate::hub::{Answer, Hub};
+use crate::keys;
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
@@ -29,6 +30,8 @@ use crate::view::View;
 
 /// Of one requester: the ones that wait and the ones that run.
 const MAX_CONNECTIONS: usize = 32;
+/// Repositories that one requester reads at the same time.
+const MAX_READS: usize = 4;
 const BAD_APPROVAL: &str = "the approval did not verify";
 const CANCELLED: &str = "cancelled";
 
@@ -44,11 +47,35 @@ pub struct Daemon {
     /// A new policy waits for an answer.
     pub proposing: AtomicBool,
     sockets: Mutex<BTreeMap<String, Socket>>,
+    reading: Mutex<BTreeMap<String, usize>>,
 }
 
 struct Socket {
     uid: u32,
     closed: Arc<AtomicBool>,
+}
+
+/// One repository being read, until dropped.
+struct Reading<'a>(&'a Mutex<BTreeMap<String, usize>>, String);
+
+impl<'a> Reading<'a> {
+    fn begin(all: &'a Mutex<BTreeMap<String, usize>>, who: &str) -> Option<Self> {
+        let mut open = lock(all);
+        let count = open.entry(who.to_owned()).or_default();
+        if *count >= MAX_READS {
+            return None;
+        }
+        *count = count.saturating_add(1);
+        Some(Reading(all, who.to_owned()))
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        if let Some(count) = lock(self.0).get_mut(&self.1) {
+            *count = count.saturating_sub(1);
+        }
+    }
 }
 
 /// A finished request: exit code for the CLI, and why it did not run.
@@ -114,6 +141,7 @@ fn start(dir: &Path) -> Result<(), String> {
         rules: RwLock::default(),
         proposing: AtomicBool::default(),
         sockets: Mutex::default(),
+        reading: Mutex::default(),
     });
     daemon.open_sockets(requesters)?;
     let follower = daemon.clone();
@@ -252,6 +280,9 @@ impl Daemon {
     fn handle(&self, stream: &UnixStream, cli: &Arc<Cli>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
+        if let Ok(read) = serde_json::from_str(&line) {
+            return self.read(stream, cli, who, &read);
+        }
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
 
         // Policy first: what it does not allow never reaches the hub or the phone.
@@ -331,6 +362,39 @@ impl Daemon {
         audit("done", &self.config.host, who, serde_json::json!({ "id": id, "exit": exit }));
         tell(if exit == 0 { EventKind::Done } else { EventKind::Failed });
         self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
+        Ok(exit)
+    }
+
+    /// Reads a repository for a requester. Nobody is asked, so the policy and the lock are all there is, and the key can
+    /// only read.
+    fn read(&self, stream: &UnixStream, cli: &Arc<Cli>, who: &Requester, ask: &AskRead) -> Result<i32, Stop> {
+        let refuse = |why: String| (EXIT_REFUSED, why);
+        let repo = &ask.git_read;
+        let allowed = self.policy_for(who).map_err(refuse)?.read(&who.name, repo);
+        let allowed = allowed.ok_or_else(|| refuse(format!("the policy does not let {} read {repo}", who.name)))?;
+        if self.config.runner != Runner::Systemd {
+            return Err((EXIT_UNAVAILABLE, "reading repositories needs a host with systemd".into()));
+        }
+        let key = keys::read_key(&self.dir, &who.name, repo);
+        if !key.is_file() {
+            return Err((EXIT_UNAVAILABLE, format!("there is no key for it yet: sudo nedry key add {} {repo}", who.name)));
+        }
+        let _slot = Reading::begin(&self.reading, &who.name)
+            .ok_or_else(|| refuse(format!("{} is already reading {MAX_READS} repositories: wait for one to end", who.name)))?;
+        let id = nedry_core::random_id().ok_or_else(|| (EXIT_UNAVAILABLE, "no randomness available".to_owned()))?;
+        let detail = |exit: Option<i32>| serde_json::json!({ "id": id, "by": format!("never:{}", allowed.rule()), "repo": repo, "exit": exit });
+        audit("read", &self.config.host, who, detail(None));
+        let from = stream.try_clone().map_err(|e| (EXIT_UNAVAILABLE, e.to_string()))?;
+        // Git may think for a while before it asks for more, or write slowly to the disk.
+        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
+        cli.send(&CliEvent::Started);
+        let how = runner::GitRead { id: &id, key: &key, github: &self.config.github, v2: ask.v2 };
+        let limit = Duration::from_secs(self.config.limits.command_seconds);
+        let exit = runner::read(&allowed, &how, limit, from, |err, bytes| {
+            cli.send(&CliEvent::Output { err, data: b64(bytes) });
+        });
+        audit("read done", &self.config.host, who, detail(Some(exit)));
         Ok(exit)
     }
 

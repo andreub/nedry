@@ -22,8 +22,8 @@ It runs in the current folder, or in the one of --dir.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
 Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.
 
-For agents: nedry skill show | setup | status | remove
-For the admin of the host: nedry install | verify | uninstall | approver | policy | lock | unlock | host | notify";
+For agents: nedry skill show | setup | status | remove, nedry git setup | remove
+For the admin of the host: nedry install | verify | uninstall | approver | key | policy | lock | unlock | host | notify";
 
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
 
@@ -32,12 +32,8 @@ pub fn run(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    let result = parse(args).map(|ask| {
-        let default = || format!("/run/nedry/r/{}.sock", std::env::var("USER").unwrap_or_default());
-        (ask, std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| default()))
-    });
-    match result {
-        Ok((ask, socket)) => talk(&ask, &socket).unwrap_or_else(|e| {
+    match parse(args) {
+        Ok(ask) => talk(&ask, &socket()).unwrap_or_else(|e| {
             eprintln!("nedry: not available: {e}");
             EXIT_UNAVAILABLE
         }),
@@ -46,6 +42,12 @@ pub fn run(args: &[String]) -> i32 {
             EXIT_REFUSED
         }
     }
+}
+
+/// The one of this user.
+pub fn socket() -> String {
+    let default = || format!("/run/nedry/r/{}.sock", std::env::var("USER").unwrap_or_default());
+    std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| default())
 }
 
 pub fn parse(args: &[String]) -> Result<Ask, String> {

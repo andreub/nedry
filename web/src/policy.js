@@ -9,6 +9,7 @@ const name = (text) => el('strong', {}, ...safe(text));
 /** One difference in words. One that this page does not know is shown as it came. */
 function change({ gain, serious, what }) {
   const say = { requester: () => [name(what.name), ` ${T.hasRules}`], 'run-as': () => [name(what.requester), ` ${T.runsAs} `, name(what.user)],
+    read: () => [name(what.requester), ` ${T.reads} `, name(what.repo)],
     account: () => [name(what.requester), ` ${T.isAccount} `, name(what.account)],
     approver: () => [name(what.approver), ` ${T.approvesFor} `, name(what.requester), ` ${T.asksAs} `, name(what.user)] }[what.kind];
   return el('li', { class: gain && serious ? 'serious' : '' }, ...(say ? say() : safe(JSON.stringify(what))));
