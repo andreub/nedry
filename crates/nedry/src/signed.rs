@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nedry_approval::{Site, authorize_policy};
 use nedry_core::{ActivePolicy, PendingPolicy, PolicyChange, PolicyRefused, policy_code};
@@ -107,11 +107,9 @@ impl Daemon {
             Ok(Answer::Assertion(assertion)) => match self.take_policy(pending, &assertion) {
                 Ok(()) => {
                     // Before the page says that it is done. If the hub is away for longer, it hears it when it is back.
-                    for wait in [1, 2, 4, 0] {
-                        if matches!(self.hub.tell_policy(self), Ok(true)) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_secs(wait));
+                    let start = Instant::now();
+                    while !matches!(self.hub.tell_policy(self), Ok(true)) && start.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_secs(1));
                     }
                     "succeeded"
                 }
