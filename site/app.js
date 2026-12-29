@@ -283,14 +283,15 @@
     }
 
     // The lines of the file that change, between the first and the last different one.
-    function showDiff(before, after) {
+    function showDiff(file, before, after) {
+      if (before === after) { return; }
       var a = before.trim().split('\n');
       var b = after.trim().split('\n');
       var start = 0;
       var end = 0;
       while (start < a.length && a[start] === b[start]) { start += 1; }
       while (end < a.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) { end += 1; }
-      line('policy.yaml', 'dim');
+      line(file, 'dim');
       a.slice(start, a.length - end).forEach(function (text) { line('- ' + text, 'no'); });
       b.slice(start, b.length - end).forEach(function (text) { line('+ ' + text, 'ok'); });
     }
@@ -310,7 +311,8 @@
       current = index;
       var s = data.scenarios[index];
       term.textContent = '';
-      showDiff(data.policy, s.policy);
+      showDiff('policy.yaml', data.policy, s.policy);
+      showDiff('requesters.yaml', data.requesters, s.requesters);
       list('pol-gains', s.changes.filter(function (c) { return c.gain; }), t.none);
       list('pol-losses', s.changes.filter(function (c) { return !c.gain; }), t.noLoss);
       setState('pending');

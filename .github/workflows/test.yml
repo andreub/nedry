@@ -31,6 +31,9 @@ jobs:
           - name: systemd
             image: systemd
             run: ./dev.sh --systemd sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
+          # The images that a release publishes, used as the README says.
+          - name: images
+            run: ./images-test.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

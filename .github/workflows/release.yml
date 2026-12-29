@@ -10,6 +10,12 @@ jobs:
   images:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      # GitHub signs that this workflow made the images: `gh attestation verify`.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,6 +30,7 @@ jobs:
           docker build -q -t nedry-dev -f dev.Dockerfile .
           ./dev.sh sh -c 'cargo fmt --check && cargo build && cargo test --workspace'
       - name: Publish
+        id: publish
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -31,8 +38,17 @@ jobs:
           docker buildx create --use
           commit=$(git log -1 --format='%h %cs')
           repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target hub -t "$repo-hub:${GITHUB_REF_NAME#v}" --push .
-          docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target host -t "$repo-host:${GITHUB_REF_NAME#v}" --push .
+          docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target hub -t "$repo-hub:${GITHUB_REF_NAME#v}" --metadata-file /tmp/hub.json --push .
+          docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target host -t "$repo-host:${GITHUB_REF_NAME#v}" --metadata-file /tmp/host.json --push .
+          for i in hub host; do echo "$i=$(jq -er '."containerimage.digest"' /tmp/$i.json)" >> "$GITHUB_OUTPUT"; done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/andreub/nedry-hub
+          subject-digest: ${{ steps.publish.outputs.hub }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/andreub/nedry-host
+          subject-digest: ${{ steps.publish.outputs.host }}
   # The section of the changelog, as a release of GitHub. Only this job can write in the repository.
   notes:
     needs: images

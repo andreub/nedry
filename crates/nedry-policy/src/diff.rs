@@ -130,10 +130,19 @@ mod tests {
             let data = page.split(r#"id="pol-data">"#).nth(1).unwrap().split("</script>").next().unwrap();
             let data: serde_json::Value = serde_json::from_str(data).unwrap();
             let policy = |v: &serde_json::Value| Policy::parse(v["policy"].as_str().unwrap()).unwrap();
+            let accounts = |v: &serde_json::Value| -> BTreeMap<String, String> {
+                let file: BTreeMap<String, BTreeMap<String, String>> =
+                    serde_saphyr::from_str(v["requesters"].as_str().unwrap()).unwrap();
+                file.into_iter().map(|(name, one)| (name, one["user"].clone())).collect()
+            };
             let scenarios = data["scenarios"].as_array().unwrap();
             assert_eq!(scenarios.len(), 3);
             for one in scenarios {
-                let real: Vec<_> = changes(&policy(&data), &policy(one))
+                // As `compare` of nedryd does.
+                let mut all = account_changes(&accounts(&data), &accounts(one));
+                all.extend(changes(&policy(&data), &policy(one)));
+                all.sort_by_key(|c| !c.gain);
+                let real: Vec<_> = all
                     .into_iter()
                     .map(|c| {
                         let mut shown = serde_json::to_value(c.what).unwrap();

@@ -40,7 +40,7 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
   // The policy: each change, signed and denied.
   const pol = () => p.$eval('#pol', (e) => e.innerText);
   for (const [i, line, gain, after, before] of [[0, '+     run_as: [www-data]', 'www-data', 'any command as www-data, if', 'any command as root, if'],
-    [1, '+     run_as: [root, www-data]', 'www-data', 'any command as root or www-data', 'any command as root, if'], [2, '+     who: ci', 'deploy', 'any command as deploy', 'gives it nothing']]) {
+    [1, '+     run_as: [root, www-data]', 'www-data', 'any command as root or www-data', 'any command as root, if'], [2, '+     who: ci', 'deploy', 'any command as deploy', 'may not ask here']]) {
     await p.click(`#pol-tab-${i}`); const shown = await p.$eval('#pol-term', (e) => e.textContent);
     ok(shown.includes(line) && !shown.includes('whoami') && (await p.$eval('#pol-gains', (e) => e.innerText)).includes(gain), `policy ${i}: ${await pol()}`);
     ok((await p.$eval('#pol-losses', (e) => e.innerText)).includes('root') === (i === 0), 'what it takes away ' + i);
@@ -55,7 +55,7 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
   // On a wide screen each command is whole, and what is copied has no prompts.
   if (width === 1280) ok(await p.$eval('#panel-install pre', (e) => e.scrollWidth <= e.clientWidth), 'a command does not fit');
   const copied = await p.$eval('#code-install', (e) => e.textContent);
-  ok(!/^\$ /m.test(copied) && copied.trim().split('\n').length === 8 && copied.includes('my-host \\\n'), 'what is copied: ' + copied);
+  ok(!/^\$ /m.test(copied) && copied.trim().split('\n').length === 7 && copied.includes('my-host \\\n'), 'what is copied: ' + copied);
   await p.click('#panel-install [data-copy]'); await new Promise((r) => setTimeout(r, 200)); ok(/copied|copiado/.test(await p.$eval('#panel-install [data-copy]', (e) => e.textContent)), 'copy');
   ok(await p.evaluate(() => new Set([...document.querySelectorAll('[id]')].map((e) => e.id)).size === document.querySelectorAll('[id]').length), 'repeated id');
   await p.close();
@@ -68,6 +68,12 @@ await b.close(); server.close();
 const llms = await readFile(join(root, 'llms.txt'), 'utf8'), repo = new URL('../../', import.meta.url).pathname;
 ok(/^# Nedry\n\n> \S/.test(llms), 'llms.txt has to start with the name and a summary');
 const files = [...llms.matchAll(/raw\.githubusercontent\.com\/andreub\/nedry\/main\/([^)\s]+)/g)].map((m) => m[1]);
+// Every command names the images of this version, and nobody is told to download another one.
+const cargo = (await readFile(join(repo, 'Cargo.toml'), 'utf8')).match(/^version = "(.*)"/m)[1];
+for (const f of ['README.md', 'examples/hub/compose.yaml', 'site/index.html', 'site/es/index.html', 'site/llms.txt']) {
+  const named = [...(await readFile(join(repo, f), 'utf8')).matchAll(/nedry-(?:hub|host):(\d[\w.]*\w)|-b v(\d[\w.]*\w)/g)].map((m) => m[1] ?? m[2]);
+  ok(named.length && named.every((v) => v === cargo), `${f} names ${named}, and this is ${cargo}`);
+}
 ok(files.length > 5, 'llms.txt links nothing');
 for (const f of files) await access(join(repo, f)).catch(() => ok(false, 'llms.txt names a file that is not there: ' + f));
 const readme = await readFile(join(repo, 'README.md'), 'utf8');

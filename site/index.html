@@ -69,20 +69,19 @@
 
     <div role="tabpanel" id="panel-install" aria-labelledby="tab-install" class="tabpanel">
       <h3 class="panel-title">install</h3>
-      <p>For a Linux host with systemd, and <a href="https://github.com/andreub/nedry#run-a-hub">a hub that is already running</a>. There are no public images yet, so you build the program. Use a folder that no other user can write to, because root runs that file.</p>
+      <p>For a Linux host with systemd, and <a href="https://github.com/andreub/nedry#run-a-hub">a hub that is already running</a>. Use a folder that no other user can write to, because root runs that file.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copy" data-done="copied">copy</button></div>
-        <pre tabindex="0"><code id="code-install"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
-</span><span class="ln"><span class="c">docker</span> build <span class="o">--target</span> host <span class="o">-t</span> nedry-host .
-</span><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create nedry-host /nedry<span class="s">)</span>
-</span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> rm <span class="s">"$id"</span>
-</span><span class="ln"><span class="c">cp</span> <span class="o">-r</span> examples/host my-host  <span class="k"># edit both files</span>
+        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.3.1 x<span class="s">)</span>
+</span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> cp <span class="s">"$id"</span>:/my-host .
+</span><span class="ln"><span class="c">docker</span> rm <span class="s">"$id"</span>
+</span><span class="ln"><span class="c">nano</span> my-host/*.yaml  <span class="k"># edit both files</span>
 </span><span class="ln"><span class="c">sudo</span> ./nedry install <span class="o">--name</span> my-host <span class="o">\</span>
     <span class="o">--hub</span> nedry.example.com <span class="o">--config</span> my-host/
 </span><span class="ln"><span class="c">sudo</span> nedry verify
 </span></code></pre>
       </div>
-      <p><code>my-host/</code> has <code>policy.yaml</code>, what may be asked, and <code>requesters.yaml</code>, which Unix user asks. That user must exist already. Without them the host refuses everything. The <a href="https://github.com/andreub/nedry#readme">README</a> explains the rest.</p>
+      <p><code>my-host/</code> has <code>policy.yaml</code>, what may be asked, and <code>requesters.yaml</code>, which Unix user asks. That user must exist already. Without them the host refuses everything. The <a href="https://github.com/andreub/nedry#install-on-a-host">README</a> explains how to check who made the image, how to build it yourself, and the rest.</p>
     </div>
   </div>
 
@@ -253,6 +252,7 @@
     <ul class="list">
       <li>The requester <code>bot</code> may ask for any command, but only to run as <code>root</code>.</li>
       <li>Every such request waits for an approval from <code>admin</code>, one of the approvers pinned on this host.</li>
+      <li>Another file, <code>requesters.yaml</code>, says which Unix user <code>bot</code> is.</li>
       <li>The first matching rule applies. Anything without a rule is refused at once.</li>
       <li>The policy comes before the person: an approver cannot approve something outside it.</li>
     </ul>
@@ -340,7 +340,8 @@
   "noLoss": "nothing.",
   "requester": "{name} has rules",
   "run-as": "{requester} asks to run anything as {user}",
-  "approver": "{approver} approves what {requester} asks as {user}"
+  "approver": "{approver} approves what {requester} asks as {user}",
+  "account": "{requester} is the account {account}"
  },
  "scenarios": [
   {
@@ -367,7 +368,8 @@
     }
    ],
    "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
-   "after": "bot on host-a (uid 1002)\n  any command as www-data, if admin approves it"
+   "after": "bot on host-a (uid 1002)\n  any command as www-data, if admin approves it",
+   "requesters": "bot:\n  user: bot\n"
   },
   {
    "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n",
@@ -387,11 +389,18 @@
     }
    ],
    "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
-   "after": "bot on host-a (uid 1002)\n  any command as root or www-data, if admin approves it"
+   "after": "bot on host-a (uid 1002)\n  any command as root or www-data, if admin approves it",
+   "requesters": "bot:\n  user: bot\n"
   },
   {
    "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n  - id: ci-deploy\n    who: ci\n    can: any\n    run_as: [deploy]\n    approval: required\n    approvers: [admin]\n",
    "changes": [
+    {
+     "gain": true,
+     "kind": "account",
+     "requester": "ci",
+     "account": "ci"
+    },
     {
      "gain": true,
      "kind": "requester",
@@ -411,10 +420,12 @@
      "approver": "admin"
     }
    ],
-   "before": "ci on host-a (uid 1003)\n  The policy gives it nothing.",
-   "after": "ci on host-a (uid 1003)\n  any command as deploy, if admin approves it"
+   "before": "nedry: this user may not ask here (it is not in requesters.yaml of this host), or the service is stopped",
+   "after": "ci on host-a (uid 1003)\n  any command as deploy, if admin approves it",
+   "requesters": "bot:\n  user: bot\nci:\n  user: ci\n"
   }
- ]
+ ],
+ "requesters": "bot:\n  user: bot\n"
 }
 </script>
 <script type="application/json" id="sim-data">
