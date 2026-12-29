@@ -3,12 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Policy;
 
 /// One difference. `gain` is true when the new policy allows more.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub gain: bool,
     /// Every gain is serious; a loss never is.
@@ -16,13 +16,15 @@ pub struct Change {
     pub what: What,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum What {
     /// Appears in or disappears from the rules.
     Requester { name: String },
     /// May now ask, or no longer, to run any command as that user.
     RunAs { requester: String, user: String },
+    /// Which account of the host asks with that name.
+    Account { requester: String, account: String },
     /// Who may approve it.
     Approver { requester: String, user: String, approver: String },
 }
@@ -82,6 +84,17 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
     found
 }
 
+/// The same for `requesters.yaml`: the account of each requester, by name. Another account is a loss and a gain.
+pub fn account_changes(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>) -> Vec<Change> {
+    let gone = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>, gain| {
+        a.iter()
+            .filter(|(name, account)| b.get(*name) != Some(*account))
+            .map(|(name, account)| change(gain, What::Account { requester: name.clone(), account: account.clone() }))
+            .collect::<Vec<_>>()
+    };
+    [gone(new, old, true), gone(old, new, false)].concat()
+}
+
 fn run_as(requester: &str, user: &str) -> What {
     What::RunAs { requester: requester.into(), user: user.into() }
 }
@@ -100,6 +113,7 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
     let (requester, user, approver) = match &c.what {
         What::Requester { name } => (name.as_str(), "", ""),
         What::RunAs { requester, user } => (requester.as_str(), user.as_str(), ""),
+        What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
     };
     (group, requester, user, approver)
@@ -108,6 +122,20 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_account_behind_the_same_name_is_a_gain() {
+        let map = |list: &[(&str, &str)]| list.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect();
+        let account = |gain, requester: &str, account: &str| {
+            change(gain, What::Account { requester: requester.into(), account: account.into() })
+        };
+        let old: BTreeMap<_, _> = map(&[("bot", "bot"), ("ci", "ci")]);
+        assert_eq!(account_changes(&old, &old), []);
+        assert_eq!(
+            account_changes(&old, &map(&[("bot", "mallory")])),
+            [account(true, "bot", "mallory"), account(false, "bot", "bot"), account(false, "ci", "ci")]
+        );
+    }
     use crate::Decision;
 
     fn rule(id: &str, who: &str, users: &[&str], approvers: &[&str]) -> String {

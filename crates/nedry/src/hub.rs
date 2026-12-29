@@ -6,11 +6,13 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage};
+use nedry_core::{ActivePolicy, Assertion, CREDENTIALS_HEADER, HubMessage, PolicyRefused};
 use nedry_http::{Client, Connection};
 
 use crate::approver::Trusted;
+use crate::daemon::Daemon;
 use crate::limiter::lock;
+use crate::signed::{self, Proposal};
 
 /// The hub sends an empty line every 10 s, so a longer silence means a dead connection.
 const SILENCE: Duration = Duration::from_secs(25);
@@ -23,7 +25,10 @@ pub enum Answer {
     Cancelled,
 }
 
+#[derive(Clone)]
 struct Waiting {
+    /// Where it is published.
+    path: String,
     bytes: Vec<u8>,
     credentials: String,
     answer: Sender<Answer>,
@@ -31,10 +36,16 @@ struct Waiting {
 
 type Slot = Mutex<Option<Connection>>;
 
-struct Report {
-    id: String,
-    state: &'static str,
-    exit: Option<i32>,
+enum Report {
+    State { id: String, state: &'static str, exit: Option<i32> },
+    PolicyRefused(PolicyRefused),
+}
+
+/// What the hub knows of this host, to say it again only when it changes.
+#[derive(Default)]
+struct Told {
+    passkeys: Option<Vec<String>>,
+    policy: Option<ActivePolicy>,
 }
 
 #[derive(Clone)]
@@ -56,9 +67,14 @@ impl Hub {
         // Reports have their own connection and order, so no command waits for them.
         std::thread::spawn(move || {
             let slot = Slot::default();
-            for Report { id, state, exit } in queue {
-                let body = serde_json::json!({ "state": state, "exit": exit }).to_string();
-                let _ = post(&sender, &slot, &format!("/api/v1/requests/{id}/result"), &[], body.as_bytes());
+            for report in queue {
+                let (path, body) = match report {
+                    Report::State { id, state, exit } => {
+                        (format!("/api/v1/requests/{id}/result"), serde_json::json!({ "state": state, "exit": exit }))
+                    }
+                    Report::PolicyRefused(why) => ("/api/v1/policies/refused".into(), serde_json::json!(why)),
+                };
+                let _ = post(&sender, &slot, &path, &[], body.to_string().as_bytes());
             }
         });
         hub
@@ -67,14 +83,36 @@ impl Hub {
     /// Publishes a request. The answer, if any, arrives through `answer`. `credentials` are the ids of the passkeys
     /// that may approve it, so that the phone offers the right one.
     pub fn publish(&self, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        let credentials = credentials.join(",");
-        let waiting = Waiting { bytes: bytes.to_vec(), credentials: credentials.clone(), answer };
-        lock(&self.waiting).insert(id.to_owned(), waiting);
-        self.send_request(bytes, &credentials)
+        self.publish_at("/api/v1/requests".into(), id, bytes, credentials, answer)
     }
 
-    fn send_request(&self, bytes: &[u8], credentials: &str) -> Result<()> {
-        match post(&self.client, &self.sending, "/api/v1/requests", &[(CREDENTIALS_HEADER, credentials)], bytes)? {
+    /// The same for a new policy. `proposal` is the one that the phone waits for.
+    pub fn publish_policy(
+        &self,
+        id: &str,
+        proposal: &str,
+        bytes: &[u8],
+        credentials: &[String],
+        answer: Sender<Answer>,
+    ) -> Result<()> {
+        // It comes from the hub, and goes into the first line of a request.
+        let plain = proposal.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let proposal = if plain { proposal } else { "" };
+        self.publish_at(format!("/api/v1/policies?proposal={proposal}"), id, bytes, credentials, answer)
+    }
+
+    pub fn refuse_policy(&self, why: PolicyRefused) {
+        let _ = self.reports.send(Report::PolicyRefused(why));
+    }
+
+    fn publish_at(&self, path: String, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
+        let waiting = Waiting { path, bytes: bytes.to_vec(), credentials: credentials.join(","), answer };
+        lock(&self.waiting).insert(id.to_owned(), waiting.clone());
+        self.send_request(&waiting)
+    }
+
+    fn send_request(&self, w: &Waiting) -> Result<()> {
+        match post(&self.client, &self.sending, &w.path, &[(CREDENTIALS_HEADER, &w.credentials)], &w.bytes)? {
             200 => Ok(()),
             status => Err(Error::other(format!("the hub answered {status}"))),
         }
@@ -86,18 +124,18 @@ impl Hub {
 
     /// Tells the hub what is happening. Only for display, so it does not wait and errors are ignored.
     pub fn report(&self, id: &str, state: &'static str, exit: Option<i32>) {
-        let _ = self.reports.send(Report { id: id.to_owned(), state, exit });
+        let _ = self.reports.send(Report::State { id: id.to_owned(), state, exit });
     }
 
     /// Receives answers for ever, and the signed orders about the passkeys of this host.
-    pub fn listen(&self, trusted: &Trusted) {
+    pub fn listen(&self, trusted: &Trusted, daemon: &Arc<Daemon>) {
         let mut wait = Duration::from_millis(100);
         let mut told = false;
         // The same error is written once, or a hub that is down for a day would fill the log.
         let mut last = String::new();
         let mut started = true;
         loop {
-            match self.listen_once(&mut started, trusted) {
+            match self.listen_once(&mut started, trusted, daemon) {
                 Ok(()) => {
                     wait = Duration::from_millis(100);
                     last.clear();
@@ -131,33 +169,41 @@ impl Hub {
         }
     }
 
-    /// Which passkeys this host trusts, when it changes: also from the terminal. A hub that is older does not mind.
-    fn tell_held(&self, trusted: &Trusted, told: &mut Option<Vec<String>>) -> Result<()> {
-        let Ok(ids) = trusted.ids() else { return Ok(()) };
-        if told.as_ref() != Some(&ids) {
-            let body = serde_json::to_vec(&ids).map_err(Error::other)?;
-            post(&self.client, &self.sending, "/api/v1/passkeys/held", &[], &body)?;
-            *told = Some(ids);
+    /// Which passkeys this host trusts and what policy it has, when it changes: also from the terminal. A hub that is
+    /// older does not mind.
+    fn tell(&self, trusted: &Trusted, daemon: &Daemon, told: &mut Told) -> Result<()> {
+        let send = |path: &str, body: serde_json::Result<Vec<u8>>| {
+            post(&self.client, &self.sending, path, &[], &body.map_err(Error::other)?).map(drop)
+        };
+        let passkeys = trusted.ids().ok();
+        if passkeys.is_some() && told.passkeys != passkeys {
+            send("/api/v1/passkeys/held", serde_json::to_vec(&passkeys))?;
+            told.passkeys = passkeys;
+        }
+        let policy = signed::active(&daemon.dir, daemon.config.policy);
+        if policy.is_some() && told.policy != policy {
+            send("/api/v1/policies/active", serde_json::to_vec(&policy))?;
+            told.policy = policy;
         }
         Ok(())
     }
 
     /// `Ok` if the stream worked for a while and then ended.
     /// `started` is true until the hub knows that this process is new, and that what it had before is over.
-    fn listen_once(&self, started: &mut bool, trusted: &Trusted) -> Result<()> {
+    fn listen_once(&self, started: &mut bool, trusted: &Trusted, daemon: &Arc<Daemon>) -> Result<()> {
         let path = if *started { "/api/v1/stream?started=true" } else { "/api/v1/stream" };
         let mut stream = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
         *started = false;
         // The hub keeps requests in memory: after a restart it needs them again.
-        let pending: Vec<_> = lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.credentials.clone())).collect();
-        for (bytes, credentials) in pending {
-            self.send_request(&bytes, &credentials)?;
+        let pending: Vec<_> = lock(&self.waiting).values().cloned().collect();
+        for waiting in pending {
+            self.send_request(&waiting)?;
         }
-        let mut told = None;
-        self.tell_held(trusted, &mut told)?;
+        let mut told = Told::default();
+        self.tell(trusted, daemon, &mut told)?;
         while let Ok(line) = stream.read_line() {
             if line.is_empty() {
-                self.tell_held(trusted, &mut told)?;
+                self.tell(trusted, daemon, &mut told)?;
                 // Keeps the other connection open too, so that a request never waits for a new one.
                 post(&self.client, &self.sending, "/api/v1/ping", &[], b"")?;
                 continue;
@@ -172,7 +218,7 @@ impl Hub {
                         Ok(None) => {}
                         Err(e) => eprintln!("a passkey was not removed: {e}"),
                     }
-                    self.tell_held(trusted, &mut told)?;
+                    self.tell(trusted, daemon, &mut told)?;
                     let body = serde_json::json!({ "id": removal.id, "done": done.is_ok() }).to_string();
                     post(&self.client, &self.sending, "/api/v1/passkeys/forgotten", &[], body.as_bytes())?;
                     continue;
@@ -183,7 +229,11 @@ impl Hub {
                         Ok(None) => {}
                         Err(e) => eprintln!("a passkey was not added: {e}"),
                     }
-                    self.tell_held(trusted, &mut told)?;
+                    self.tell(trusted, daemon, &mut told)?;
+                    continue;
+                }
+                Ok(HubMessage::Propose { id, policy, requesters }) => {
+                    daemon.propose(Proposal { id, policy, requesters });
                     continue;
                 }
                 Err(_) => continue,

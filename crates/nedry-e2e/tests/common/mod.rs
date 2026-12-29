@@ -361,11 +361,7 @@ impl World {
 
     /// The hub has just started, so the host may need some tries.
     pub fn ask_when_ready(&self, host: &str, args: &[&str]) -> Asked {
-        let start = Instant::now();
-        while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
-            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        self.connected();
         self.ask(host, args)
     }
     /// Waits until the hub has that request, after a restart.
@@ -395,6 +391,59 @@ impl World {
         let mut conn = client.connect(Duration::from_secs(10)).unwrap();
         let body = serde_json::to_vec(body).unwrap();
         client.send_with(&mut conn, "POST", path, &[("Origin", origin)], &body, 1 << 20).unwrap().status
+    }
+
+    /// Changes a file of a host, which starts again.
+    pub fn restart_with(&mut self, host: &'static str, file: &str, change: impl FnOnce(String) -> String) {
+        self.stop_host(host);
+        let path = self.dir.join(host).join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, change(text)).unwrap();
+        self.start_host(host);
+    }
+
+    /// That host takes new policies from the phone, and `w.key` may sign them.
+    pub fn sign_policies(&mut self, host: &'static str) {
+        let view = self.dir.join(format!("view-{host}"));
+        self.restart_with(host, "nedryd.yaml", |t| {
+            format!("{t}policy: signed\nview_dir: {}\nview_url: https://view.example.com\n", view.display())
+        });
+        let etc = self.dir.join(host);
+        let out =
+            Command::new(binary("nedry")).args(["approver", "policy", "admin", "phone", "on", "--config"]).arg(etc).output();
+        assert!(out.unwrap().status.success());
+        self.connected();
+    }
+
+    /// Waits until the hub has both hosts.
+    pub fn connected(&self) {
+        let start = Instant::now();
+        while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Proposes a policy on the phone: the id of the request of the host, or why there is none.
+    pub fn propose(&self, host: &str, policy: &str, requesters: &str) -> Result<String, String> {
+        let client = self.client(None);
+        let mut conn = client.connect(Duration::from_secs(15)).unwrap();
+        let body = serde_json::json!({ "host": host, "policy": policy, "requesters": requesters }).to_string();
+        let path = "/api/v1/policies/propose";
+        let answer = client.send_with(&mut conn, "POST", path, &[("Origin", ORIGIN)], body.as_bytes(), 1 << 20).unwrap();
+        let text = serde_json::from_slice(&answer.body).unwrap_or_default();
+        if answer.status == 200 { Ok(text) } else { Err(format!("{} {text}", answer.status)) }
+    }
+    pub fn sign_policy(&self, id: &str, key: &SoftKey) -> Assertion {
+        key.prove(nedry_core::POLICY_CONTEXT, &self.look(id).1, ORIGIN, NAME).assertion
+    }
+    /// Waits until a request is in that state.
+    pub fn reaches(&self, id: &str, phase: &str) {
+        let start = Instant::now();
+        while self.look(id).0 != phase {
+            assert!(start.elapsed() < Duration::from_secs(5), "it is {} and not {phase}", self.look(id).0);
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// The hosts that took `new`, accepted by `by`.

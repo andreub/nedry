@@ -8,7 +8,7 @@ use nedry_core::{Ask, Step, valid_user};
 use serde::Deserialize;
 
 mod diff;
-pub use diff::{Change, What, changes};
+pub use diff::{Change, What, account_changes, changes};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

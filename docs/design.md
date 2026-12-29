@@ -642,7 +642,7 @@ Because a compromised hub controls it, a host can also have a channel of its own
 | Own network permissions for a requester | A Tailscale node next to it and its tag in the tailnet policy ([section 11](#requester-identity)) | `nedryd`, signatures |
 | An approver | Pinned keys on each host | Code |
 | An external service | A credential in `credentials.yaml`; a module only for a new type | Signed format, hub |
-| Policies from one place | A request of the kind `policy` and its permission, drafts on the hub ([section 11](#central-policy-next-phase)) | How approvals are verified, how the policy decides |
+| Policies from one place | A request of the kind `policy` and its permission, history on the hub ([section 11](#central-policy)) | How approvals are verified, how the policy decides |
 | A named action | Policy, plus its validated parameters | Signed format |
 | Permissions for a limited time | A second signature context, a list in the memory of `nedryd`, and `timed` in the policy ([section 11](#timed-permissions-future)) | Hub protocol, runner, everything approved once |
 | Automatic approval of chosen actions | The policy decision and a second way to create an `AuthorizedRequest` ([section 11](#automatic-approval-future)) | Hub, signatures, everything else that asks |
@@ -809,11 +809,11 @@ admin:
 - Later, `can` accepts **named actions** (`restart-service`, `deploy`) with validated parameters. Granular permissions only mean something with named actions:
   whoever may approve `any` can grant full root.
 - **Each host decides with its own copy**, never with what the hub says at that moment; otherwise the hub could grant itself permissions. In 0.1.0 the admin installs that copy on each host. In the next phase it is
-  [edited in one place and signed by the approver](#central-policy-next-phase).
+  [edited in one place and signed by the approver](#central-policy).
 
-### Central policy (next phase)
+### Central policy
 
-Planned for right after 0.1.0. The policy of every host is edited in one place, the hub's page, also from the phone. A host only takes a new one if it carries the approver's signature, so the hub **stores and carries
+Off by default: a host has it with `policy: signed`. The policy of every host is edited in one place, the hub's page, also from the phone. A host only takes a new one if it carries the approver's signature, so the hub **stores and carries
 policies but cannot change them**.
 
 ```mermaid
@@ -839,40 +839,41 @@ use, expiry, its own host name and the hybrid signature.
 - **The host computes the differences**, against the policy that is really active on it, and they are part of the signed bytes together with the whole new text. The hub does not get to describe the change.
 - **An old policy cannot come back by itself.** A signature is only good for the request that the host has just created. That also covers a host that was installed again.
 - **Its own signature context**, `nedry/v1/policy`, so approving a command can never be used as approving a policy, nor the other way round.
-- **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host: `sudo nedry approver add NAME --policy`.
-- **What it contains**: requesters and rules. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
-- **One signature per host.** The page can propose the same change to several, but each one answers with its own differences and is approved separately.
+- **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host, only by root: `sudo nedry approver policy NAME DEVICE on`. A new passkey never starts with it, not even one accepted by another that has it.
+- **What it contains**: `policy.yaml` and `requesters.yaml`, at most 16 KB each. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
+- **One signature per host.** Each one answers with its own differences and is approved separately.
 
 | | Hub | Host |
 |---|---|---|
-| Keeps | Drafts and the history of each host | The active policy, only for root |
+| Keeps | The last 10 policies of each host, to start from one of them. The draft stays in the browser | The active policy, only for root |
 | Decides | Nothing | Whether it is valid, signed and by whom, and then every request |
-| If it is down | Nothing can be changed; the active policies go on | It takes the proposal when it is back |
+| If it is down | Nothing can be changed; the active policies go on | The page says so, and the draft waits |
 
 **What the page shows.** A command runs once, but a policy gives permission until it is changed, so this page is stricter than the one for commands:
 
-1. One line for each gain and each loss, by requester: "`bot` can now push to `web`, always asking".
-2. In red: a new requester, `can: any`, another user in `run_as` (root above all), writing to a new repository, anything that stops asking, and fewer limits on branches.
-3. The **second view is compulsory**: it is served by the host, and the page says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. So the second view is
-   built before this.
-4. Only one proposal per host at a time, and only the approver's devices can send it. A requester cannot propose policies in this phase.
-
-**Built so far**: the second view, the differences between two policies (`changes` in `nedry-policy`), and the signed type with its verification (`PendingPolicy` and `authorize_policy`), which nothing uses yet. A proposal also
-carries the hash of the files that it replaces, so it is worth nothing if they change while it waits.
+1. One line for each gain and each loss: who has rules, who may ask to run as which user, who approves it, and which account of the host is behind each name. A name that goes to another account is a gain, because that account gets
+   all that the name could do.
+2. Every gain is in red. Today every rule is `can: any`, so there are no small ones.
+3. The whole text of both files.
+4. The **second view is compulsory**: the host serves it, and the page links to it and says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. A host with
+   `policy: signed` does not start without `view_dir` and `view_url`.
+5. Only one proposal per host at a time, and only the devices in `viewers` can send it. A requester cannot propose policies.
 
 **On the host**
 
-- `nedryd.yaml` gets `policy: file` (as in 0.1.0, and still the default) or `policy: signed`. Only root changes it, on the host. With `file`, proposals are refused.
-- The check that already exists stays: a policy that is not valid as a whole is refused, and the active one goes on. New requesters get their socket without a restart, which today needs one.
-- The audit log keeps the old and the new hash, the differences, and `signature:<credential>`.
-- `sudo nedry policy show`, and `sudo nedry policy set DIR` to replace it by hand, always work. The hub then shows "changed on the host", and the next proposal is compared with that one.
+- `nedryd.yaml` has `policy: file` (the default) or `policy: signed`. Only root changes it, on the host. With `file`, proposals are refused, and the hub only shows the policy.
+- A policy that is not valid as a whole is refused before anybody is asked, and the page shows why.
+- The two files are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts.
+- It takes effect at once. New requesters get their socket and the others lose theirs without a restart, and a request that was waiting from an account that is not that requester any more does not run.
+- It is refused if the files changed while it waited: it carries the hash of the ones that it replaces.
+- The audit log keeps the old and the new hash, the differences and `signature:<approver>:<credential>`, written before the change.
+- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `nedry policy show`, `nedry policy set` and `nedry lock` do not exist yet.
 
-**A new host** needs nothing of its own: `nedry install` without `--config`, which refuses everything, accept it on the hub, add the passkey with `--policy`, and sign its policy from the phone.
+**A new host**: `nedry install` without `--config`, which refuses everything, add it from the phone, set `policy: signed` with its second view, give the permission to the passkey, and sign its policy from the phone.
 
-**Taking a permission away in a hurry** should not depend on this: a compromised hub can hold back a proposal. The page shows for each host the hash that it confirmed, but that also comes from the hub. On the host,
-`sudo nedry lock` or `sudo nedry policy set` take effect at once.
+**Taking a permission away in a hurry** should not depend on this: a compromised hub can hold back a proposal, and what it shows as active is only its word. On the host, editing `policy.yaml` takes effect with the next request.
 
-**Moving to it**: with `policy: signed`, the file that the host already has stays active and is offered to the hub as the first draft. From then on the hub knows what each requester may do, as it already sees every request.
+**Moving to it**: with `policy: signed`, the file that the host already has stays active and is where the first proposal starts. From then on the hub knows what each requester may do, as it already sees every request.
 
 ### Requester identity
 
@@ -960,7 +961,7 @@ The page then has two buttons, "Only this time" and "For 1 hour", and both ask f
 
 - **Exactly what was signed**: the same steps, arguments, user, folder, variables and approved files. A different argument asks again. Nedry never decides that something is "similar".
 - For `git-push`, one repository and the branch pattern of the rule, because the content of each push is different by nature.
-- Not possible for shells, for anything with the flags `guardrail`, `mutable-input`, `network-exec` or `docker-privileged`, or for a [policy](#central-policy-next-phase). Those flags [can be evaded](#warning-flags), so this
+- Not possible for shells, for anything with the flags `guardrail`, `mutable-input`, `network-exec` or `docker-privileged`, or for a [policy](#central-policy). Those flags [can be evaded](#warning-flags), so this
   only avoids mistakes: the approver still decides.
 - It belongs to one requester on one host. **Every program that runs as that user can use it**, not only the session that asked, and the page says so.
 
@@ -1021,7 +1022,7 @@ Rules that automatic approval must follow:
 4. (About actions that run as root or another user; the requester's own `git pull` never asks.) Everything the action runs or reads as configuration must belong to root, not to the requester. This matters most for `git pull`, which can run hooks and change files that root uses later:
    only fixed repositories and branches, in checkouts that the requester cannot modify.
 5. Pulling does not include restarting or deploying: those keep asking.
-6. It is decided **on the host**, by a file only root can change. The hub, the identity module and the notification channels cannot turn it on. With a [central policy](#central-policy-next-phase) it takes a signature, and the
+6. It is decided **on the host**, by a file only root can change. The hub, the identity module and the notification channels cannot turn it on. With a [central policy](#central-policy) it takes a signature, and the
    page shows it in red. A change to that file through a command carries the `guardrail` flag.
 7. It has its own rate limit, `nedry lock` stops it too, and every run is in the audit log.
 
@@ -1155,6 +1156,8 @@ fuzz/                   request and assertion parsers
 - **Journeys with interruptions**, with the real programs, a real browser and a real terminal: Ctrl+C, a closed terminal, a restart of the hub or of a host at each moment, a host that never comes back, two answers at once, and the QR code read as a camera would.
 - **Verification**: valid vectors plus one failing case per check in section 10 (wrong origin, no user verification, unknown key, changed byte, expired, reused,
   missing or invalid ML-DSA signature, signatures from two different credentials).
+- **A signed policy**: the signature of a command, of another proposal or of an unknown passkey, a passkey without `policy: true`, files that changed while it waited, a proposal from another page or device, a name that goes to
+  another account while its old one waits, and a cut in the middle of the change.
 - **Post-quantum**: a client or a server that only offers X25519 must fail the handshake, in both directions and on every leg.
 - **Adversarial end to end**: a hub that answers "approved" without a signature, replays an old one, or swaps two requests; a script changed after the request; a requester
   that sends a false uid or asks for a file it cannot read; a CLI that disconnects.
@@ -1205,7 +1208,7 @@ This repository ships programs and an image, never a real configuration. Each in
 |---|---|---|
 | 0. Prototype | Hub, two hosts and CLI in throwaway containers, software passkey. A test page to check PRF on the real phone (**done**, 2026-12-28) | The adversarial tests pass, and the phone returns the same PRF secret twice, in the browser and as a home-screen app |
 | 1. First version | Real passkey, Telegram, Tailscale identity, the hub and one host installed | A requester installs a package after Face ID, and every denied case fails |
-| 1a. Central policy | The second view first. Then drafts and history on the hub, proposals that each host turns into a request, and the page with what is gained and lost ([section 11](#central-policy-next-phase)) | A host installed without files gets its policy from the phone, and a hub that lies cannot change one |
+| 1a. Central policy | Built, not used on a real host yet: the second view, history on the hub, proposals that each host turns into a request, and the page with what is gained and lost ([section 11](#central-policy)) | A host installed without files gets its policy from the phone, and a hub that lies cannot change one |
 | 1b. External services | Reads through `nedry-read` and `git-push` first, then `ssh`. Keys created on demand from the phone. The requester's own credentials removed and revoked | `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push |
 | 1c. Timed permissions | "For 1 hour" on one concrete operation, open ones on the home page with "End now" ([section 11](#timed-permissions-future)) | A service is restarted three times with one Face ID, and a changed argument asks again |
 | 2. Web push | The page installed on the phone's home screen, a second channel, and the live list | A push opens the request, an open page shows new ones without a notification, and the second channel was added without touching `nedryd` |
@@ -1251,7 +1254,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 6. **Resolved** (2026-12-28): a phone with iOS receives the empty push in the home-screen web app, and the request can be approved from there.
 
 7. **Central policy: a lost phone.** Its passkey is still removed on every host by hand. Should another passkey with `policy: true` be able to remove it from all of them, with one signature per host? Proposed: yes, only to
-   remove and never to add, once the central policy works.
+   remove and never to add, now that the central policy works.
 
 ## 17. Rejected alternatives
 
@@ -1278,7 +1281,7 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 | Channels inside `nedryd` | Simpler, but every platform would add code, tokens and network access to a root process |
 | Decision made on the hub | A compromised hub would mean root on every host |
 | Time windows for everything ("root for 1 hour") | An assistant that was misled would have a whole hour as root with nobody looking |
-| Policy decided by the hub, or stored there without a signature | The hub could grant itself permissions. [Signed](#central-policy-next-phase), it can be edited there |
+| Policy decided by the hub, or stored there without a signature | The hub could grant itself permissions. [Signed](#central-policy), it can be edited there |
 | One signed policy document for all hosts, with a version number | One Face ID for everything, but each host would need to remember the last version, a reinstalled one would accept an old one, and nobody would see the differences with what is active on each |
 | Go | Fewer dependencies and simpler builds, but more memory and weaker compile-time guarantees for a root daemon |
 | `NOPASSWD` wrapper through `sudo` | See [section 3](#why-a-daemon-and-not-sudo) |

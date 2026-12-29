@@ -9,6 +9,7 @@ mod list;
 mod page;
 mod pairings;
 mod passkeys;
+mod policies;
 mod push;
 mod removals;
 mod tailscale;
@@ -126,6 +127,7 @@ struct Hub {
     held: held::Held,
     pairings: pairings::Pairings,
     history: history::History,
+    policies: policies::Policies,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -206,6 +208,12 @@ impl Hub {
     }
 }
 
+/// The passkeys that may answer, as the host says.
+fn credentials(headers: &HeaderMap) -> Vec<String> {
+    let list = headers.get(CREDENTIALS_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    list.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect()
+}
+
 async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
     let host = match hub.host(&headers, peer).await {
         Ok((host, _)) => host,
@@ -215,11 +223,8 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     if request.host != host {
         return StatusCode::FORBIDDEN;
     }
-    let credentials = headers.get(CREDENTIALS_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let credentials: Vec<String> =
-        credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
     let summary = list::Summary::new(&request, &bytes);
-    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials, summary));
+    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials(&headers), summary));
     if status == StatusCode::OK {
         hub.close_in_time(request.id, request.expires_at);
     }
@@ -275,6 +280,9 @@ async fn result(
     };
     match lock(&hub.requests).get_mut(&id) {
         Some(entry) if entry.host == host => {
+            if entry.summary.policy && outcome.state == Phase::Succeeded {
+                hub.policies.signed(&host, &entry.bytes);
+            }
             hub.set(entry, outcome.state, outcome.exit);
             StatusCode::OK
         }
@@ -320,6 +328,8 @@ struct View {
     /// The exact bytes to show and sign, in base64url.
     request: String,
     credentials: Vec<String>,
+    /// It is a new policy, not a command.
+    policy: bool,
 }
 
 /// The id has 256 random bits, so whoever has it received the link.
@@ -332,7 +342,7 @@ impl Hub {
         let requests = lock(&self.requests);
         let entry = requests.get(id)?;
         let status = *entry.status.borrow();
-        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone() })
+        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone(), policy: entry.summary.policy })
     }
 }
 
@@ -426,6 +436,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         held: held::Held::load(config.data.as_deref()),
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
+        policies: policies::Policies::load(config.data.as_deref()),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -451,6 +462,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/passkeys/held", post(held::report))
         .route("/api/v1/passkeys/trust", post(held::endorse))
         .route("/api/v1/hosts/remove", post(hosts::remove))
+        .route("/api/v1/policies", post(policies::publish))
+        .route("/api/v1/policies/active", post(policies::active))
+        .route("/api/v1/policies/refused", post(policies::refused))
+        .route("/api/v1/policies/propose", post(policies::propose))
+        .route("/policy/{host}", get(policies::page))
         .route("/r/{id}", get(request_page))
         .route("/r/{id}/stream", get(follow))
         .route("/passkey", get(list::passkey))

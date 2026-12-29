@@ -1,8 +1,10 @@
 import { T, spanish } from './texts.js';
-import { NoPrf, challenge, hex, sign, unb64 } from './sign.js';
-import { TONE, card, command, el, follow, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
+import { answer } from './answer.js';
+import { challenge, hex, unb64 } from './sign.js';
+import { card, command, el, oddSeen, quoted, safe, section, small, bar, title } from './ui.js';
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
+import { policyPage, policyRequestPage } from './policy.js';
 import { settingsPage } from './settings.js';
 
 const app = document.getElementById('app');
@@ -15,13 +17,6 @@ function fileCard(file) {
   try { content = el('pre', {}, ...safe(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), '\n\t')); } catch { content = el('p', {}, el('strong', {}, T.binary)); }
   return card('file', el('p', { class: 'cmd' }, el('b', {}, ...safe(file.name))), content, small(`SHA-256 ${file.sha256.slice(0, 16)}…, ${bytes.length} bytes`));
 }
-
-/** Apps such as Telegram may open links in their own browser, where passkeys do not work. */
-function browserHelp() {
-  const phone = /iPhone|iPad/.test(navigator.userAgent);
-  return card('help', el('p', {}, T.embedded), ...(phone ? [el('a', { href: `x-safari-${location.href}` }, T.openSafari)] : []));
-}
-
 
 async function approvalPage() {
   const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -37,67 +32,25 @@ async function approvalPage() {
     ? el('section', { class: 'warn' }, el('h2', {}, T.warnings), el('ul', {}, flags.map((f) => el('li', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f))))))
     : el('section', {}, small(T.none));
 
-  const clock = el('span', { class: 'clock' }), top = el('p', { class: 'title' }, T.title), wants = el('span', {}, T.wants), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
-  help.hidden = Boolean(window.PublicKeyCredential);
-  const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
+  const clock = el('span', { class: 'clock' }), top = el('p', { class: 'title' }, T.title), wants = el('span', {}, T.wants);
   const header = el('header', { class: 'ask' }, el('h1', {}, ...safe(r.host)),
     el('p', { class: 'who' }, el('strong', {}, ...safe(r.requester.name)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
     steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
     el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
+  const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/approve', phases: T.phases, header, top, clock, wants });
   app.replaceChildren(bar(top), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
     ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
-    el('div', { class: 'actions' }, approve, deny), status, help);
+    ...controls);
 
-  let phase = 'pending';
-  const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
-  const lock = (on) => { approve.disabled = deny.disabled = on; };
-  const show = (s) => {
-    phase = s.phase;
-    document.body.dataset.phase = phase;
-    header.className = `ask ${TONE[phase]}`;
-    if (phase === 'pending') return;
-    help.hidden = true;
-    // The top says it too: on a finished request it must not look as if an answer were missing.
-    top.textContent = `${T.short[phase]} ${T.inHost}`;
-    clock.textContent = '';
-    if (!['answered', 'running'].includes(phase)) wants.textContent = T.wanted;
-    lock(true);
-    help.hidden = true;
-    approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);
-    say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), { yes: 'good', no: 'bad' }[TONE[phase]]);
-  };
-  const refused = (statusCode) => { lock(statusCode === 409); say({ 409: T.already, 503: T.offline, 404: T.gone }[statusCode] ?? T.failedSend, 'bad'); };
-  const send = async (work) => {
-    lock(true);
-    try { const answer = await work(); if (!answer.ok) refused(answer.status); } catch (e) {
-      if (phase !== 'pending') return;
-      lock(false);
-      help.hidden = false;
-      say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : T.failedSend, 'bad');
-    }
-  };
-  approve.onclick = () => send(async () => {
-    say(T.signing);
-    const { assertion } = await sign('nedry/v1/approve', bytes, data.credentials);
-    say(T.sending);
-    return post(`/api/v1/requests/${r.id}/assertion`, assertion);
-  });
-  deny.onclick = () => send(() => post(`/api/v1/requests/${r.id}/deny`));
-
-  // Only for display: the host decides with its own clock.
-  const tick = () => {
-    const left = Math.max(0, r.expires_at - Math.floor(Date.now() / 1000));
-    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.expiredNow;
-  };
-  tick(); setInterval(tick, 1000);
-  show(data);
-  const stop = follow(`/r/${r.id}/stream`, (s) => { show(s); if (!['pending', 'answered', 'running'].includes(s.phase)) stop(); });
+  start();
 }
 
 if (data.kind === 'home') homePage(app, data);
 else if (data.kind === 'settings') settingsPage(app, data);
 else if (data.kind === 'passkey') passkeyPage(app, data);
 else if (data.kind === 'pair') pairPage(app, data);
+else if (data.kind === 'policy') policyPage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
 else if (!data.request) app.replaceChildren(bar(title(T.gone)));
+else if (data.policy) policyRequestPage(app, data);
 else approvalPage();

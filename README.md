@@ -94,6 +94,21 @@ sudo nedry verify
 
 The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
 
+**Changing the policy from the phone** is off until you turn it on, on the host:
+
+1. Serve `/run/nedry/view` over HTTPS with your own web server, on a name that is not the hub's. It is the page of the host that you compare with the hub's before signing.
+2. In `/etc/nedry/nedryd.yaml`, add these lines and restart `nedryd`:
+
+   ```yaml
+   policy: signed
+   view_dir: /run/nedry/view
+   view_url: https://view.host.example.com
+   ```
+
+3. Give the permission to your passkey: `sudo nedry approver list`, then `sudo nedry approver policy admin DEVICE on`.
+
+After that, **Settings → the host → Policy** on the hub's page.
+
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
 For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.

@@ -33,6 +33,34 @@ pub struct Config {
     /// It has to be under `run_dir`: the systemd unit cannot write elsewhere. Created if missing; it must belong to root and not be writable by group or others. Without it, no pages.
     #[serde(default)]
     pub view_dir: Option<String>,
+    /// Address where the phone finds those pages, without the last `/`.
+    #[serde(default)]
+    pub view_url: Option<String>,
+    /// Who changes `policy.yaml` and `requesters.yaml`.
+    #[serde(default)]
+    pub policy: PolicySource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PolicySource {
+    /// Only root, here.
+    #[default]
+    File,
+    /// Also somebody with a passkey that has `policy: true`, from the phone.
+    Signed,
+}
+
+impl Config {
+    /// Where the second view of this host is, if it takes policies from the phone. That page is what a hub that lies cannot
+    /// change, so without it there are no signed policies.
+    pub fn signed_view(&self) -> Result<Option<&str>, String> {
+        match (self.policy, &self.view_dir, &self.view_url) {
+            (PolicySource::File, ..) => Ok(None),
+            (PolicySource::Signed, Some(_), Some(url)) if url.starts_with("https://") && !url.ends_with('/') => Ok(Some(url)),
+            _ => Err("nedryd.yaml: `policy: signed` needs `view_dir`, and `view_url` with https:// and no / at the end".into()),
+        }
+    }
 }
 
 /// How commands start.
@@ -120,14 +148,68 @@ pub fn policy(dir: &Path) -> Result<Policy, String> {
     Policy::parse(&read_private(&dir.join("policy.yaml"))?).map_err(|e| format!("policy.yaml: {e}"))
 }
 
+/// The text of `policy.yaml` and `requesters.yaml`.
+pub fn policy_texts(dir: &Path) -> Result<(String, String), String> {
+    Ok((read_private(&dir.join("policy.yaml"))?, read_private(&dir.join("requesters.yaml"))?))
+}
+
+const NEXT_POLICY: &str = "policy.next";
+
+/// Replaces both files. They are two, so the whole change is written down first: after a cut, `finish_policy` ends it, and
+/// a host never stays with one file of each.
+pub fn write_policy(dir: &Path, policy: &str, requesters: &str) -> Result<(), String> {
+    let both = serde_json::to_string(&(policy, requesters)).map_err(|e| e.to_string())?;
+    replace(&dir.join(NEXT_POLICY), &both)?;
+    finish_policy(dir)
+}
+
+pub fn finish_policy(dir: &Path) -> Result<(), String> {
+    let next = dir.join(NEXT_POLICY);
+    if !next.exists() {
+        return Ok(());
+    }
+    let (policy, requesters): (String, String) =
+        serde_json::from_str(&read_private(&next)?).map_err(|e| format!("{NEXT_POLICY}: {e}"))?;
+    replace(&dir.join("policy.yaml"), &policy)?;
+    replace(&dir.join("requesters.yaml"), &requesters)?;
+    std::fs::remove_file(&next).map_err(|e| format!("{NEXT_POLICY}: {e}"))
+}
+
+/// In one step, so nobody reads half of it.
+fn replace(path: &Path, text: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    let _ = std::fs::remove_file(&new);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(fail)?;
+    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, path)).map_err(fail)
+}
+
 /// Read each time, because users change while the daemon runs.
 pub fn account(name: &str) -> Result<Account, String> {
     nedry_policy::account(name, &std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?)
 }
 
 pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {
+    requesters_in(&read_private(&dir.join("requesters.yaml"))?)
+}
+
+pub fn requesters_in(text: &str) -> Result<BTreeMap<String, u32>, String> {
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
-    parse_requesters(&read_private(&dir.join("requesters.yaml"))?, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
+    parse_requesters(text, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
+}
+
+/// The account of each requester, with its number: the name alone may belong to somebody else tomorrow.
+pub fn accounts_in(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
+    let name = |uid: u32| {
+        passwd.lines().find_map(|l| {
+            let mut fields = l.split(':');
+            let user = fields.next()?;
+            (fields.nth(1)?.parse() == Ok(uid)).then(|| format!("{user} ({uid})"))
+        })
+    };
+    Ok(requesters_in(text)?.into_iter().map(|(who, uid)| (who, name(uid).unwrap_or_else(|| uid.to_string()))).collect())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -179,11 +261,7 @@ pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
     if keys.is_empty() {
         text.push_str("{}\n");
     }
-    let (path, new) = (dir.join("approvers.yaml"), dir.join("approvers.yaml.new"));
-    let fail = |e: std::io::Error| format!("{}: {e}", new.display());
-    let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(fail)?;
-    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, path)).map_err(fail)
+    replace(&dir.join("approvers.yaml"), &text)
 }
 
 pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {

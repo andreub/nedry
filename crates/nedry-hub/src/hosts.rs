@@ -166,6 +166,8 @@ pub struct Shown {
     connected: bool,
     /// The IDs of the passkeys that it trusts, if it has said so.
     passkeys: Option<Vec<String>>,
+    /// Its policy can be seen.
+    policy: bool,
 }
 
 impl Hub {
@@ -177,6 +179,7 @@ impl Hub {
             .map(|name| Shown {
                 connected: streams.get(&name).is_some_and(|s| !s.is_closed()),
                 passkeys: self.held.of(&name),
+                policy: self.policies.has(&name),
                 name,
             })
             .collect()
@@ -188,6 +191,7 @@ impl Hub {
         lock(&self.streams).remove(name);
         self.removals.without(name);
         self.held.without(name);
+        self.policies.without(name);
         self.hosts.removed.notify_waiters();
         self.note(What::HostRemoved, name, from);
         Ok(done)

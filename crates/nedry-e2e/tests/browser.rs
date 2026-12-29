@@ -449,7 +449,7 @@ fn the_settings_say_where_nobody_can_approve() {
     let mut b = Browser::new(&w, "en-GB", true);
     enroll(&w, &mut b);
     let start = std::time::Instant::now();
-    while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[]}"#) {
+    while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[],"policy""#) {
         assert!(start.elapsed() < std::time::Duration::from_secs(14));
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -635,4 +635,63 @@ fn the_colour_is_the_state_on_every_page() {
         asked.child.wait().unwrap();
     }
     b.no_problems();
+}
+
+/// The whole way of a policy: written on the phone, compared by the host, signed, and used.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_policy_is_changed_from_the_phone() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    b.open("/policy/host-a");
+    assert!(b.text("main").contains("policy: signed") && b.act(json!({ "op": "elements", "at": "textarea" })) == json!(0));
+    w.sign_policies("host-a");
+    let etc = w.dir.join("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(&etc).output().unwrap().status.success());
+
+    b.open("/settings");
+    b.click(".host[data-name=host-a] summary");
+    b.click(".host[data-name=host-a] a.button");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(POLICY));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#propose:disabled" })), json!(1), "nothing to propose yet");
+
+    // The host explains what is wrong, and the draft is still there after leaving the page.
+    let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": wanted.replace("approval: required", "approval: never") }));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".status", "text": "El servidor dice que no: policy.yaml" }));
+    b.shot("P1-refused");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": wanted }));
+    b.open("/policy/host-a");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(wanted));
+    b.shot("P2-edit");
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
+    assert!(b.text(".losses").contains("reviewer pide ejecutar cualquier cosa como root"));
+    let view = b.act(json!({ "op": "attribute", "at": "#view", "name": "href" }));
+    let file = view.as_str().unwrap().strip_prefix("https://view.example.com/").unwrap().to_owned();
+    assert!(std::fs::read_to_string(w.dir.join("view-host-a").join(file)).unwrap().contains("<b>stranger</b>"));
+    b.shot("P3-sign");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), POLICY);
+    b.click(".actions button.go");
+    b.phase("succeeded");
+    b.act(json!({ "op": "has", "at": ".status", "text": "El servidor ya la usa" }));
+    b.shot("P4-done");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), wanted);
+
+    // It is in the history as what it is, the draft is gone, and the earlier one can be loaded.
+    b.open("/");
+    b.act(json!({ "op": "has", "at": ".recent", "text": "Política nueva" }));
+    b.shot("P5-home");
+    b.open("/policy/host-a");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#propose:disabled" })), json!(1));
+    b.click("section:last-of-type button");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(POLICY));
+    b.click("#discard");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(wanted));
+    // The browser writes down the "no" of the host as an error, and nothing else.
+    let problems = b.act(json!({ "op": "problems" }));
+    assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains("422"), "{problems}");
 }

@@ -9,6 +9,7 @@ mod install;
 mod limiter;
 mod notifier;
 mod runner;
+mod signed;
 mod view;
 
 use std::path::Path;

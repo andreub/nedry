@@ -1,14 +1,15 @@
 //! `nedryd`: takes requests from local users, waits for a signed approval and runs exactly what was signed.
 
+use std::collections::BTreeMap;
 use std::fs::{DirBuilder, Permissions};
 use std::io::{BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nedry_approval::{AuthorizedRequest, Site, authorize};
@@ -16,7 +17,7 @@ use nedry_core::{
     Ask, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts, MAX_MESSAGE_BYTES,
     PendingRequest, Requester, b64, build, check, code,
 };
-use nedry_policy::{Decision, can_enter, flags, refused_program};
+use nedry_policy::{Decision, Policy, can_enter, flags, refused_program};
 
 use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
@@ -31,19 +32,29 @@ const MAX_CONNECTIONS: usize = 32;
 const BAD_APPROVAL: &str = "the approval did not verify";
 const CANCELLED: &str = "cancelled";
 
-struct Daemon {
-    dir: PathBuf,
-    config: Config,
-    hub: Hub,
+pub struct Daemon {
+    pub dir: PathBuf,
+    pub config: Config,
+    pub hub: Hub,
     notifier: Notifier,
     limiter: Limiter,
-    view: View,
+    pub view: View,
+    /// Taken to write when the policy and the requesters change, which are two files.
+    pub rules: RwLock<()>,
+    /// A new policy waits for an answer.
+    pub proposing: AtomicBool,
+    sockets: Mutex<BTreeMap<String, Socket>>,
+}
+
+struct Socket {
+    uid: u32,
+    closed: Arc<AtomicBool>,
 }
 
 /// A finished request: exit code for the CLI, and why it did not run.
 type Stop = (i32, String);
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -72,6 +83,9 @@ fn start(dir: &Path) -> Result<(), String> {
     {
         return Err("systemd is not running here; see `runner` in nedryd.yaml".into());
     }
+    let signed = config.signed_view()?.is_some();
+    // If it was cut in the middle of a change.
+    config::finish_policy(dir)?;
     // A broken file stops the start, instead of the first request.
     config::policy(dir)?;
     config::approvers(dir)?;
@@ -90,15 +104,23 @@ fn start(dir: &Path) -> Result<(), String> {
 
     let notifier = Notifier::new(config.notify_socket.clone());
     let trusted = Trusted { dir: dir.to_owned(), origin: config.origin.clone(), hub_name: config.hub_name.clone() };
-    let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default(), view });
-    for (name, uid) in requesters {
-        let listener =
-            listen(&run_dir.join("r").join(format!("{name}.sock")), uid).map_err(|e| format!("socket of {name}: {e}"))?;
-        let daemon = daemon.clone();
-        std::thread::spawn(move || daemon.accept(&listener, &Requester { uid, name }));
-    }
+    let daemon = Arc::new(Daemon {
+        dir: dir.to_owned(),
+        config,
+        notifier,
+        hub: hub.clone(),
+        limiter: Limiter::default(),
+        view,
+        rules: RwLock::default(),
+        proposing: AtomicBool::default(),
+        sockets: Mutex::default(),
+    });
+    daemon.open_sockets(requesters)?;
     eprintln!("nedryd ready");
-    hub.listen(&trusted);
+    if signed {
+        eprintln!("this host takes new policies from the phone");
+    }
+    hub.listen(&trusted, &daemon);
     Ok(())
 }
 
@@ -129,9 +151,39 @@ impl Cli {
 }
 
 impl Daemon {
-    fn accept(self: &Arc<Self>, listener: &UnixListener, who: &Requester) {
+    /// Each requester has a socket. The ones that are not in the list, or have another account now, lose theirs.
+    pub fn open_sockets(self: &Arc<Self>, wanted: BTreeMap<String, u32>) -> Result<(), String> {
+        let mut sockets = lock(&self.sockets);
+        let path = |name: &str| Path::new(&self.config.run_dir).join("r").join(format!("{name}.sock"));
+        sockets.retain(|name, socket| {
+            let stays = wanted.get(name) == Some(&socket.uid);
+            if !stays {
+                socket.closed.store(true, Ordering::SeqCst);
+                // Wakes it up, so that it sees that it is closed.
+                drop(UnixStream::connect(path(name)));
+                let _ = std::fs::remove_file(path(name));
+            }
+            stays
+        });
+        for (name, uid) in wanted {
+            if sockets.contains_key(&name) {
+                continue;
+            }
+            let listener = listen(&path(&name), uid).map_err(|e| format!("socket of {name}: {e}"))?;
+            let closed = Arc::new(AtomicBool::default());
+            sockets.insert(name.clone(), Socket { uid, closed: closed.clone() });
+            let daemon = self.clone();
+            std::thread::spawn(move || daemon.accept(&listener, &Requester { uid, name }, &closed));
+        }
+        Ok(())
+    }
+
+    fn accept(self: &Arc<Self>, listener: &UnixListener, who: &Requester, closed: &AtomicBool) {
         let open = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming().flatten() {
+            if closed.load(Ordering::SeqCst) {
+                return;
+            }
             // The socket is only readable by that user, and the kernel must say the same.
             let same_user = rustix::net::sockopt::socket_peercred(&stream).is_ok_and(|c| c.uid.as_raw() == who.uid);
             if !same_user || open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
@@ -162,13 +214,22 @@ impl Daemon {
         let _ = stream.shutdown(Shutdown::Both);
     }
 
+    /// The policy, if that account is still the one of that requester: a request may have been waiting since before a change.
+    fn policy_for(&self, who: &Requester) -> Result<Policy, String> {
+        let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
+        if config::requesters(&self.dir)?.get(&who.name) != Some(&who.uid) {
+            return Err("this account is not that requester any more".into());
+        }
+        config::policy(&self.dir)
+    }
+
     fn handle(&self, stream: &UnixStream, cli: &Arc<Cli>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
 
         // Policy first: what it does not allow never reaches the hub or the phone.
-        let policy = config::policy(&self.dir).map_err(refuse)?;
+        let policy = self.policy_for(who).map_err(refuse)?;
         let run_as = ask.run_as.clone().unwrap_or_else(|| "root".into());
         let Decision::Required { rule, approvers } = policy.decide(&who.name, &run_as) else {
             return Err(refuse(format!("the policy does not allow it as {}", run_as.escape_debug())));
@@ -291,7 +352,7 @@ impl Daemon {
         };
         let unavailable = |e| (EXIT_UNAVAILABLE, e);
         let Decision::Required { rule, approvers } =
-            config::policy(&self.dir).map_err(unavailable)?.decide(&who.name, &pending.request().run_as)
+            self.policy_for(who).map_err(unavailable)?.decide(&who.name, &pending.request().run_as)
         else {
             return Err((EXIT_REFUSED, "the policy does not allow it any more".into()));
         };

@@ -76,6 +76,10 @@ button { min-height: 56px; border-radius: 10px; font: 700 1.3rem var(--sign); cu
 .go { background: var(--go); color: var(--go-ink); }
 .no { background: transparent; color: var(--bad); border-color: currentColor; }
 a.button:not(.go) { color: inherit; }
+a.button.no { border: 2px solid currentColor; }
+.status pre { font-weight: 400; overflow-x: auto; white-space: pre; }
+textarea + .small { margin-top: .6rem; }
+.small + a.button { margin-top: .6rem; }
 a.button { display: grid; place-items: center; min-height: 56px; padding: 0 1rem; border-radius: 10px; font: 700 1.3rem var(--sign); text-decoration: none; text-align: center; }
 .first { margin-bottom: 1.5rem; }
 .more { display: inline-block; padding: .8rem 0; color: inherit; font-weight: 600; }
@@ -108,6 +112,15 @@ button:disabled { opacity: .5; cursor: default; }
 .recent .broke .state::before { background: #000; box-shadow: 0 0 0 1.5px var(--soft); }
 .recent .late .state::before { background: #fff; box-shadow: 0 0 0 1.5px var(--soft); }
 .recent .cmd { font-size: .9rem; -webkit-line-clamp: 1; }
+
+.serious { font-weight: 700; }
+.losses { list-style: none; } .losses li + li { margin-top: .4rem; }
+.warn li, .losses li { overflow-wrap: anywhere; }
+.warn.gains ul { font-weight: 400; }
+.warn + section { margin-top: 1.25rem; }
+/* 16px or more, or a phone zooms in when somebody writes. */
+textarea { display: block; width: 100%; margin-top: .6rem; padding: .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: 16px/1.45 var(--mono); resize: vertical; }
+textarea:focus-visible { outline: 3px solid var(--ink); outline-offset: 1px; }
 
 .row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .5rem; }
 .switch { flex: none; width: 56px; min-height: 34px; padding: 0; border: 0; border-radius: 17px; background: var(--soft); position: relative; }

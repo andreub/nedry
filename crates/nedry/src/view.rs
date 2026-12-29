@@ -7,7 +7,8 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nedry_core::{PendingRequest, Request, unb64};
+use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, unb64};
+use nedry_policy::{Change, What};
 
 /// Folder of the pages. Without one, nothing is written.
 pub struct View {
@@ -17,6 +18,12 @@ pub struct View {
 /// The page of one request. It is removed when it is dropped, so it exists exactly while the request waits.
 #[must_use]
 pub struct Shown(Option<PathBuf>);
+
+impl Shown {
+    pub fn is_there(&self) -> bool {
+        self.0.is_some()
+    }
+}
 
 impl Drop for Shown {
     fn drop(&mut self) {
@@ -61,14 +68,22 @@ impl View {
 
     /// Writes the page of a pending request. A failure is logged and does not stop the request.
     pub fn show(&self, pending: &PendingRequest, code: &str) -> Shown {
+        self.put(&pending.request().id, || page(pending.request(), code))
+    }
+
+    /// The same for a new policy.
+    pub fn show_policy(&self, pending: &PendingPolicy, code: &str) -> Shown {
+        self.put(&pending.change().id, || policy_page(pending.change(), code))
+    }
+
+    fn put(&self, id: &str, page: impl FnOnce() -> String) -> Shown {
         let Some(dir) = &self.dir else { return Shown(None) };
-        let id = &pending.request().id;
         if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             eprintln!("nedryd: view: the request id cannot be a file name");
             return Shown(None);
         }
         let path = dir.join(format!("{id}.html"));
-        match write(&path, &page(pending.request(), code)) {
+        match write(&path, &page()) {
             Ok(()) => Shown(Some(path)),
             Err(e) => {
                 eprintln!("nedryd: view: {}: {e}", path.display());
@@ -107,10 +122,9 @@ pre { margin: .3rem 0 .8rem; padding: .5rem; border: 1px solid; border-radius: 4
 .small { font-size: .85em; opacity: .75; }
 ";
 
-/// The page of a request, complete: nothing is cut, and nothing links or runs. Everything that the requester sent is
-/// untrusted, so each value goes through `text`.
-fn page(r: &Request, code: &str) -> String {
-    let title = format!("{}: compare with Nedry / compara con Nedry", text(&r.host, ""));
+/// Everything before the first row.
+fn start(host: &str) -> String {
+    let title = format!("{}: compare with Nedry / compara con Nedry", text(host, ""));
     let mut html = String::from(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
@@ -118,6 +132,48 @@ fn page(r: &Request, code: &str) -> String {
          <meta name=\"robots\" content=\"noindex\">\n",
     );
     html.push_str(&format!("<title>{title}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<h1>{title}</h1>\n<dl>\n"));
+    html
+}
+
+/// The page of a new policy: first what changes, because that is what has to be compared.
+fn policy_page(p: &PolicyChange, code: &str) -> String {
+    let mut html = start(&p.host);
+    row(&mut html, "Host / Host", &text(&p.host, ""));
+    row(&mut html, "Code / Código", &text(code, ""));
+    row(&mut html, "Asks for / Pide", "a new policy for this host / una política nueva para este servidor");
+    let changes: Vec<Change> = serde_json::from_value(p.changes.clone()).unwrap_or_default();
+    for (gain, label) in [(true, "It would allow / Permitiría"), (false, "It would take away / Quitaría")] {
+        let lines: String = changes.iter().filter(|c| c.gain == gain).map(|c| format!("<li>{}</li>", what(&c.what))).collect();
+        row(&mut html, label, &if lines.is_empty() { "nothing / nada".into() } else { format!("<ul>{lines}</ul>") });
+    }
+    for (name, content) in [("policy.yaml", &p.policy), ("requesters.yaml", &p.requesters)] {
+        row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
+    }
+    row(&mut html, "Expires / Caduca", &utc(p.expires_at));
+    html.push_str("</dl>\n</body>\n</html>\n");
+    html
+}
+
+fn what(what: &What) -> String {
+    let b = |value: &str| format!("<b>{}</b>", text(value, ""));
+    match what {
+        What::Requester { name } => format!("{0}: has rules / tiene reglas", b(name)),
+        What::RunAs { requester, user } => {
+            format!("{}: ask to run anything as / pedir ejecutar cualquier cosa como {}", b(requester), b(user))
+        }
+        What::Account { requester, account } => {
+            format!("{}: used by the account / lo usa la cuenta {}", b(requester), b(account))
+        }
+        What::Approver { requester, user, approver } => {
+            format!("{}: approve what / aprobar lo que {} asks as / pide como {}", b(approver), b(requester), b(user))
+        }
+    }
+}
+
+/// The page of a request, complete: nothing is cut, and nothing links or runs. Everything that the requester sent is
+/// untrusted, so each value goes through `text`.
+fn page(r: &Request, code: &str) -> String {
+    let mut html = start(&r.host);
     row(&mut html, "Host / Host", &text(&r.host, ""));
     row(&mut html, "Code / Código", &text(code, ""));
     row(&mut html, "Requester / Solicitante", &format!("{} (uid {})", text(&r.requester.name, ""), r.requester.uid));

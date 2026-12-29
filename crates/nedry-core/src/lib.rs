@@ -20,6 +20,8 @@ pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
 pub const ORDER_SECONDS: u64 = 300;
 pub const REQUEST_SECONDS: u64 = 300;
 pub const POLICY_SECONDS: u64 = 600;
+/// Of each of the two files of a policy that comes from the hub.
+pub const MAX_POLICY_BYTES: usize = 16 * 1024;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_STEPS: usize = 20;
@@ -69,7 +71,16 @@ pub fn challenge(context: &[u8], bytes: &[u8]) -> Vec<u8> {
 
 /// Short code to tell requests apart. Not a security check.
 pub fn code(request_bytes: &[u8]) -> String {
-    hex(&challenge(APPROVE_CONTEXT, request_bytes)).chars().take(8).collect()
+    code_in(APPROVE_CONTEXT, request_bytes)
+}
+
+/// The same for a new policy.
+pub fn policy_code(change_bytes: &[u8]) -> String {
+    code_in(POLICY_CONTEXT, change_bytes)
+}
+
+fn code_in(context: &[u8], bytes: &[u8]) -> String {
+    hex(&challenge(context, bytes)).chars().take(8).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +296,8 @@ pub struct PolicyChange {
     pub requesters: String,
     /// What each requester gains and loses, as the host sees it.
     pub changes: serde_json::Value,
+    /// Where this host shows the same, without the hub.
+    pub view: String,
     pub created_at: u64,
     pub expires_at: u64,
 }
@@ -310,8 +323,12 @@ impl PendingPolicy {
         active: (&str, &str),
         new: (&str, &str),
         changes: &impl Serialize,
+        view: &str,
         now: u64,
     ) -> Result<PendingPolicy, String> {
+        if new.0.len().max(new.1.len()) > MAX_POLICY_BYTES {
+            return Err("the policy is too long to be reviewed".into());
+        }
         let change = PolicyChange {
             v: 1,
             id: random_id().ok_or("no randomness available")?,
@@ -320,6 +337,7 @@ impl PendingPolicy {
             policy: new.0.to_owned(),
             requesters: new.1.to_owned(),
             changes: serde_json::to_value(changes).map_err(|e| e.to_string())?,
+            view: view.to_owned(),
             created_at: now,
             expires_at: now.saturating_add(POLICY_SECONDS),
         };
@@ -499,10 +517,43 @@ impl HostRemoval {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HubMessage {
-    Assertion { id: String, assertion: Assertion },
-    Denied { id: String },
-    Forget { removal: Box<Removal> },
-    Trust { endorsement: Box<Endorsement> },
+    Assertion {
+        id: String,
+        assertion: Assertion,
+    },
+    Denied {
+        id: String,
+    },
+    Forget {
+        removal: Box<Removal>,
+    },
+    Trust {
+        endorsement: Box<Endorsement>,
+    },
+    /// Somebody wants another policy for this host. It is only a proposal: the host makes its own request from it.
+    Propose {
+        id: String,
+        policy: String,
+        requesters: String,
+    },
+}
+
+/// The policy of a host, as it tells the hub: only to show it and to start the next one from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivePolicy {
+    /// It takes new ones from the phone.
+    pub signed: bool,
+    pub policy: String,
+    pub requesters: String,
+}
+
+/// Why a host did not make a request from a proposal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRefused {
+    pub id: String,
+    pub why: String,
 }
 
 /// What the daemon sends to the CLI, one JSON object per line.

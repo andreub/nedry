@@ -362,7 +362,7 @@ mod tests {
     const NEW: (&str, &str) = ("version: 1\nrules: [x]\n", "bot: {user: bot}\n");
 
     fn proposal(host: &str) -> PendingPolicy {
-        PendingPolicy::new(host, ACTIVE, NEW, &["bot can now ask"], 1000).unwrap()
+        PendingPolicy::new(host, ACTIVE, NEW, &["bot can now ask"], "", 1000).unwrap()
     }
 
     #[test]
@@ -413,7 +413,7 @@ mod tests {
         assert_ne!(hash("a", "b"), hash("b", "a"));
         assert_eq!(hash("a", "b"), hash("a", "b"));
         let long = "x".repeat(300 * 1024);
-        assert!(PendingPolicy::new("host-a", ACTIVE, (&long, ""), &(), 0).is_err());
+        assert!(PendingPolicy::new("host-a", ACTIVE, (&long, ""), &(), "", 0).is_err());
     }
 
     #[test]

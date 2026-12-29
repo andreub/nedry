@@ -210,6 +210,7 @@ export function hostList(hosts, passkeys, again) {
     if (on.length) row.append(small(`${T.approvesHere} `, ...names(on.map((p) => p.device))));
     if (nobody) row.append(small(T.nobodyHow), el('code', { class: 'command' }, 'sudo nedry approver add admin'));
     else if (h.passkeys && !h.passkeys.some((id) => here.has(id))) row.append(small(T.otherHub));
+    if (h.policy) row.append(el('a', { class: 'button no plain', href: `/policy/${encodeURIComponent(h.name)}` }, T.policy));
     if (ids.length) row.append(...twice(T.removeHost, T.removeHostSure, T.removeHostMeans, async () => {
       const at = now();
       await checked(await post('/api/v1/hosts/remove', { host: h.name, at, by: await proof('nedry/v1/remove-host', [h.name, at], ids, passkeys) }));
