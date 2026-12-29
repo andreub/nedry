@@ -417,8 +417,17 @@ A command may return the same numbers, so the CLI also prints the reason on stde
 
 - **`sudo` shim**: `/usr/local/lib/nedry/shims/sudo`, first in the requester's `PATH`, translates `sudo CMD` into `nedry run -- CMD`, and `sudo -u USER CMD` into `nedry run --as USER -- CMD`. Options it does not
   support fail with a clear message. It is a convenience, not a control: the real `sudo` still refuses the requester.
-- **Instructions for AI requesters**: always give a reason, group related steps, never put secrets in arguments, do not retry after a denial, and allow
-  the tool call to wait 10 minutes.
+- **Instructions for AI requesters**: `nedry skill`, below.
+
+### Teaching AI requesters
+
+`nedry skill setup`, run as the user of the agent, installs a skill in the agents that it finds: Claude Code (`CLAUDE_CONFIG_DIR` or `~/.claude`), Codex (`CODEX_HOME` or `~/.codex`) and the shared `~/.agents`. `status`, `remove` and `show` complete it.
+
+- **What it installs is a stub** that only says to run `nedry skill show`. The guide is inside the program, so updating Nedry updates it, and its exit codes and times come from the same constants as the program.
+- **The guide**: when to ask and when not, a reason for somebody who does not see the conversation, steps joined in one request, no secrets, a call that can wait for the whole life of the request, and to **stop after a denial**.
+- **It only touches its own.** A skill with that name that Nedry did not install, or a link, is left alone without `--force`; with it, the link is replaced and not what it points to.
+- **It refuses root**, because root would write in a folder that the agent controls. `nedry install` only prints the command to run.
+- **It is help, not protection.** An agent can ignore it: what limits it is the policy and the approval.
 
 ### Asking for another host
 
