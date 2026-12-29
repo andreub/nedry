@@ -1,0 +1,66 @@
+// How to press Approve for a command as root, so that nobody approves out of habit. It is a brake for the person, not a
+// security check: the passkey is always asked for after it.
+import { T } from './texts.js';
+import { el, section, small } from './ui.js';
+
+const WAYS = ['hold', 'twice', 'once'], HOLD = 1000, TOO_SOON = 400, FORGET = 6000;
+
+/** On this device. Without it, or with something else in it, the button has to be held. */
+export function way() {
+  try { const kept = localStorage.getItem('confirm'); return WAYS.includes(kept) ? kept : 'hold'; } catch { return 'hold'; }
+}
+
+export function choice() {
+  const now = way();
+  const option = (w) => {
+    const input = el('input', { type: 'radio', name: 'confirm', value: w });
+    input.checked = w === now;
+    input.onchange = () => { try { localStorage.setItem('confirm', w); } catch { /* It stays as it was. */ } };
+    return el('label', { class: 'card row' }, el('span', {}, T.ways[w]), input);
+  };
+  return section(T.confirmRoot, el('div', { class: 'ways', role: 'radiogroup', 'aria-label': T.confirmRoot }, ...WAYS.map(option)), small(T.confirmWhat));
+}
+
+/** Calls `go` when the button was pressed in the chosen way. `say` tells the person what is missing. */
+export function confirmed(button, how, say, go) {
+  if (how === 'once') { button.onclick = go; return; }
+  const name = el('span', {}, T.approve), hint = el('small', {}, how === 'hold' ? T.holdIt : T.pressTwice);
+  button.replaceChildren(name, hint);
+
+  let first = 0, forget;
+  const calm = () => { first = 0; clearTimeout(forget); button.classList.remove('sure'); name.textContent = T.approve; say(''); };
+  const twice = () => {
+    if (first && performance.now() - first < TOO_SOON) return; // The same double tap.
+    if (first) { calm(); go(); return; }
+    first = performance.now();
+    button.classList.add('sure');
+    name.textContent = T.sure;
+    say(T.again);
+    forget = setTimeout(calm, FORGET);
+  };
+  if (how === 'twice') { button.onclick = twice; return; }
+
+  // The browser only opens the passkey after a gesture has ended, so it is when the finger is lifted, and not at the second.
+  let since = 0, full;
+  const release = () => { since = 0; clearTimeout(full); button.classList.remove('holding', 'full'); name.textContent = T.approve; hint.textContent = T.holdIt; };
+  button.classList.add('hold');
+  button.onpointerdown = (e) => {
+    if (button.disabled || !e.isPrimary || e.button) return;
+    say('');
+    since = performance.now();
+    button.classList.add('holding');
+    full = setTimeout(() => { button.classList.add('full'); name.textContent = T.letGo; hint.textContent = ''; }, HOLD);
+  };
+  button.onpointerup = (e) => {
+    if (!since) return;
+    const long = performance.now() - since >= HOLD, box = button.getBoundingClientRect();
+    const inside = e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+    release();
+    if (long && inside && !button.disabled) go(); else say(long ? '' : T.holdMore);
+  };
+  // Something of the phone, such as a call, took the finger away.
+  button.onpointercancel = release;
+  button.oncontextmenu = (e) => e.preventDefault();
+  // A keyboard, or a program for people who cannot see or hold, only sends a click: then it is twice.
+  button.onclick = (e) => { if (e.detail === 0) twice(); };
+}

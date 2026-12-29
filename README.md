@@ -43,7 +43,7 @@ demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of your
 demo/demo.sh down      # removes everything
 ```
 
-The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
+The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed. The settings also say how to approve commands as root: hold the button for a second (the default), press it twice, or once.
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
 

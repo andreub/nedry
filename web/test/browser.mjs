@@ -24,7 +24,21 @@ await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2
 
 const operations = {
   goto: async ({ url }) => { const r = await page.goto(url); await page.waitForSelector('h1'); return { status: r.status(), bytes: (await r.buffer()).length }; },
-  click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
+  click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); 
+    // The button for root is held, like a person does. `tap` presses it for a moment.
+    await page.click(at, { delay: (await page.$eval(at, (e) => e.classList.contains('hold'))) ? 1150 : 0 }); },
+  tap: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
+  // With a finger: `away` lifts it outside of the button.
+  finger: async ({ at, ms, away }) => {
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.touchscreen.touchStart(x, y);
+    await new Promise((r) => setTimeout(r, ms));
+    if (away) await page.touchscreen.touchMove(x, y - 200);
+    await page.touchscreen.touchEnd();
+  },
+  key: async ({ at, key }) => { await page.focus(at); await page.keyboard.press(key); },
+  wait: async ({ ms }) => { await new Promise((r) => setTimeout(r, ms)); },
+  phaseNow: async () => page.evaluate(() => document.body.dataset.phase),
   fill: async ({ at, text }) => { await page.waitForSelector(at, { timeout: 5000 }); await page.$eval(at, (e, t) => { e.value = t; e.dispatchEvent(new Event('input')); }, text); },
   value: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.value); },
   attribute: async ({ at, name }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e, n) => e.getAttribute(n), name); },

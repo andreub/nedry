@@ -21,6 +21,7 @@ To explore it: `demo/demo.sh tour 0.3`.
 - The messages are for any phone: they no longer send Android users to the iCloud Keychain. An Android phone that has nowhere to save the passkey is told what to check.
 - `nedry --help` has groups, and every command has its own `--help`.
 
+- **Approving a command as root takes more than a tap**, so that nobody does it out of habit: you press and hold the button for a second. In the settings of each device you can change it to pressing twice, or once as before.
 - Deny and Approve have the same size, the reason is next to the command, and the warning about files that can still change says which ones.
 - A finished request shows its exit code.
 - How to run a hub, and the files of a host ready to copy, in `examples`.

@@ -1,5 +1,6 @@
 // The buttons of a request, and what happened with it. The same for a command and for a new policy.
 import { T } from './texts.js';
+import { confirmed, way } from './confirm.js';
 import { NoPrf, sign } from './sign.js';
 import { TONE, card, el, follow, post } from './ui.js';
 
@@ -41,12 +42,13 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
       say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : T.failedSend, 'bad');
     }
   };
-  approve.onclick = () => send(async () => {
+  // A new policy already shows what it gives and takes, and asks to compare it: one tap.
+  confirmed(approve, request.run_as === 'root' && request.steps ? way() : 'once', say, () => send(async () => {
     say(T.signing);
     const { assertion } = await sign(context, bytes, data.credentials);
     say(T.sending);
     return post(`/api/v1/requests/${request.id}/assertion`, assertion);
-  });
+  }));
   deny.onclick = () => send(() => post(`/api/v1/requests/${request.id}/deny`));
 
   // Only for display: the host decides with its own clock.

@@ -105,6 +105,75 @@ fn an_android_phone_without_a_place_for_the_passkey_gets_help() {
     assert_eq!(b.act(json!({ "op": "hidden", "at": ".help" })), true);
 }
 
+/// The brake for commands as root: held by default, and each device can change it.
+#[test]
+#[ignore = "needs the browser image"]
+fn approving_root_takes_more_than_a_tap() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    let go = "button.go";
+    let open = |b: &mut Browser, args: &[&str]| {
+        let asked = w.ask("host-a", args);
+        b.open(&format!("/r/{}", asked.id));
+        b.phase("pending");
+        asked
+    };
+    let still = |b: &mut Browser| {
+        b.act(json!({ "op": "wait", "ms": 300 }));
+        assert_eq!(b.act(json!({ "op": "phaseNow" })), "pending");
+    };
+
+    // Held: a tap, or lifting the finger outside, does nothing.
+    let asked = open(&mut b, &["--", "true"]);
+    assert!(b.text(go).contains("mantén pulsado"));
+    b.act(json!({ "op": "tap", "at": go }));
+    b.act(json!({ "op": "status", "has": "Mantenlo pulsado un segundo" }));
+    b.act(json!({ "op": "finger", "at": go, "ms": 500 }));
+    still(&mut b);
+    b.act(json!({ "op": "finger", "at": go, "ms": 1200, "away": true }));
+    still(&mut b);
+    b.shot("C-hold");
+    b.act(json!({ "op": "finger", "at": go, "ms": 1200 }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    // Whoever uses the keyboard presses twice.
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "key", "at": go, "key": "Enter" }));
+    still(&mut b);
+    b.act(json!({ "op": "wait", "ms": 200 }));
+    b.act(json!({ "op": "key", "at": go, "key": "Enter" }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    // Only root has the brake.
+    let asked = open(&mut b, &["--as", "www-data", "--dir", "/", "--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+
+    b.open("/settings");
+    b.shot("C-settings");
+    b.act(json!({ "op": "tap", "at": "input[value=twice]" }));
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.act(json!({ "op": "tap", "at": go }));
+    still(&mut b);
+    b.act(json!({ "op": "status", "has": "Pulsa otra vez" }));
+    b.shot("C-twice");
+    b.act(json!({ "op": "wait", "ms": 400 }));
+    b.act(json!({ "op": "tap", "at": go }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+
+    b.open("/settings");
+    b.act(json!({ "op": "tap", "at": "input[value=once]" }));
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    b.no_problems();
+}
+
 #[test]
 #[ignore = "needs node"]
 fn no_message_is_only_for_apple() {

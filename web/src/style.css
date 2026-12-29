@@ -77,6 +77,13 @@ pre { font-size: .85rem; padding: .8rem 0; }
 .answer { grid-template-columns: 1fr 1fr; }
 .answer .go { background: #1a6546; color: #fff; }
 .answer .no { background: #a8231b; color: #fff; border-color: transparent; }
+button small { display: block; font: 500 .85rem/1.2 var(--sign); }
+/* The colour fills the button while it is held. */
+.hold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; background: linear-gradient(#2f9e6e, #2f9e6e) no-repeat left / 0 100% #1a6546 !important; }
+.hold.holding { background-size: 100% 100% !important; transition: background-size 1s linear; }
+.sure { outline: 3px solid var(--ink); outline-offset: 2px; }
+.ways label { display: flex; justify-content: space-between; align-items: center; min-height: 48px; cursor: pointer; } .ways label + label { margin-top: .4rem; }
+.ways input { flex: none; width: 1.4rem; height: 1.4rem; margin: 0; accent-color: var(--good); }
 button { min-height: 56px; border-radius: 10px; font: 700 1.3rem var(--sign); cursor: pointer; border: 2px solid transparent; }
 .go { background: var(--go); color: var(--go-ink); }
 .no { background: transparent; color: var(--bad); border-color: currentColor; }

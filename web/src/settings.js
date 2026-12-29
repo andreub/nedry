@@ -1,5 +1,6 @@
 // The settings: notifications of this device, the hosts and the passkeys.
 import { T } from './texts.js';
+import { choice } from './confirm.js';
 import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
 import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
@@ -81,7 +82,7 @@ export async function settingsPage(app, data) {
     document.querySelector('.gone').textContent = message;
   }
   let shown = lists();
-  app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), ...shown,
+  app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), choice(), ...shown,
     section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))),
     // The AGPL asks to offer the source to whoever uses this over the network. Whoever changes Nedry points it to their own.
     el('p', { class: 'small source' }, `${T.freeSoftware} `, el('a', { href: 'https://github.com/andreub/nedry', rel: 'noreferrer' }, T.source)));

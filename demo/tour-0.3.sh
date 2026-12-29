@@ -50,6 +50,7 @@ enter
 
 step "3/6  The host shows its own page of each request"
 echo "Open both pages and compare them. If they were different, the hub would be lying."
+echo "To approve it, press and hold the button for a second. The settings let you change that."
 (
   tries=0
   while [ $tries -lt 100 ]; do
