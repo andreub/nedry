@@ -1,12 +1,12 @@
 #!/bin/sh
-# Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes it.
+# Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
 #   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, lock, GitHub without asking…
 #   demo/demo.sh up             only start or update it, keeping the hosts and the passkeys
 #   demo/demo.sh ask HOST CMD…  ask as the user "bot" on host-a or host-b
 #   demo/demo.sh new HOST       a new host, that you add from the phone with the passkey
 #   demo/demo.sh telegram       also get the links in Telegram, with a bot of yours
-#   demo/demo.sh down           remove everything, including the Tailscale node
+#   demo/demo.sh down           remove everything here, and sign the Tailscale node out (you delete it from your list)
 set -eu
 cd "$(dirname "$0")/.."
 ts() { docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock "$@"; }
@@ -185,6 +185,9 @@ case "${1:-}" in
     docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data nedry-demo-view >/dev/null 2>&1 || true
     docker network rm nedry-demo >/dev/null 2>&1 || true
     docker image rm nedry-demo nedry-demo-git >/dev/null 2>&1 || true
-    echo "Removed. Delete the passkey for nedry-demo from your phone." ;;
+    echo "Removed from this machine. Two things are left for you:"
+    echo "  1. Delete the node nedry-demo in https://login.tailscale.com/admin/machines"
+    echo "     It is signed out and cannot connect, but it stays in the list and keeps the name."
+    echo "  2. Delete the passkey for nedry-demo from your phone." ;;
   *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

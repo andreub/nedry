@@ -40,7 +40,7 @@ demo/demo.sh tour      # about 5 minutes: it guides you step by step
 demo/demo.sh tour 0.3  # what is new in 0.3, step by step
 demo/demo.sh up        # update it later, keeping your hosts and passkeys
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
-demo/demo.sh down      # removes everything
+demo/demo.sh down      # removes everything here, and says what to delete in Tailscale and on your phone
 ```
 
 The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed. The settings also say how to approve dangerous commands (as root, or with a serious warning): hold the button for a second (the default), press it twice, or once.

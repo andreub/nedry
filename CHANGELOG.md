@@ -23,6 +23,7 @@ To explore it: `demo/demo.sh tour 0.3`.
 
 - **Approving a dangerous command takes more than a tap**: the ones that run as root or have a serious warning. You press and hold the button for a second. In the settings of each device you can change it to pressing twice, or once as before.
 - Deny and Approve have the same size, the reason is next to the command, and the warning about files that can still change says which ones.
+- `demo/demo.sh down` says that the Tailscale node has to be deleted by hand.
 - A finished request shows its exit code.
 - How to run a hub, and the files of a host ready to copy, in `examples`.
 - Clearer messages: for a user who may not ask, and for a hub that does not answer while a host is being installed. A notifier that is off is said once in the log, and not for every request.
