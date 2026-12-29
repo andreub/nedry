@@ -16,6 +16,8 @@ jobs:
           persist-credentials: false
       - name: The tag is the version in Cargo.toml
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - name: The changelog says what is new, with its date
+        run: ./changelog.sh "${GITHUB_REF_NAME#v}" > /dev/null
       - name: Tests
         run: |
           web/build.sh --check
@@ -31,3 +33,19 @@ jobs:
           repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target hub -t "$repo-hub:${GITHUB_REF_NAME#v}" --push .
           docker buildx build --provenance=false --build-arg "NEDRY_COMMIT=$commit" --platform linux/amd64,linux/arm64 --target host -t "$repo-host:${GITHUB_REF_NAME#v}" --push .
+  # The section of the changelog, as a release of GitHub. Only this job can write in the repository.
+  notes:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./changelog.sh "${GITHUB_REF_NAME#v}" > /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nedry ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md

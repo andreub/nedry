@@ -22,7 +22,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 - [x] `nedry install`, `verify`, `uninstall`, and a new host added from the phone with a QR code
 - [x] One passkey for every host, created, replaced and removed from the settings
 - [x] Telegram and webhook notifications, optional
-- [ ] Release 0.2.0
+- [x] Release 0.2.0
 - [ ] First approval and first denial on a real host
 - [x] `nedry skill`: agents know how to ask ([#16](https://github.com/andreub/nedry/issues/16))
 

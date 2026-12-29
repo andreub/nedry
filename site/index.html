@@ -55,6 +55,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copy" data-done="copied">copy</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guided, about 5 minutes</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.3  <span class="k"># what is new</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># removes everything</span>
 </span></code></pre>
       </div>
@@ -179,7 +180,7 @@
         <dt>it cannot</dt>
         <dd>forge an approval. The host checks both signatures against its own copy of the request and against the keys it has pinned. A hub that steals the ML-DSA key still cannot forge one, because the ES256 signature holds.</dd>
         <dt>still possible</dt>
-        <dd>a requester and the hub together can show a harmless page for a harmful request. This is a residual risk. The second view is meant to catch it, and it is not in the prototype yet.</dd>
+        <dd>a requester and the hub together can show a harmless page for a harmful request. This is a residual risk. To catch it, each host can show its own page of the request: compare both before you sign anything serious.</dd>
       </dl>
     </div>
 
@@ -228,6 +229,7 @@
   <aside>
     <h2 id="h-policy">the policy</h2>
     <p>The policy says what each requester may ask for. Without a matching rule, the request is refused and nobody is asked.</p>
+    <p>You can change it from the phone. The host tells you what each requester would gain and lose, and only takes it with your signature.</p>
   </aside>
   <div class="main">
     <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
@@ -262,12 +264,15 @@
       <li>The host checks both signatures against its own copy of the request.</li>
       <li>A script runs as the copy that you approved, even if somebody changes the file later.</li>
       <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
+      <li>The policy is changed from the phone, and signed. The hub cannot change it alone.</li>
+      <li>An agent reads the private GitHub repositories that you choose without asking, and never has the key.</li>
+      <li><code>nedry lock</code> refuses everything at once.</li>
+      <li><code>nedry skill</code> teaches Claude Code and other agents how to ask.</li>
     </ul>
     <h3 class="subhead">not yet</h3>
     <ul class="list">
       <li>A security audit by somebody else.</li>
-      <li>The second view: a page served by the host itself, to compare what the hub shows you.</li>
-      <li>Reading and pushing to git with credentials that only Nedry has.</li>
+      <li>Pushing to git with your approval, with a key that only Nedry has.</li>
     </ul>
   </div>
 </section>
@@ -276,7 +281,7 @@
 
 <footer class="site-foot wrap">
   <p>Free software, AGPL-3.0-or-later. Copyright (C) 2026 <a href="https://github.com/andreub">andreub</a>.</p>
-  <p class="foot-links"><a href="https://github.com/andreub/nedry">source code</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licence</a></p>
+  <p class="foot-links"><a href="https://github.com/andreub/nedry">source code</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> <a href="https://github.com/andreub/nedry/blob/main/CHANGELOG.md">changelog</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licence</a></p>
 </footer>
 
 <script type="application/json" id="sim-data">

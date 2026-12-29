@@ -55,6 +55,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copiar" data-done="copiado">copiar</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guiado, unos 5 minutos</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.3  <span class="k"># lo nuevo</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># lo borra todo</span>
 </span></code></pre>
       </div>
@@ -179,7 +180,7 @@
         <dt>no puede</dt>
         <dd>falsificar una aprobación. El host comprueba las dos firmas contra su propia copia de la petición y contra las claves que tiene fijadas. Un hub que roba la clave ML-DSA tampoco puede falsificarla, porque la firma ES256 se mantiene.</dd>
         <dt>sigue siendo posible</dt>
-        <dd>quien pide y el hub juntos pueden mostrar una página inofensiva para una petición peligrosa. Es un riesgo residual. La segunda vista está para detectarlo, y todavía no está en el prototipo.</dd>
+        <dd>quien pide y el hub juntos pueden mostrar una página inofensiva para una petición peligrosa. Es un riesgo residual. Para detectarlo, cada host puede enseñar su propia página de la petición: compáralas antes de firmar algo serio.</dd>
       </dl>
     </div>
 
@@ -228,6 +229,7 @@
   <aside>
     <h2 id="h-policy">la política</h2>
     <p>La política dice qué puede pedir cada solicitante. Sin una regla que coincida, la petición se rechaza sin preguntar a nadie.</p>
+    <p>Puedes cambiarla desde el móvil. El host te dice qué ganaría y qué perdería cada solicitante, y solo la acepta con tu firma.</p>
   </aside>
   <div class="main">
     <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
@@ -262,12 +264,15 @@
       <li>El host comprueba las dos firmas contra su propia copia de la petición.</li>
       <li>Un script se ejecuta tal como lo aprobaste, aunque alguien cambie el fichero después.</li>
       <li>Avisos por push web, Telegram o un webhook, todos opcionales. Ninguno le cuenta el comando a Apple ni a Google.</li>
+      <li>La política se cambia desde el móvil, con tu firma. El hub no puede cambiarla solo.</li>
+      <li>Un agente lee sin preguntar los repositorios privados de GitHub que elijas, y nunca tiene la clave.</li>
+      <li><code>nedry lock</code> lo rechaza todo de golpe.</li>
+      <li><code>nedry skill</code> enseña a pedir permiso a Claude Code y a otros agentes.</li>
     </ul>
     <h3 class="subhead">todavía no</h3>
     <ul class="list">
       <li>Una auditoría de seguridad hecha por otra persona.</li>
-      <li>La segunda vista: una página que sirve el propio host, para comparar lo que te enseña el hub.</li>
-      <li>Leer y subir a git con credenciales que solo tenga Nedry.</li>
+      <li>Subir a git con tu aprobación, con una clave que solo tenga Nedry.</li>
     </ul>
   </div>
 </section>
@@ -276,7 +281,7 @@
 
 <footer class="site-foot wrap">
   <p>Software libre, AGPL-3.0-or-later. Copyright (C) 2026 <a href="https://github.com/andreub">andreub</a>.</p>
-  <p class="foot-links"><a href="https://github.com/andreub/nedry">código fuente</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">documento de diseño (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licencia</a></p>
+  <p class="foot-links"><a href="https://github.com/andreub/nedry">código fuente</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">documento de diseño (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/CHANGELOG.md">cambios (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licencia</a></p>
 </footer>
 
 <script type="application/json" id="sim-data">

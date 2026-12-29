@@ -1,0 +1,45 @@
+# Changelog
+
+What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
+
+## 0.3.0 (not published yet)
+
+To explore it: `demo/demo.sh tour 0.3`.
+
+### New
+
+- **Change the policy from the phone.** You edit it on the page of the hub, the host works out what each requester would gain and lose, and you sign it. The hub cannot change it alone. It is off until you turn it on, on each host.
+- **Each host shows its own page of a request**, to compare it with the one of the hub.
+- **Read private GitHub repositories without asking.** `git clone` and `git pull` work as always for the repositories in the policy. The requester never has the key, and cannot push with it.
+- **Stop everything at once** with `nedry lock`, or only one requester.
+- **`nedry status` and `nedry whoami`**: if Nedry works here, what is waiting, and what this user may ask for.
+- `nedry policy show`, `check` and `set`, to do the same by hand, and `nedry version`.
+
+### Better
+
+- The hub and the hosts know if their versions work together, and say what to update. The settings show the version of each host.
+- `nedry --help` has groups, and every command has its own `--help`.
+
+### When you update
+
+- A hub with 0.3.0 works with hosts with 0.2.0, and the other way round.
+- `nedry install` creates one more user without privileges, `nedry-ext`, which is the one that reads repositories.
+
+## 0.2.0 (2026-12-29)
+
+### New
+
+- **One passkey for every host.** You create it once, on the page of the hub. A new one goes to all your hosts with one signature of the old one.
+- **Add a host from the phone**, with the QR code that `nedry install` shows. You can remove hosts and passkeys there too, with a signature.
+- **History** of what was approved, denied, failed or expired, with colours, and of the hosts and passkeys that were added.
+- Push notifications when somebody wants to add a host or a passkey.
+- **`nedry skill`** teaches Claude Code and other agents how to ask.
+- Several requests can wait at the same time.
+
+### Better
+
+- Ctrl+C in the terminal cancels the request, also on the phone.
+
+## 0.1.0 (2026-12-28)
+
+The first version: the hub, the hosts, the approval page in English and Spanish with a passkey and two signatures (one of them post-quantum), push notifications, Telegram and webhooks, and `nedry install`, `verify` and `uninstall`.

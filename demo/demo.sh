@@ -1,7 +1,8 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes it.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
-#   demo/demo.sh up             only start or update it, keeping the passkey
+#   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, lock, GitHub without asking…
+#   demo/demo.sh up             only start or update it, keeping the hosts and the passkeys
 #   demo/demo.sh ask HOST CMD…  ask as the user "bot" on host-a or host-b
 #   demo/demo.sh new HOST       a new host, that you add from the phone with the passkey
 #   demo/demo.sh telegram       also get the links in Telegram, with a bot of yours
@@ -13,13 +14,22 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 run_host() {
   host=$1
-  docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
+  old=; if docker inspect "nedry-demo-$host" >/dev/null 2>&1; then
+    old=nedry-demo-old; docker rm -f $old >/dev/null 2>&1 || true
+    docker stop -t 1 "nedry-demo-$host" >/dev/null; docker rename "nedry-demo-$host" $old
+  fi
+  docker create --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -v nedry-demo-view:/view -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
     umask 077; mkdir -p /etc/nedry; cd /etc/nedry
-    printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
-    printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
-    printf "bot:\n  user: bot\n" > requesters.yaml
-    test -s approvers.yaml || echo "{}" > approvers.yaml # a restart keeps the passkeys
+    printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\npolicy: signed\nview_dir: /view/%s\nview_url: https://%s:8443/%s\n" "$HOST" "$NAME" "$NAME" "$HOST" "$NAME" "$HOST" > nedryd.yaml
+    # The rest stays as it was when the demo is updated.
+    test -s policy.yaml || printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
+    test -s requesters.yaml || printf "bot:\n  user: bot\n" > requesters.yaml
+    test -s approvers.yaml || echo "{}" > approvers.yaml
     umask 022; exec nedry daemon' >/dev/null
+  # Its passkeys, its policy and its token go to the new container.
+  [ -z "$old" ] || docker cp -q "$old:/etc/nedry" - | docker cp -q - "nedry-demo-$host:/etc"
+  docker start "nedry-demo-$host" >/dev/null
+  [ -z "$old" ] || docker rm -f $old >/dev/null
 }
 
 ready() {
@@ -55,9 +65,7 @@ start() {
   fi
   name=$(ts status --json --peers=false | sed -n 's/.*"DNSName": "\(.*\)\.",*/\1/p' | head -1)
   say "2/4  Starting the hub, with a certificate for $name (up to a minute)"
-  # A passkey added earlier is kept.
-  keys=$(docker exec nedry-demo-host-a cat /etc/nedry/approvers.yaml 2>/dev/null || true)
-  docker rm -f nedry-demo-hub nedry-demo-host-a nedry-demo-host-b >/dev/null 2>&1 || true
+  docker rm -f nedry-demo-hub nedry-demo-view >/dev/null 2>&1 || true
   docker volume rm nedry-demo-cert >/dev/null 2>&1 || true # from an older demo
   # Every device of the person who allowed this node may see the list of requests.
   viewers=$(ts status --json | awk -F'"' '/^ *"(ID|UserID)":/ {
@@ -65,7 +73,7 @@ start() {
     else if ($2 == "UserID") { gsub(/[^0-9]/, "", $3); if (me == "") me = $3; else if ($3 == me && id != "") printf "%s\"%s\"", (n++ ? ", " : ""), id }
   }')
   printf 'listen: 0.0.0.0:443\ncertificate: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\ndata: /data\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {}\n' "$viewers" |
-    docker run --rm -i -v nedry-demo-config:/config -v nedry-demo-data:/data nedry-demo sh -c 'cat > /config/hub.yaml && chmod 444 /config/hub.yaml && rm -f /data/hosts.json && chown 65532 /data'
+    docker run --rm -i -v nedry-demo-config:/config -v nedry-demo-data:/data nedry-demo sh -c 'cat > /config/hub.yaml && chmod 444 /config/hub.yaml && chown 65532 /data'
   docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
     --security-opt no-new-privileges --memory 64m -v nedry-demo-config:/config:ro \
     -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/config/hub.yaml nedry-demo nedry-hub >/dev/null
@@ -74,17 +82,31 @@ start() {
     tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
     sleep 0.5
   done
-  for host in host-a host-b; do run_host "$host"; done
+  # The page that each host writes for itself, on another port. Nobody can list the folder.
+  docker run -d --name nedry-demo-view --network container:nedry-demo-ts --user 65534 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --memory 32m -v nedry-demo-view:/view:ro nedry-demo busybox httpd -f -p 127.0.0.1:8081 -h /view >/dev/null
+  ts serve --bg --https=8443 http://127.0.0.1:8081 >/dev/null
+  # Also the hosts that were added with `new`.
+  hosts=$(docker ps -a --filter name=^nedry-demo-host- --format '{{.Names}}' | sed 's/^nedry-demo-//' | grep -vx host-git || true)
+  for host in $(printf 'host-a\nhost-b\n%s\n' "$hosts" | sort -u); do run_host "$host"; ready "$host"; done
+  # These two are accepted by hand. `new` does it from the phone, like a real installation.
+  for host in host-a host-b; do accept "$host" "$(docker exec "nedry-demo-$host" nedry host)"; done
+  # A host that was refused before waits a little until it tries again.
   for host in host-a host-b; do
-    ready "$host"
-    # These two are accepted by hand. `new` does it from the phone, like a real installation.
-    code=$(docker exec "nedry-demo-$host" nedry host)
     tries=0
-    until docker exec nedry-demo-hub nedry-hub host accept "$host" "$code" 2>/dev/null; do
-      tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$host"; exit 1; }
+    until docker exec -u bot "nedry-demo-$host" nedry status | grep -q "^hub: connected"; do
+      tries=$((tries + 1)); [ $tries -lt 80 ] || { docker logs "nedry-demo-$host"; exit 1; }
       sleep 0.5
     done
-    case "$keys" in *credential_id*) printf '%s\n' "$keys" | docker exec -i "nedry-demo-$host" sh -c 'cat > /etc/nedry/approvers.yaml' ;; esac
+  done
+}
+
+accept() {
+  tries=0
+  until docker exec nedry-demo-hub nedry-hub host list | grep -q "^accepted  $1 " ||
+    docker exec nedry-demo-hub nedry-hub host accept "$1" "$2" 2>/dev/null; do
+    tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$1"; exit 1; }
+    sleep 0.5
   done
 }
 
@@ -135,6 +157,7 @@ telegram() {
 
 case "${1:-}" in
   tour)
+    [ "${2:-}" != 0.3 ] || { . demo/tour-0.3.sh; exit; }
     start
     say "3/4  Your passkey"
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
@@ -149,6 +172,7 @@ case "${1:-}" in
     say "Your list of requests: https://$name"
     echo "On the iPhone: Share, Add to Home Screen, open it from the icon and turn on notifications."
     say "Try more, for example:"
+    echo "  demo/demo.sh tour 0.3"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
     echo "  demo/demo.sh down" ;;
   up) start; say "Ready: https://$name" ;;
@@ -158,9 +182,9 @@ case "${1:-}" in
   down)
     docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock logout 2>/dev/null || true
     docker ps -aq --filter name=^nedry-demo- | xargs docker rm -f >/dev/null 2>&1 || true
-    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data >/dev/null 2>&1 || true
+    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data nedry-demo-view >/dev/null 2>&1 || true
     docker network rm nedry-demo >/dev/null 2>&1 || true
-    docker image rm nedry-demo >/dev/null 2>&1 || true
+    docker image rm nedry-demo nedry-demo-git >/dev/null 2>&1 || true
     echo "Removed. Delete the passkey for nedry-demo from your phone." ;;
-  *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
