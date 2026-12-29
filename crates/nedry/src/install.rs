@@ -286,6 +286,7 @@ fn install(options: &Options) -> Done {
     let approvers: Vec<_> = policy.approvers().into_iter().collect();
     let name = approvers.first().unwrap_or(&"NAME");
     println!("nedry {version} is installed on {}.", settings.host);
+    println!("To teach an agent how to ask, as its user:  nedry skill setup");
     // With somebody at the terminal, the phone adds this host now.
     if let ([name], true) = (approvers.as_slice(), std::io::stdin().is_terminal()) {
         approver::add(dir, name, false)?;
