@@ -1,15 +1,20 @@
 //! `nedry`: the command line of the requester, and with `nedry daemon` the root broker of a host.
 
+mod admin;
 mod approver;
 mod cli;
 mod config;
 mod daemon;
+mod help;
 mod hub;
 mod install;
 mod limiter;
 mod notifier;
 mod runner;
+mod signed;
 mod skill;
+mod status;
+mod view;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -17,7 +22,10 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
+        Some("help" | "--help" | "-h") => help::main(args.get(1).map(String::as_str)),
+        Some(command) if matches!(args.get(1).map(String::as_str), Some("--help" | "-h")) => help::main(Some(command)),
         Some("daemon") => daemon::main(args.get(1).map_or("/etc/nedry", String::as_str)),
+        Some("policy" | "lock" | "unlock") => admin::main(&args),
         Some("approver") => approver::main(args.get(1..).unwrap_or_default()),
         Some("notify") => notifier::main(args.get(1..).unwrap_or_default()),
         Some("host") => {
@@ -35,9 +43,15 @@ fn main() -> ExitCode {
         }
         Some(order @ ("install" | "verify" | "uninstall")) => install::main(order, args.get(1..).unwrap_or_default()),
         Some("skill") => skill::main(args.get(1..).unwrap_or_default()),
+        Some("version" | "--version" | "-V") => {
+            println!("{}", nedry_core::about("nedry"));
+            0
+        }
+        Some(order @ ("status" | "whoami")) => status::main(order, args.get(1..).unwrap_or_default()),
         Some("run") => cli::run(args.get(1..).unwrap_or_default()),
-        _ => {
-            eprintln!("{}", cli::USAGE);
+        Some(other) => help::unknown(other),
+        None => {
+            eprintln!("{}", help::all());
             2
         }
     };

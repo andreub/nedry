@@ -16,6 +16,11 @@
 <meta property="og:title" content="Nedry: aprueba comandos con privilegios desde tu móvil">
 <meta property="og:description" content="Un prototipo de guardián para comandos con privilegios. Lees el comando exacto en tu móvil y lo apruebas con la cara o el dedo. Solo entonces el host lo ejecuta, una vez.">
 <meta property="og:url" content="https://andreub.github.io/nedry/es/">
+<meta property="og:image" content="https://andreub.github.io/nedry/assets/share-es.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Nedry: aprueba comandos con privilegios desde tu móvil">
+<meta name="twitter:card" content="summary_large_image">
 <meta property="og:locale" content="es_ES">
 <meta property="og:locale:alternate" content="en_US">
 <link rel="icon" href="../assets/nedry-icon.svg" type="image/svg+xml">
@@ -55,6 +60,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copiar" data-done="copiado">copiar</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guiado, unos 5 minutos</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.3  <span class="k"># lo nuevo</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># lo borra todo</span>
 </span></code></pre>
       </div>
@@ -62,19 +68,20 @@
 
     <div role="tabpanel" id="panel-install" aria-labelledby="tab-install" class="tabpanel">
       <h3 class="panel-title">instalar</h3>
-      <p>Para un host Linux con systemd y un hub que ya esté en marcha. Todavía no hay imágenes públicas, así que el programa lo compilas tú. Hazlo en una carpeta donde no pueda escribir ningún otro usuario, porque root ejecuta ese fichero.</p>
+      <p>Para un host Linux con systemd y <a href="https://github.com/andreub/nedry#run-a-hub">un hub que ya esté en marcha</a>. Todavía no hay imágenes públicas, así que el programa lo compilas tú. Hazlo en una carpeta donde no pueda escribir ningún otro usuario, porque root ejecuta ese fichero.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copiar" data-done="copiado">copiar</button></div>
         <pre tabindex="0"><code id="code-install"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">docker</span> build <span class="o">--target</span> host <span class="o">-t</span> nedry-host .
 </span><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create nedry-host /nedry<span class="s">)</span>
 </span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> rm <span class="s">"$id"</span>
+</span><span class="ln"><span class="c">cp</span> <span class="o">-r</span> examples/host my-host  <span class="k"># edita los dos ficheros</span>
 </span><span class="ln"><span class="c">sudo</span> ./nedry install <span class="o">--name</span> my-host <span class="o">\</span>
     <span class="o">--hub</span> nedry.example.com <span class="o">--config</span> my-host/
 </span><span class="ln"><span class="c">sudo</span> nedry verify
 </span></code></pre>
       </div>
-      <p><code>my-host/</code> tiene <code>policy.yaml</code> y <code>requesters.yaml</code>. Sin ellos, el host lo rechaza todo. El <a href="https://github.com/andreub/nedry#readme">README</a> explica el resto (en inglés).</p>
+      <p><code>my-host/</code> tiene <code>policy.yaml</code>, qué se puede pedir, y <code>requesters.yaml</code>, qué usuario Unix lo pide. Ese usuario ya tiene que existir. Sin ellos, el host lo rechaza todo. El <a href="https://github.com/andreub/nedry#readme">README</a> explica el resto (en inglés).</p>
     </div>
   </div>
 
@@ -179,7 +186,7 @@
         <dt>no puede</dt>
         <dd>falsificar una aprobación. El host comprueba las dos firmas contra su propia copia de la petición y contra las claves que tiene fijadas. Un hub que roba la clave ML-DSA tampoco puede falsificarla, porque la firma ES256 se mantiene.</dd>
         <dt>sigue siendo posible</dt>
-        <dd>quien pide y el hub juntos pueden mostrar una página inofensiva para una petición peligrosa. Es un riesgo residual. La segunda vista está para detectarlo, y todavía no está en el prototipo.</dd>
+        <dd>quien pide y el hub juntos pueden mostrar una página inofensiva para una petición peligrosa. Es un riesgo residual. Para detectarlo, cada host puede enseñar su propia página de la petición: compáralas antes de firmar algo serio.</dd>
       </dl>
     </div>
 
@@ -228,6 +235,7 @@
   <aside>
     <h2 id="h-policy">la política</h2>
     <p>La política dice qué puede pedir cada solicitante. Sin una regla que coincida, la petición se rechaza sin preguntar a nadie.</p>
+    <p>Puedes cambiarla desde el móvil. El host te dice qué ganaría y qué perdería cada solicitante, y solo la acepta con tu firma.</p>
   </aside>
   <div class="main">
     <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
@@ -262,12 +270,14 @@
       <li>El host comprueba las dos firmas contra su propia copia de la petición.</li>
       <li>Un script se ejecuta tal como lo aprobaste, aunque alguien cambie el fichero después.</li>
       <li>Avisos por push web, Telegram o un webhook, todos opcionales. Ninguno le cuenta el comando a Apple ni a Google.</li>
+      <li>La política se cambia desde el móvil, con tu firma. El hub no puede cambiarla solo.</li>
+      <li><code>nedry lock</code> lo rechaza todo de golpe.</li>
+      <li><code>nedry skill</code> enseña a pedir permiso a Claude Code y a otros agentes.</li>
     </ul>
     <h3 class="subhead">todavía no</h3>
     <ul class="list">
       <li>Una auditoría de seguridad hecha por otra persona.</li>
-      <li>La segunda vista: una página que sirve el propio host, para comparar lo que te enseña el hub.</li>
-      <li>Leer y subir a git con credenciales que solo tenga Nedry.</li>
+      <li>Subir a git con tu aprobación, con una clave que solo tenga Nedry.</li>
     </ul>
   </div>
 </section>
@@ -276,7 +286,7 @@
 
 <footer class="site-foot wrap">
   <p>Software libre, AGPL-3.0-or-later. Copyright (C) 2026 <a href="https://github.com/andreub">andreub</a>.</p>
-  <p class="foot-links"><a href="https://github.com/andreub/nedry">código fuente</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">documento de diseño (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licencia</a></p>
+  <p class="foot-links"><a href="https://github.com/andreub/nedry">código fuente</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">documento de diseño (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/CHANGELOG.md">cambios (en inglés)</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licencia</a></p>
 </footer>
 
 <script type="application/json" id="sim-data">

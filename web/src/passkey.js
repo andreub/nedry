@@ -18,6 +18,16 @@ function action(label) {
 }
 const checked = async (answer) => { if (!answer.ok) throw new Error(String(answer.status)); };
 
+/** Some Android phones offer only security keys and other devices, and the browser does not tell the page why. */
+function nowhereHelp() {
+  if (!/Android/.test(navigator.userAgent)) return null;
+  const help = card('help', el('p', {}, el('strong', {}, T.nowhere)), small(T.nowhereWhy), el('ul', { class: 'small' }, ...T.nowhereDo.map((t) => el('li', {}, t))));
+  help.hidden = true;
+  // Known before trying, if the phone has no screen lock.
+  window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().then((can) => { if (!can) help.hidden = false; }, () => {});
+  return help;
+}
+
 /**
  * A passkey that was created but not checked. The hub does not know it yet, and the browser gives its public key only once,
  * so without this it would be lost for whoever leaves in the middle. It stays on this device, and has nothing secret.
@@ -41,10 +51,15 @@ export function passkeyPage(app, { passkeys }) {
   let created;
   const steps = section([], card('', el('p', {}, T.createWhy), small(passkeys.length ? T.createStepsMore : T.createSteps)), card('claim', el('p', {}, T.createHint)));
   const heading = title(T.createTitle), actions = el('div', { class: 'actions' }, button);
-  app.replaceChildren(bar(heading), steps, actions, status);
+  const help = nowhereHelp();
+  app.replaceChildren(bar(heading), steps, actions, status, ...(help ? [help] : []));
   const create = () => does(async () => {
     // Without asking for another one, a phone that has one already says so. To change it, the old one has to be there too.
-    const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id));
+    const passkey = await createPasskey('Nedry', location.search === '?another' ? [] : passkeys.map((p) => p.id)).catch((e) => {
+      if (help && e.name === 'NotAllowedError') help.hidden = false;
+      throw e;
+    });
+    if (help) help.hidden = true;
     const p = { id: passkey.id, es256: b64(passkey.es256), at: now() };
     unfinished.keep(p);
     await check(p);
@@ -200,16 +215,19 @@ const leftOver = ({ device, waiting, refused }) => card('', el('p', {}, el('stro
 export function hostList(hosts, passkeys, again) {
   const here = new Set(passkeys.map((p) => p.id));
   const rows = hosts.map((h) => {
-    const nobody = h.passkeys?.length === 0;
+    const nobody = h.passkeys?.length === 0, broken = { too_old: T.tooOld, too_new: T.tooNew }[h.fit], attention = nobody || broken;
     // One that the host trusts. If it trusts none of these, any of them.
     const able = passkeys.filter((p) => h.passkeys?.includes(p.id)), ids = (able.length ? able : passkeys).map((p) => p.id);
     // Closed, unless there is something to do: most of the time only the state matters.
-    const row = el('details', { class: `card host${nobody ? ' nobody' : ''}`, 'data-name': h.name, ...(nobody ? { open: '' } : {}) },
-      el('summary', { class: 'top' }, el('span', {}, ...safe(h.name)), el('span', { class: 'state' }, nobody ? T.nobody : h.connected ? T.connected : T.notConnected)));
+    const row = el('details', { class: `card host${attention ? ' nobody' : ''}`, 'data-name': h.name, ...(attention ? { open: '' } : {}) },
+      el('summary', { class: 'top' }, el('span', {}, ...safe(h.name)), el('span', { class: 'state' }, broken ? T.notCompatible : nobody ? T.nobody : h.connected ? T.connected : T.notConnected)));
+    if (h.version) row.append(small('Nedry ', ...safe(h.version), h.fit === 'older' ? `. ${T.older}` : ''));
+    if (broken) row.append(small(broken));
     const on = passkeys.filter((p) => h.passkeys?.includes(p.id));
     if (on.length) row.append(small(`${T.approvesHere} `, ...names(on.map((p) => p.device))));
     if (nobody) row.append(small(T.nobodyHow), el('code', { class: 'command' }, 'sudo nedry approver add admin'));
     else if (h.passkeys && !h.passkeys.some((id) => here.has(id))) row.append(small(T.otherHub));
+    if (h.policy) row.append(el('a', { class: 'button no plain', href: `/policy/${encodeURIComponent(h.name)}` }, T.policy));
     if (ids.length) row.append(...twice(T.removeHost, T.removeHostSure, T.removeHostMeans, async () => {
       const at = now();
       await checked(await post('/api/v1/hosts/remove', { host: h.name, at, by: await proof('nedry/v1/remove-host', [h.name, at], ids, passkeys) }));

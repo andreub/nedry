@@ -57,6 +57,8 @@ pub struct Client {
     pub name: String,
     pub address: String,
     pub token: Option<String>,
+    /// One more header for every request.
+    pub says: Option<(&'static str, String)>,
 }
 
 /// Name, address and path of an `https://` URL. Anything unusual is refused.
@@ -75,8 +77,23 @@ pub struct Connection {
     io: BufReader<StreamOwned<ClientConnection, TcpStream>>,
 }
 
+/// The start of an answer.
+pub struct Head {
+    pub status: u16,
+    length: Option<usize>,
+    headers: Vec<(String, String)>,
+}
+
+impl Head {
+    /// `name` in lowercase.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+    }
+}
+
 pub struct Response {
     pub status: u16,
+    pub head: Head,
     pub body: Vec<u8>,
     /// False if the body has no known length. It is not read, and the connection cannot be used again.
     pub complete: bool,
@@ -107,8 +124,9 @@ impl Client {
 
     fn head(&self, method: &str, path: &str, version: &str, extra: &str, length: usize) -> String {
         let auth = self.token.as_ref().map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+        let says = self.says.as_ref().map_or(String::new(), |(name, value)| format!("{name}: {value}\r\n"));
         format!(
-            "{method} {path} HTTP/{version}\r\nHost: {}\r\n{auth}Content-Type: application/json\r\n{extra}Content-Length: {length}\r\n\r\n",
+            "{method} {path} HTTP/{version}\r\nHost: {}\r\n{auth}{says}Content-Type: application/json\r\n{extra}Content-Length: {length}\r\n\r\n",
             self.name
         )
     }
@@ -136,18 +154,19 @@ impl Client {
         message.extend_from_slice(body);
         conn.io.get_mut().write_all(&message)?;
         conn.io.get_mut().flush()?;
-        let (status, length) = conn.read_head()?;
+        let head = conn.read_head()?;
+        let status = head.status;
         // 204 never has a body, so servers leave the length out.
-        let Some(length) = (if status == 204 { Some(0) } else { length }) else {
+        let Some(length) = (if status == 204 { Some(0) } else { head.length }) else {
             // Only the status is of use, and the connection is not.
-            return Ok(Response { status, body: Vec::new(), complete: false });
+            return Ok(Response { status, head, body: Vec::new(), complete: false });
         };
         if length > max {
             return Err(bad("answer too long"));
         }
         let mut body = vec![0; length];
         conn.io.read_exact(&mut body)?;
-        Ok(Response { status, body, complete: true })
+        Ok(Response { status, head, body, complete: true })
     }
 
     /// Uses the connection in `slot` if there is one, and leaves it open for the next time. An idle connection may have
@@ -175,16 +194,12 @@ impl Client {
         Ok(answer)
     }
 
-    /// Opens a stream that never ends. HTTP/1.0 makes the server send plain lines instead of chunks.
-    pub fn open_stream(&self, mut conn: Connection, path: &str) -> Result<Connection> {
+    /// Opens a stream that never ends. It is only one if the status is 200. HTTP/1.0 makes the server send plain lines instead of chunks.
+    pub fn open_stream(&self, mut conn: Connection, path: &str) -> Result<(Head, Connection)> {
         let head = self.head("GET", path, "1.0", "", 0);
         conn.io.get_mut().write_all(head.as_bytes())?;
         conn.io.get_mut().flush()?;
-        match conn.read_head()? {
-            (200, _) => Ok(conn),
-            (401, _) => Err(Error::new(ErrorKind::PermissionDenied, "the hub does not know this host")),
-            (status, _) => Err(bad(format!("the hub answered {status}"))),
-        }
+        Ok((conn.read_head()?, conn))
     }
 }
 
@@ -194,19 +209,21 @@ impl Connection {
         read_line(&mut self.io, MAX_LINE)
     }
 
-    fn read_head(&mut self) -> Result<(u16, Option<usize>)> {
+    fn read_head(&mut self) -> Result<Head> {
         let first = self.read_line()?;
         let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| bad("not HTTP"))?;
-        let mut length = None;
+        let mut head = Head { status, length: None, headers: Vec::new() };
         for _ in 0..MAX_HEAD_LINES {
             let line = self.read_line()?;
             if line.is_empty() {
-                return Ok((status, length));
+                return Ok(head);
             }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = Some(value.trim().parse().map_err(bad)?);
+            if let Some((name, value)) = line.split_once(':') {
+                let (name, value) = (name.to_ascii_lowercase(), value.trim());
+                if name == "content-length" {
+                    head.length = Some(value.parse().map_err(bad)?);
+                }
+                head.headers.push((name, value.to_owned()));
             }
         }
         Err(bad("too many headers"))

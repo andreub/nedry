@@ -1,0 +1,51 @@
+# Changelog
+
+What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
+
+## 0.3.0 (2026-12-29)
+
+To explore it: `demo/demo.sh tour 0.3`.
+
+### New
+
+- **Change the policy from the phone.** You edit it on the page of the hub, the host works out what each requester would gain and lose, and you sign it. The hub cannot change it alone. It is off until you turn it on, on each host.
+- **Each host shows its own page of a request**, to compare it with the one of the hub.
+- **Stop everything at once** with `nedry lock`, or only one requester.
+- **`nedry status` and `nedry whoami`**: if Nedry works here, what is waiting, and what this user may ask for.
+- `nedry policy show`, `check` and `set`, to do the same by hand, and `nedry version`.
+
+### Better
+
+- The hub and the hosts know if their versions work together, and say what to update. The settings show the version of each host.
+- The messages are for any phone: they no longer send Android users to the iCloud Keychain. An Android phone that has nowhere to save the passkey is told what to check.
+- `nedry --help` has groups, and every command has its own `--help`.
+- **Approving a dangerous command takes more than a tap**: the ones that run as root or have a serious warning. You press and hold the button for a second. In the settings of each device you can change it to pressing twice, or once as before.
+- Deny and Approve have the same size, the reason is next to the command, and the warning about files that can still change says which ones.
+- `demo/demo.sh down` says that the Tailscale node has to be deleted by hand.
+- A finished request shows its exit code.
+- How to run a hub, and the files of a host ready to copy, in `examples`.
+- Clearer messages: for a user who may not ask, and for a hub that does not answer while a host is being installed. A notifier that is off is said once in the log, and not for every request.
+
+### When you update
+
+- The name of a requester can have 32 letters at most.
+- A hub with 0.3.0 works with hosts with 0.2.0, and the other way round.
+
+## 0.2.0 (2026-12-29)
+
+### New
+
+- **One passkey for every host.** You create it once, on the page of the hub. A new one goes to all your hosts with one signature of the old one.
+- **Add a host from the phone**, with the QR code that `nedry install` shows. You can remove hosts and passkeys there too, with a signature.
+- **History** of what was approved, denied, failed or expired, with colours, and of the hosts and passkeys that were added.
+- Push notifications when somebody wants to add a host or a passkey.
+- **`nedry skill`** teaches Claude Code and other agents how to ask.
+- Several requests can wait at the same time.
+
+### Better
+
+- Ctrl+C in the terminal cancels the request, also on the phone.
+
+## 0.1.0 (2026-12-28)
+
+The first version: the hub, the hosts, the approval page in English and Spanish with a passkey and two signatures (one of them post-quantum), push notifications, Telegram and webhooks, and `nedry install`, `verify` and `uninstall`.

@@ -79,6 +79,131 @@ fn a_notification_that_failed_is_told_later() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Some Android phones only offer NFC, USB or another device, and the browser does not say why.
+#[test]
+#[ignore = "needs the browser image"]
+fn an_android_phone_without_a_place_for_the_passkey_gets_help() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    b.open("/passkey");
+    b.act(json!({ "op": "refuseCreateOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "No se ha usado la passkey" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".help" })), 0, "only on Android");
+
+    b.act(json!({ "op": "android" }));
+    b.open("/passkey");
+    assert_eq!(b.act(json!({ "op": "hidden", "at": ".help" })), true, "not before it is needed");
+    b.act(json!({ "op": "refuseCreateOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": ".help:not([hidden])", "text": "NFC, USB u otro dispositivo" }));
+    assert!(b.text(".help").contains("bloqueo de pantalla"));
+    b.shot("10-android");
+    // With the phone ready, the same button works.
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "h1", "text": "Falta un paso" }));
+    assert_eq!(b.act(json!({ "op": "hidden", "at": ".help" })), true);
+}
+
+/// The brake for dangerous commands: held by default, and each device can change it.
+#[test]
+#[ignore = "needs the browser image"]
+fn approving_something_dangerous_takes_more_than_a_tap() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    let go = "button.go";
+    let open = |b: &mut Browser, args: &[&str]| {
+        let asked = w.ask("host-a", args);
+        b.open(&format!("/r/{}", asked.id));
+        b.phase("pending");
+        asked
+    };
+    let still = |b: &mut Browser| {
+        b.act(json!({ "op": "wait", "ms": 300 }));
+        assert_eq!(b.act(json!({ "op": "phaseNow" })), "pending");
+    };
+
+    // Held: a tap, or lifting the finger outside, does nothing.
+    let asked = open(&mut b, &["--", "true"]);
+    assert!(b.text(go).contains("mantén pulsado"));
+    b.act(json!({ "op": "tap", "at": go }));
+    b.act(json!({ "op": "status", "has": "Mantenlo pulsado un segundo" }));
+    b.act(json!({ "op": "finger", "at": go, "ms": 500 }));
+    still(&mut b);
+    b.act(json!({ "op": "finger", "at": go, "ms": 1200, "away": true }));
+    still(&mut b);
+    b.act(json!({ "op": "drag", "at": go }));
+    still(&mut b);
+    b.shot("C-hold");
+    b.act(json!({ "op": "finger", "at": go, "ms": 1200 }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    // Whoever uses the keyboard presses twice.
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "key", "at": go, "key": "Enter" }));
+    still(&mut b);
+    b.act(json!({ "op": "wait", "ms": 200 }));
+    b.act(json!({ "op": "key", "at": go, "key": "Enter" }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    // Another user has the brake too, if the warning is serious.
+    let asked = open(&mut b, &["--as", "www-data", "--dir", "/", "--", "ls", "/etc/passwd"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.act(json!({ "op": "status", "has": "Mantenlo pulsado un segundo" }));
+    still(&mut b);
+    b.click(go);
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    // Anything else needs one tap.
+    let asked = open(&mut b, &["--as", "www-data", "--dir", "/", "--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+
+    b.open("/settings");
+    b.shot("C-settings");
+    b.act(json!({ "op": "tap", "at": "input[value=twice]" }));
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.act(json!({ "op": "tap", "at": go }));
+    still(&mut b);
+    b.act(json!({ "op": "status", "has": "Pulsa otra vez" }));
+    b.shot("C-twice");
+    b.act(json!({ "op": "wait", "ms": 6100 }));
+    b.act(json!({ "op": "held", "at": go }));
+    still(&mut b);
+    b.act(json!({ "op": "wait", "ms": 400 }));
+    b.act(json!({ "op": "tap", "at": go }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+
+    b.open("/settings");
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.click("button.no");
+    b.phase("denied");
+    b.act(json!({ "op": "wait", "ms": 6300 }));
+    b.act(json!({ "op": "status", "has": "Rechazada" }));
+    asked.end();
+
+    b.open("/settings");
+    b.act(json!({ "op": "tap", "at": "input[value=once]" }));
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.phase("succeeded");
+    assert_eq!(asked.end().code, 0);
+    b.no_problems();
+}
+
+#[test]
+#[ignore = "needs node"]
+fn no_message_is_only_for_apple() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/texts.mjs");
+    let out = Command::new("node").arg(script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// From the link of a host to a passkey that the host trusts.
 fn enroll(w: &World, b: &mut Browser) {
     let terminal = Terminal::another(w, "host-a");
@@ -142,6 +267,14 @@ fn denying_and_failing_are_shown_in_english() {
     let asked = w.ask("host-a", &["--", "touch", "/etc/sudoers.d/x"]);
     b.open(&format!("/r/{}", asked.id));
     assert!(b.text("main").contains("It touches the security of the machine"));
+    let main = b.text("main");
+    let warnings = b.text(".warn");
+    assert!(
+        warnings.contains("can still change this after you approve") && warnings.contains(w.home(BOT).to_str().unwrap()),
+        "{warnings}"
+    );
+    assert!(!main.contains("mutable-input"), "{main}");
+    assert!(main.find("Reason given").unwrap() < main.find("Warnings").unwrap(), "the reason is next to the command");
     b.shot("5-warning-dark");
     b.click("button.no");
     b.phase("denied");
@@ -190,7 +323,7 @@ fn the_list_is_live() {
     b.act(json!({ "op": "waiting", "is": 1 }));
     // What a notification opens: the only request, or the list if there are more.
     b.open("/?next");
-    b.click("button.no:not([hidden])[type=button]:last-child");
+    b.click("button.no:not([hidden])[type=button]");
     b.phase("denied");
     one.end();
     let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
@@ -314,13 +447,13 @@ fn a_notification_says_who_came_in() {
     assert!(terminal.end().0);
     push.wait(2);
     let asked = w.ask("host-b", &["--", "true"]);
-    assert_eq!(
-        ring(&mut b),
-        json!([
-            "news: host-a: passkey added | From my-phone, TIME. Was it not you? Check it now.",
-            "pending: host-b asks for permission | It is waiting for your answer."
-        ])
-    );
+    let waiting = "pending: host-b asks for permission | It is waiting for your answer.";
+    let mut told = ring(&mut b);
+    // The worker waits 2.5 seconds for the news and then tells them with the next push. They are never lost.
+    if told == json!([waiting]) {
+        told = ring(&mut b);
+    }
+    assert_eq!(told, json!(["news: host-a: passkey added | From my-phone, TIME. Was it not you? Check it now.", waiting]));
     assert_eq!(ring(&mut b), json!(["pending: host-b asks for permission | It is waiting for your answer."]), "only once");
     w.deny(&asked.id);
     asked.end();
@@ -449,7 +582,7 @@ fn the_settings_say_where_nobody_can_approve() {
     let mut b = Browser::new(&w, "en-GB", true);
     enroll(&w, &mut b);
     let start = std::time::Instant::now();
-    while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[]}"#) {
+    while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[],"policy""#) {
         assert!(start.elapsed() < std::time::Duration::from_secs(14));
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -635,4 +768,95 @@ fn the_colour_is_the_state_on_every_page() {
         asked.child.wait().unwrap();
     }
     b.no_problems();
+}
+
+/// The whole way of a policy: written on the phone, compared by the host, signed, and used.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_policy_is_changed_from_the_phone() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    b.open("/policy/host-a");
+    assert!(b.text("main").contains("policy: signed") && b.act(json!({ "op": "elements", "at": "textarea" })) == json!(0));
+    w.sign_policies("host-a");
+    let etc = w.dir.join("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(&etc).output().unwrap().status.success());
+
+    b.open("/settings");
+    b.click(".host[data-name=host-a] summary");
+    b.click(".host[data-name=host-a] a.button");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(POLICY));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#propose:disabled" })), json!(1), "nothing to propose yet");
+
+    // The host explains what is wrong, and the draft is still there after leaving the page.
+    let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": wanted.replace("approval: required", "approval: never") }));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".status", "text": "El servidor dice que no" }));
+    assert!(b.text(".status pre").starts_with("policy.yaml: "));
+    b.shot("P1-refused");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": wanted }));
+    b.open("/policy/host-a");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(wanted));
+    b.shot("P2-edit");
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
+    assert!(b.text(".losses").contains("reviewer pide ejecutar cualquier cosa como root"));
+    let view = b.act(json!({ "op": "attribute", "at": "#view", "name": "href" }));
+    let file = view.as_str().unwrap().strip_prefix("https://view.example.com/").unwrap().to_owned();
+    assert!(std::fs::read_to_string(w.dir.join("view-host-a").join(file)).unwrap().contains("<b>stranger</b>"));
+    b.shot("P3-sign");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), POLICY);
+    b.click(".actions button.go");
+    b.phase("succeeded");
+    b.act(json!({ "op": "has", "at": ".status", "text": "El servidor ya la usa" }));
+    b.shot("P4-done");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), wanted);
+
+    // It is in the history as what it is, the draft is gone, and the earlier one can be loaded.
+    b.open("/");
+    b.act(json!({ "op": "has", "at": ".recent", "text": "Política nueva" }));
+    b.shot("P5-home");
+    b.open("/policy/host-a");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#propose:disabled" })), json!(1));
+    b.click("section:last-of-type button");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(POLICY));
+    b.click("#discard");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(wanted));
+    // The browser writes down the "no" of the host as an error, and nothing else.
+    let problems = b.act(json!({ "op": "problems" }));
+    assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains("422"), "{problems}");
+}
+
+/// The settings say which version each host has, and what to update when it does not work with the hub.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_settings_show_the_version_of_each_host() {
+    let mut w = with_list();
+    w.connected();
+    // From now on only the test talks in the name of host-b.
+    w.stop_host("host-b");
+    let mut client = w.client(Some(w.token("host-b")));
+    let mut say = |says: Option<&str>| {
+        client.says = says.map(|s| (nedry_core::PROTOCOL_HEADER, s.to_owned()));
+        let mut conn = client.connect(std::time::Duration::from_secs(5)).unwrap();
+        client.send(&mut conn, "POST", "/api/v1/ping", b"", 1024).unwrap().status
+    };
+    let mut b = Browser::new(&w, "en-GB", true);
+    assert_eq!(say(None), 200);
+    b.open("/settings");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".host.nobody" })), 0);
+    b.click("[data-name=host-a] summary");
+    assert!(b.text("[data-name=host-a]").contains(&format!("Nedry {}", env!("CARGO_PKG_VERSION"))));
+    b.click("[data-name=host-b] summary");
+    assert!(b.text("[data-name=host-b]").contains("Nedry 0.2.0 or older. Older than the hub: it works"));
+
+    assert_eq!(say(Some("9 9 9.0.0")), 426);
+    b.open("/settings");
+    let broken = b.text(".host.nobody");
+    assert!(broken.contains("host-b") && broken.contains("Not compatible") && broken.contains("Nedry 9.0.0"), "{broken}");
+    assert!(broken.contains("Update the hub"), "{broken}");
+    b.shot("B-versions");
 }

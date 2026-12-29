@@ -1,0 +1,125 @@
+//! `nedry status` and `nedry whoami`: the daemon answers, and nothing runs.
+
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use nedry_core::{AskReport, CliEvent, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Permission, Report};
+
+use crate::{cli, daemon};
+
+pub const USAGE: &str = "\
+  nedry status [--json]    if Nedry works on this host, and what is waiting. With sudo, of every requester
+  nedry whoami [--json]    who this user is for Nedry, and what the policy lets it do
+
+status ends with 1 if something is wrong. Both end with 123 if Nedry does not answer.";
+const ROOT_SOCKET: &str = "/run/nedry/root.sock";
+
+pub fn main(order: &str, args: &[String]) -> i32 {
+    let json = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] => false,
+        ["--json"] => true,
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    let root = rustix::process::geteuid().is_root();
+    if root && order == "whoami" {
+        eprintln!("nedry: root is no requester. Run it as the user of the agent");
+        return 2;
+    }
+    let report = match ask(root) {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("nedry: not available: {e}");
+            return EXIT_UNAVAILABLE;
+        }
+    };
+    let trouble = troubles(&report);
+    let text = match (json, order) {
+        (true, "status") => serde_json::to_string_pretty(&report).unwrap_or_default(),
+        (true, _) => {
+            let Report { host, requester, locked, policy_error, can, .. } = &report;
+            let me = serde_json::json!({ "host": host, "requester": requester, "locked": locked, "policy_error": policy_error, "can": can });
+            serde_json::to_string_pretty(&me).unwrap_or_default()
+        }
+        (false, "status") => status(&report, &trouble),
+        (false, _) => whoami(&report),
+    };
+    // Not `println`, which panics if somebody closes the pipe.
+    let mut out = std::io::stdout();
+    if let Err(e) = writeln!(out, "{text}").and_then(|()| out.flush())
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        eprintln!("nedry: the answer could not be written: {e}");
+        return 1;
+    }
+    i32::from(order == "status" && !trouble.is_empty())
+}
+
+fn ask(root: bool) -> Result<Report, String> {
+    let path = if root { std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| ROOT_SOCKET.into()) } else { cli::socket() };
+    let mut stream = UnixStream::connect(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied if !root => cli::no_service(&e),
+        _ => format!("{path}: {e}. To see why: sudo nedry verify"),
+    })?;
+    let talk = || -> std::io::Result<CliEvent> {
+        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut line = serde_json::to_vec(&AskReport { report: true })?;
+        line.push(b'\n');
+        stream.write_all(&line)?;
+        Ok(serde_json::from_str(&nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES)?)?)
+    };
+    match talk().map_err(|e| e.to_string())? {
+        CliEvent::Report { report } => Ok(*report),
+        CliEvent::Refused { why, .. } => Err(why),
+        _ => Err("the service did not understand it".into()),
+    }
+}
+
+/// What is wrong, and what to do about it.
+fn troubles(r: &Report) -> Vec<String> {
+    let mut found = Vec::new();
+    match &r.hub.mismatch {
+        Some(why) => found.push(why.clone()),
+        None if !r.hub.connected => found.push("the hub does not answer: nobody can approve anything".into()),
+        None => {}
+    }
+    found.extend(r.locked.clone());
+    found.extend(r.policy_error.as_ref().map(|e| format!("everything is refused: {e}")));
+    let here = env!("CARGO_PKG_VERSION");
+    if r.version != here {
+        found.push(format!("the service runs {} and this program is {here}: sudo systemctl restart nedryd", r.version));
+    }
+    found
+}
+
+fn status(r: &Report, troubles: &[String]) -> String {
+    let hub = if r.hub.connected { format!("connected, Nedry {}", r.hub.version) } else { "not connected".into() };
+    let mut text = format!("nedry {} on {}\nhub: {hub}\nwaiting: {}", r.version, r.host, r.waiting.len());
+    for w in &r.waiting {
+        let seconds = w.expires_at.saturating_sub(daemon::now());
+        let who = w.requester.as_deref().unwrap_or("a new policy");
+        text += &format!("\n  {}  {who}, {}:{:02} left", w.code, seconds / 60, seconds % 60);
+    }
+    if troubles.is_empty() {
+        return text + "\nEverything works.";
+    }
+    troubles.iter().fold(text, |text, one| format!("{text}\nPROBLEM: {one}"))
+}
+
+fn whoami(r: &Report) -> String {
+    let mut text = r.requester.as_ref().map_or(String::new(), |me| format!("{} on {} (uid {})", me.name, r.host, me.uid));
+    if let Some(why) = r.locked.as_ref().or(r.policy_error.as_ref()) {
+        return format!("{text}\nNothing for now: {why}");
+    }
+    for one in &r.can {
+        text += &format!("\n  {}", line(one));
+    }
+    if r.can.is_empty() { text + "\n  The policy gives it nothing." } else { text }
+}
+
+fn line(p: &Permission) -> String {
+    format!("any command as {}, if {} approves it", p.run_as.join(" or "), p.approvers.join(" or "))
+}

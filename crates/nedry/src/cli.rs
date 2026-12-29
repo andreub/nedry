@@ -12,7 +12,7 @@ use nedry_core::{
 };
 
 pub const USAGE: &str = "\
-Ask to run a command as root, or as another user. A person approves it on their phone.
+Run a command as root, or as another user, once a person approves it on their phone.
 
   nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
   nedry run [--as USER] [--dir DIR] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
@@ -20,10 +20,7 @@ Ask to run a command as root, or as another user. A person approves it on their 
 Without --as it runs as root. The policy of the host says which users are allowed.
 It runs in the current folder, or in the one of --dir.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
-Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.
-
-For agents: nedry skill show | setup | status | remove
-For the admin of the host: nedry install | verify | uninstall | approver | host | notify";
+Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
 
 const INTERPRETERS: [&str; 6] = ["bash", "sh", "python3", "node", "perl", "ruby"];
 
@@ -32,10 +29,7 @@ pub fn run(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    let result = parse(args).map(|ask| {
-        let default = || format!("/run/nedry/r/{}.sock", std::env::var("USER").unwrap_or_default());
-        (ask, std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| default()))
-    });
+    let result = parse(args).map(|ask| (ask, socket()));
     match result {
         Ok((ask, socket)) => talk(&ask, &socket).unwrap_or_else(|e| {
             eprintln!("nedry: not available: {e}");
@@ -46,6 +40,12 @@ pub fn run(args: &[String]) -> i32 {
             EXIT_REFUSED
         }
     }
+}
+
+/// The one of this user.
+pub fn socket() -> String {
+    let default = || format!("/run/nedry/r/{}.sock", std::env::var("USER").unwrap_or_default());
+    std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| default())
 }
 
 pub fn parse(args: &[String]) -> Result<Ask, String> {
@@ -131,8 +131,18 @@ fn leave_with_the_output(waiting: Arc<AtomicBool>) {
     });
 }
 
+/// The socket of a user is not there if the host does not know the user.
+pub fn no_service(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+            "this user may not ask here (it is not in requesters.yaml of this host), or the service is stopped".into()
+        }
+        _ => e.to_string(),
+    }
+}
+
 fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
-    let mut stream = UnixStream::connect(socket)?;
+    let mut stream = UnixStream::connect(socket).map_err(|e| std::io::Error::other(no_service(&e)))?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');
     stream.write_all(&line)?;
@@ -150,7 +160,7 @@ fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
             CliEvent::Notified { channel, ok: false } => {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
-            CliEvent::Started => {}
+            CliEvent::Started | CliEvent::Report { .. } => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

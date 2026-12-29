@@ -1,0 +1,9 @@
+# What each requester may ask for. Without a rule, everything is refused.
+version: 1
+rules:
+  - id: bot-any
+    who: bot              # a name of requesters.yaml
+    can: any              # any command, always with approval
+    run_as: [root]
+    approval: required
+    approvers: [admin]    # the name you use in: sudo nedry approver add admin

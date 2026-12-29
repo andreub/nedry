@@ -69,8 +69,12 @@ struct Queue {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "version" | "--version" | "-V")) {
+        println!("{}", nedry_core::about("nedry-notify"));
+        return ExitCode::SUCCESS;
+    }
     let [dir, socket] = args.as_slice() else {
-        eprintln!("nedry-notify CONFIG_DIR SOCKET");
+        eprintln!("nedry-notify CONFIG_DIR SOCKET\nnedry-notify version");
         return ExitCode::from(2);
     };
     match serve(Path::new(dir), Path::new(socket)) {

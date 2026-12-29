@@ -10,10 +10,11 @@ use nedry_core::{
 
 use crate::config::{self, KeyEntry};
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 nedry approver add NAME              show a link to add this host, or a passkey, from the phone
 nedry approver list                  with their fingerprints
 nedry approver remove NAME DEVICE
+nedry approver policy NAME DEVICE on|off   it may also sign new policies for this host
 Options: --config DIR (default /etc/nedry)
          --another (for add: a different passkey for somebody who has one here)";
 const PATIENCE: Duration = Duration::from_secs(900);
@@ -32,6 +33,7 @@ pub fn main(args: &[String]) -> i32 {
     let result = match words.as_slice() {
         ["add", name] => add(dir, name, another),
         ["remove", name, device] => remove(dir, name, device),
+        ["policy", name, device, on @ ("on" | "off")] => may_sign_policies(dir, name, device, *on == "on"),
         ["list"] => list(dir),
         _ => Err(USAGE.to_owned()),
     };
@@ -242,6 +244,7 @@ impl Trusted {
     /// Accepts one more passkey for the same person that signed it. `None` if it was here.
     pub fn accept(&self, order: &Endorsement) -> Result<Option<String>, String> {
         let _lock = config::lock_keys(&self.dir)?;
+        config::not_locked(&self.dir, None)?;
         let mut keys = config::key_file(&self.dir)?;
         let (owner, _) = Self::signer(&keys, &order.by)?;
         let new = check_endorsement(order, &self.site()).map_err(|e| format!("the signature is not good ({e:?})"))?;
@@ -257,7 +260,14 @@ impl Trusted {
 }
 
 fn entry(name: String, key: PinnedKey) -> KeyEntry {
-    KeyEntry { name, credential_id: key.credential_id, es256_public_key: b64(&key.es256), mldsa65_public_key: b64(&key.mldsa65) }
+    // Signing policies is a permission that only root gives, on the host. A new passkey never brings it.
+    KeyEntry {
+        name,
+        credential_id: key.credential_id,
+        es256_public_key: b64(&key.es256),
+        mldsa65_public_key: b64(&key.mldsa65),
+        policy: false,
+    }
 }
 
 fn list(dir: &Path) -> Result<(), String> {
@@ -265,8 +275,22 @@ fn list(dir: &Path) -> Result<(), String> {
         for k in list {
             let bytes = |text: &str| unb64(text).unwrap_or_default();
             let print = fingerprint(&k.credential_id, &bytes(&k.es256_public_key), &bytes(&k.mldsa65_public_key));
-            println!("{name}\t{}\t{print}", k.name);
+            println!("{name}\t{}\t{print}{}", k.name, if k.policy { "\tpolicy" } else { "" });
         }
+    }
+    Ok(())
+}
+
+/// Whoever has it can give any permission on this host, so only root gives it, here.
+fn may_sign_policies(dir: &Path, name: &str, device: &str, on: bool) -> Result<(), String> {
+    let _lock = config::lock_keys(dir)?;
+    let mut keys = config::key_file(dir)?;
+    let key = keys.get_mut(name).ok_or("no such approver")?.iter_mut().find(|k| k.name == device).ok_or("no such device")?;
+    key.policy = on;
+    config::write_key_file(dir, &keys)?;
+    println!("{name}, {device}: {} sign new policies for this host.", if on { "may now" } else { "can no longer" });
+    if on && config::load(dir)?.policy != config::PolicySource::Signed {
+        println!("This host does not take them yet: it needs `policy: signed` in nedryd.yaml, and a restart.");
     }
     Ok(())
 }
@@ -303,6 +327,7 @@ mod tests {
             credential_id: String::new(),
             es256_public_key: String::new(),
             mldsa65_public_key: String::new(),
+            policy: false,
         };
         for (raw, name) in [
             ("phone17", "phone17"),
@@ -339,6 +364,7 @@ mod tests {
             credential_id: key.id.clone(),
             es256: key.es256_public(),
             mldsa65: key.mldsa65_public(),
+            policy: false,
         };
         let keys = [("admin".to_owned(), vec![entry("phone".into(), good)])].into_iter().collect();
         config::write_key_file(&dir, &keys).unwrap();

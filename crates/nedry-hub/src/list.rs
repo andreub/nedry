@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{Request, code};
+use nedry_core::{PolicyChange, Request, code, policy_code};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
@@ -31,6 +31,8 @@ pub struct Summary {
     more_steps: usize,
     expires_at: u64,
     created_at: u64,
+    /// It is a new policy, and has no command.
+    pub policy: bool,
 }
 
 impl Summary {
@@ -55,12 +57,27 @@ impl Summary {
             more_steps: request.steps.len().saturating_sub(1),
             expires_at: request.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: false,
+        }
+    }
+
+    pub fn of_policy(change: &PolicyChange, bytes: &[u8]) -> Self {
+        Summary {
+            host: change.host.clone(),
+            requester: String::new(),
+            run_as: String::new(),
+            code: policy_code(bytes),
+            command: Vec::new(),
+            more_steps: 0,
+            expires_at: change.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: true,
         }
     }
 }
 
 #[derive(Serialize)]
-struct Item {
+pub struct Item {
     id: String,
     #[serde(flatten)]
     status: Status,
@@ -70,7 +87,7 @@ struct Item {
 
 /// What changes while the page is open.
 #[derive(Serialize)]
-struct Live {
+pub struct Live {
     items: Vec<Item>,
     /// Hosts that show their QR code now.
     joining: Vec<pairings::Joining>,
@@ -80,7 +97,7 @@ struct Live {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Screen {
+pub enum Screen {
     Home {
         #[serde(flatten)]
         live: Live,
@@ -99,6 +116,8 @@ enum Screen {
     Passkey { passkeys: Vec<passkeys::Shown> },
     /// Where this person adds a host. The secret of its link never gets here.
     Pair { passkeys: Vec<passkeys::Shown> },
+    /// The policy of a host, and the ones that it had.
+    Policy { host: String, signed: bool, versions: serde_json::Value },
     /// The device is not in `viewers`, or nobody knows who it is.
     Stranger { device: Option<Device> },
 }
@@ -121,7 +140,7 @@ impl Hub {
         items
     }
 
-    async fn for_viewers(&self, peer: Peer, page: Screen) -> Response {
+    pub async fn for_viewers(&self, peer: Peer, page: Screen) -> Response {
         match self.viewer(peer).await {
             Ok(_) => self.page.render(Some(&page)),
             Err(device) => (StatusCode::FORBIDDEN, self.page.render(Some(&Screen::Stranger { device }))).into_response(),

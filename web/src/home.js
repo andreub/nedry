@@ -8,10 +8,10 @@ const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 function row(item) {
   const open = waits(item), href = `/r/${item.id}`;
   const state = el('span', { class: 'clock state', 'data-expires': item.phase === 'pending' ? item.expires_at : '' }, T.short[item.phase]);
-  if (!open) return el('a', { class: `item ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), command(item.command));
+  if (!open) return el('a', { class: `item ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), item.policy ? small(T.newPolicy) : command(item.command));
   return el('a', { class: `item ask ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(item.host)), state),
-    el('div', { class: 'run' }, command(item.command), ...(item.more_steps ? [el('p', { class: 'where' }, T.moreSteps(item.more_steps))] : [])),
-    el('div', { class: 'foot' }, el('span', {}, ...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)), el('span', {}, `${T.code} ${item.code}`)));
+    el('div', { class: 'run' }, item.policy ? el('p', {}, T.newPolicy) : command(item.command), ...(item.more_steps ? [el('p', { class: 'where' }, T.moreSteps(item.more_steps))] : [])),
+    el('div', { class: 'foot' }, el('span', {}, ...(item.policy ? [] : [...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)])), el('span', {}, `${T.code} ${item.code}`)));
 }
 
 /** A host that shows its QR code. It opens nothing: the secret of the link is only in that terminal. */

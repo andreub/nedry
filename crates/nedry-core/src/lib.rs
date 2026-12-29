@@ -1,5 +1,7 @@
 //! The request: what the requester asks, what the host builds from it, and the exact bytes that get signed.
 
+mod version;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -12,18 +14,24 @@ use serde::{Deserialize, Serialize};
 pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
+pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
 /// Orders that say when they were signed are good for this long, before and after (seconds).
 pub const ORDER_SECONDS: u64 = 300;
 pub const REQUEST_SECONDS: u64 = 300;
+pub const POLICY_SECONDS: u64 = 600;
+/// Of each of the two files of a policy that comes from the hub.
+pub const MAX_POLICY_BYTES: usize = 16 * 1024;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
+pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, Speaks, about};
+
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -67,7 +75,16 @@ pub fn challenge(context: &[u8], bytes: &[u8]) -> Vec<u8> {
 
 /// Short code to tell requests apart. Not a security check.
 pub fn code(request_bytes: &[u8]) -> String {
-    hex(&challenge(APPROVE_CONTEXT, request_bytes)).chars().take(8).collect()
+    code_in(APPROVE_CONTEXT, request_bytes)
+}
+
+/// The same for a new policy.
+pub fn policy_code(change_bytes: &[u8]) -> String {
+    code_in(POLICY_CONTEXT, change_bytes)
+}
+
+fn code_in(context: &[u8], bytes: &[u8]) -> String {
+    hex(&challenge(context, bytes)).chars().take(8).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +286,82 @@ pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
     Ok(PendingRequest { request, bytes })
 }
 
+/// A new policy for one host. The host makes it, from its own active policy, and it is what the approver signs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyChange {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    /// Hash of the files that were active when it was made. If they change before the answer, it is worth nothing.
+    pub replaces: String,
+    /// Complete content of the two files.
+    pub policy: String,
+    pub requesters: String,
+    /// What each requester gains and loses, as the host sees it.
+    pub changes: serde_json::Value,
+    /// Where this host shows the same, without the hub.
+    pub view: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+impl PolicyChange {
+    /// One hash for both files. The length keeps text from moving from one to the other.
+    pub fn hash(policy: &str, requesters: &str) -> String {
+        hex(&sha256(&[policy.len().to_string().as_bytes(), &[0], policy.as_bytes(), requesters.as_bytes()]))
+    }
+}
+
+/// Like [`PendingRequest`]: not `Clone`, and consumed by its only answer.
+#[derive(Debug)]
+pub struct PendingPolicy {
+    change: PolicyChange,
+    bytes: Vec<u8>,
+}
+
+impl PendingPolicy {
+    /// `active` and `new` are the policy and the requesters.
+    pub fn new(
+        host: &str,
+        active: (&str, &str),
+        new: (&str, &str),
+        changes: &impl Serialize,
+        view: &str,
+        now: u64,
+    ) -> Result<PendingPolicy, String> {
+        if new.0.len().max(new.1.len()) > MAX_POLICY_BYTES {
+            return Err("the policy is too long to be reviewed".into());
+        }
+        let change = PolicyChange {
+            v: 1,
+            id: random_id().ok_or("no randomness available")?,
+            host: host.to_owned(),
+            replaces: PolicyChange::hash(active.0, active.1),
+            policy: new.0.to_owned(),
+            requesters: new.1.to_owned(),
+            changes: serde_json::to_value(changes).map_err(|e| e.to_string())?,
+            view: view.to_owned(),
+            created_at: now,
+            expires_at: now.saturating_add(POLICY_SECONDS),
+        };
+        let bytes = serde_json::to_vec(&change).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err("the policy is too long to be reviewed".into());
+        }
+        Ok(PendingPolicy { change, bytes })
+    }
+    pub fn change(&self) -> &PolicyChange {
+        &self.change
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_change(self) -> PolicyChange {
+        self.change
+    }
+}
+
 /// The approver's answer. All fields are base64url.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -428,10 +521,43 @@ impl HostRemoval {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HubMessage {
-    Assertion { id: String, assertion: Assertion },
-    Denied { id: String },
-    Forget { removal: Box<Removal> },
-    Trust { endorsement: Box<Endorsement> },
+    Assertion {
+        id: String,
+        assertion: Assertion,
+    },
+    Denied {
+        id: String,
+    },
+    Forget {
+        removal: Box<Removal>,
+    },
+    Trust {
+        endorsement: Box<Endorsement>,
+    },
+    /// Somebody wants another policy for this host. It is only a proposal: the host makes its own request from it.
+    Propose {
+        id: String,
+        policy: String,
+        requesters: String,
+    },
+}
+
+/// The policy of a host, as it tells the hub: only to show it and to start the next one from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivePolicy {
+    /// It takes new ones from the phone.
+    pub signed: bool,
+    pub policy: String,
+    pub requesters: String,
+}
+
+/// Why a host did not make a request from a proposal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyRefused {
+    pub id: String,
+    pub why: String,
 }
 
 /// What the daemon sends to the CLI, one JSON object per line.
@@ -461,6 +587,63 @@ pub enum CliEvent {
         exit: i32,
         why: String,
     },
+    Report {
+        report: Box<Report>,
+    },
+}
+
+/// Asks how things are. Nothing runs and nobody is told.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskReport {
+    pub report: bool,
+}
+
+/// How a host is, for `nedry status` and `nedry whoami`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Report {
+    pub host: String,
+    /// Of the service that is running, which may not be the program on the disk.
+    pub version: String,
+    pub hub: HubReport,
+    /// Why everything is refused, or everything of this requester.
+    pub locked: Option<String>,
+    /// Why the rules cannot be read. Until then everything is refused.
+    pub policy_error: Option<String>,
+    /// The ones of whoever asks. Root sees all.
+    pub waiting: Vec<WaitingReport>,
+    /// Nobody, if root asks.
+    pub requester: Option<Requester>,
+    /// What the policy gives to that requester.
+    pub can: Vec<Permission>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HubReport {
+    pub connected: bool,
+    /// Empty if it did not say it, as Nedry 0.2.0 and older do.
+    pub version: String,
+    pub protocol: u32,
+    /// Why this host and that hub do not understand each other.
+    pub mismatch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitingReport {
+    /// Nobody, if it is a new policy.
+    pub requester: Option<String>,
+    pub code: String,
+    pub expires_at: u64,
+}
+
+/// One rule, as its requester sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permission {
+    pub rule: String,
+    /// `any` (a command), as in the policy.
+    pub can: String,
+    pub run_as: Vec<String>,
+    pub approvers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

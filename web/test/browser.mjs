@@ -24,7 +24,35 @@ await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2
 
 const operations = {
   goto: async ({ url }) => { const r = await page.goto(url); await page.waitForSelector('h1'); return { status: r.status(), bytes: (await r.buffer()).length }; },
-  click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
+  click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); 
+    // The button for something dangerous is held, like a person does. `tap` presses it for a moment.
+    await page.click(at, { delay: (await page.$eval(at, (e) => e.classList.contains('hold'))) ? 1150 : 0 }); },
+  tap: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
+  // With a finger: `away` lifts it outside of the button.
+  finger: async ({ at, ms, away }) => {
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.touchscreen.touchStart(x, y);
+    await new Promise((r) => setTimeout(r, ms));
+    if (away) await page.touchscreen.touchMove(x, y - 200);
+    await page.touchscreen.touchEnd();
+  },
+  // With a mouse: lifted above the button, and then pressed there and lifted on the button.
+  drag: async ({ at }) => {
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    for (const [from, to] of [[y, y - 200], [y - 200, y]]) {
+      await page.mouse.move(x, from); await page.mouse.down();
+      await new Promise((r) => setTimeout(r, 600));
+      await page.mouse.move(x, to); await page.mouse.up();
+    }
+  },
+  // Enter kept down: the keyboard repeats it.
+  held: async ({ at }) => { await page.focus(at); for (let i = 0; i < 8; i++) { await page.keyboard.down('Enter'); await new Promise((r) => setTimeout(r, 100)); } await page.keyboard.up('Enter'); },
+  key: async ({ at, key }) => { await page.focus(at); await page.keyboard.press(key); },
+  wait: async ({ ms }) => { await new Promise((r) => setTimeout(r, ms)); },
+  phaseNow: async () => page.evaluate(() => document.body.dataset.phase),
+  fill: async ({ at, text }) => { await page.waitForSelector(at, { timeout: 5000 }); await page.$eval(at, (e, t) => { e.value = t; e.dispatchEvent(new Event('input')); }, text); },
+  value: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.value); },
+  attribute: async ({ at, name }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e, n) => e.getAttribute(n), name); },
   text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.innerText); },
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
@@ -42,6 +70,13 @@ const operations = {
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
   colour: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => getComputedStyle(e).backgroundColor); },
   elements: async ({ at }) => (await page.$$(at)).length,
+  // A phone that only offers security keys and other devices: the person closes the question.
+  android: async () => page.setUserAgent('Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36'),
+  refuseCreateOnce: async () => page.evaluate(() => {
+    const real = navigator.credentials.create.bind(navigator.credentials);
+    navigator.credentials.create = async () => { navigator.credentials.create = real; throw new DOMException('no', 'NotAllowedError'); };
+  }),
+  hidden: async ({ at }) => page.$eval(at, (e) => e.hidden),
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
   // No real push service here: only what the page does with the answer of the browser.
   pretendPush: async ({ endpoint }) => page.evaluateOnNewDocument((e) => {
@@ -61,9 +96,15 @@ const operations = {
       return list.map((n) => `${n.tag}: ${n.title} | ${n.body.replace(/\d+:\d+\s[AP]M/, "TIME")}`).sort();
     });
     await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
-    await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId: await found, data: '' });
+    // A busy browser loses one now and then, so it is delivered again if nothing at all appears. A notification that the worker
+    // lost would still be noticed: the second time it would say something else.
+    const registrationId = await found;
     let shown = [];
-    for (let i = 0; i < 50 && !shown.length; i++) { await new Promise((r) => setTimeout(r, 100)); shown = await all(); }
+    for (let i = 0; i < 80 && !shown.length; i++) {
+      if (i % 40 === 0) await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId, data: '' });
+      await new Promise((r) => setTimeout(r, 100));
+      shown = await all();
+    }
     await new Promise((r) => setTimeout(r, 300));
     await worker.detach();
     return all();

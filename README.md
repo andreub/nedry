@@ -4,7 +4,7 @@
 
 <img src="docs/assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="140">
 
-**Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with Face ID, and
+**Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with your face, fingerprint or PIN, and
 only then does the machine run it.
 
 **[See how it works](https://andreub.github.io/nedry/)**, with a simulation in the browser ([en español](https://andreub.github.io/nedry/es/)).
@@ -14,7 +14,7 @@ only then does the machine run it.
 ```
 assistant ──► nedry run -- apt-get install -y jq
                  │
-              nedryd (root, on that machine) ──► hub ──► your phone: read it, Face ID
+              nedryd (root, on that machine) ──► hub ──► your phone: read it, approve
                  ▲                                            │
                  └──────── verifies your signature ◄──────────┘   …and only then runs it
 ```
@@ -23,12 +23,15 @@ What makes it different from an "Approve" button in a chat:
 
 - **The machine checks your signature itself.** Taking over the hub, the notification channel or the network is not enough to run anything.
 - **You approve exact bytes.** Scripts are shown in full, and the approved copy is the one that runs.
-- **Post-quantum.** Every approval has two signatures from one Face ID (ES256 and ML-DSA-65), and Nedry's connections require X25519MLKEM768.
+- **Post-quantum.** Every approval has two signatures from one confirmation (ES256 and ML-DSA-65), and Nedry's connections require X25519MLKEM768.
 - **Many machines, one passkey.** Each machine keeps its own rules and its own list of accepted keys.
 
 ## Read more
 
+- [Roadmap](ROADMAP.md): what is done and what comes next.
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
+
+To see which version is installed: `nedry version` on a host, and `docker exec nedry-hub nedry-hub version` for the hub. `nedry status` says if the two work together, and `nedry --help` lists every command.
 
 ## Try it with your phone
 
@@ -36,14 +39,25 @@ Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificat
 
 ```bash
 demo/demo.sh tour      # about 5 minutes: it guides you step by step
-demo/demo.sh up        # update it later, keeping your passkey
+demo/demo.sh tour 0.3  # what is new in 0.3, step by step
+demo/demo.sh up        # update it later, keeping your hosts and passkeys
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
-demo/demo.sh down      # removes everything
+demo/demo.sh down      # removes everything here, and says what to delete in Tailscale and on your phone
 ```
 
-The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
+The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed. The settings also say how to approve dangerous commands (as root, or with a serious warning): hold the button for a second (the default), press it twice, or once.
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
+
+### An Android phone only offers NFC, USB or another device
+
+Then the phone has nowhere to save the passkey. Check this in its settings, and try again with Chrome:
+
+1. It has a screen lock: PIN, pattern or password.
+2. In "Passwords, passkeys and accounts", the password manager of Google is on. Some phones call it something else: search for "passkey" or "autofill". On a Xiaomi, choosing Google as the password service was what fixed it.
+3. Chrome, Google Play services and the system are up to date.
+
+If it is still the same, [open an issue](https://github.com/andreub/nedry/issues) with the model, the version of Android and the one of the maker's system (HyperOS or MIUI, for example).
 
 ## Try the tests
 
@@ -80,23 +94,68 @@ NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
 | `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
 | `systemd` | Service files for a host, with their sandbox |
+| `examples` | A hub and the files of a host, ready to copy |
 | `site` | The [project page](https://andreub.github.io/nedry/), in English and Spanish |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
 
-## Install on a host
+## Run a hub
 
-It needs systemd, a C library as new as the one of Debian 13, and the hub running. The program comes from the private image, so log in to ghcr.io first. Do it in a folder that no other user can write to, because root is going to run that file:
+One hub is enough for all your hosts. It needs Docker on a machine that is always on, preferably not one of the hosts it protects, and [Tailscale](https://tailscale.com) with HTTPS certificates enabled. It holds nothing that can approve a request.
 
 ```bash
-id=$(docker create ghcr.io/andreub/nedry-host:0.2.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+git clone https://github.com/andreub/nedry && cd nedry/examples/hub
+mkdir data && sudo chown 65532 data
+docker compose up -d tailscale
+docker compose exec tailscale tailscale up --hostname=nedry --accept-dns=false   # prints a link: open it and allow the node
+docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # the ID of your phone goes in hub.yaml, in viewers
+docker compose up -d --build
+```
+
+The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration. Your tailnet must let the hosts reach it on port 443.
+
+## Install on a host
+
+It needs systemd, a C library as new as the one of Debian 13, and the hub running. There are no public images yet, so you build the program. Do it in a folder that no other user can write to, because root is going to run that file:
+
+```bash
+git clone https://github.com/andreub/nedry && cd nedry
+docker build --target host -t nedry-host .
+id=$(docker create nedry-host /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+cp -r examples/host my-host   # what may be asked, and by whom: read both files and change them
+id bot                        # the user of requesters.yaml must exist already
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
 
 The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
 
-`my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+**Changing the policy from the phone** is off until you turn it on, on the host:
+
+1. Serve `/run/nedry/view` over HTTPS with your own web server, on a name that is not the hub's. It is the page of the host that you compare with the hub's before signing.
+2. In `/etc/nedry/nedryd.yaml`, add these lines and restart `nedryd`:
+
+   ```yaml
+   policy: signed
+   view_dir: /run/nedry/view
+   view_url: https://view.host.example.com
+   ```
+
+3. Give the permission to your passkey: `sudo nedry approver list`, then `sudo nedry approver policy admin DEVICE on`.
+
+After that, **Settings → the host → Policy** on the hub's page.
+
+`my-host/` has [`policy.yaml`](examples/host/policy.yaml), what each requester may ask for, and [`requesters.yaml`](examples/host/requesters.yaml), which Unix user is behind each name. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+
+By hand, on the host:
+
+```bash
+sudo nedry lock                  # refuse everything now, also what was waiting; add a requester's name for only one
+sudo nedry unlock
+sudo nedry policy show
+sudo nedry policy check my-host  # what each requester would gain and lose
+sudo nedry policy set my-host    # the same, asks, and changes it without a restart
+```
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 
@@ -110,9 +169,11 @@ It installs a small file that sends the agent to `nedry skill show`, so the guid
 
 For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
 
+For a second view of each pending request, add `view_dir: /run/nedry/view` to `nedryd.yaml` (in memory, and the service can write nowhere else outside `/etc/nedry`). The host writes a plain HTML page there while the request waits, and removes it when it is answered. Serve that folder only to the people who compare: it has no buttons and no script.
+
 ## Publish a version
 
-Set `version` in `Cargo.toml`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
+Set `version` in `Cargo.toml` and the date in `CHANGELOG.md`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, and the section of the changelog as a release.
 
 To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
 drop-in, only in that container. A real amd64 host does not need it.

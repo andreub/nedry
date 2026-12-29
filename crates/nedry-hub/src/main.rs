@@ -9,6 +9,7 @@ mod list;
 mod page;
 mod pairings;
 mod passkeys;
+mod policies;
 mod push;
 mod removals;
 mod tailscale;
@@ -126,6 +127,7 @@ struct Hub {
     held: held::Held,
     pairings: pairings::Pairings,
     history: history::History,
+    policies: policies::Policies,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -206,6 +208,12 @@ impl Hub {
     }
 }
 
+/// The passkeys that may answer, as the host says.
+fn credentials(headers: &HeaderMap) -> Vec<String> {
+    let list = headers.get(CREDENTIALS_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    list.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect()
+}
+
 async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
     let host = match hub.host(&headers, peer).await {
         Ok((host, _)) => host,
@@ -215,11 +223,8 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     if request.host != host {
         return StatusCode::FORBIDDEN;
     }
-    let credentials = headers.get(CREDENTIALS_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    let credentials: Vec<String> =
-        credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
     let summary = list::Summary::new(&request, &bytes);
-    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials, summary));
+    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials(&headers), summary));
     if status == StatusCode::OK {
         hub.close_in_time(request.id, request.expires_at);
     }
@@ -320,6 +325,8 @@ struct View {
     /// The exact bytes to show and sign, in base64url.
     request: String,
     credentials: Vec<String>,
+    /// It is a new policy, not a command.
+    policy: bool,
 }
 
 /// The id has 256 random bits, so whoever has it received the link.
@@ -332,7 +339,7 @@ impl Hub {
         let requests = lock(&self.requests);
         let entry = requests.get(id)?;
         let status = *entry.status.borrow();
-        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone() })
+        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone(), policy: entry.summary.policy })
     }
 }
 
@@ -402,6 +409,15 @@ impl axum::serve::Listener for Tls {
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before the configuration: it also has to work when that one is wrong.
+    if args.first().is_some_and(|a| matches!(a.as_str(), "version" | "--version" | "-V")) {
+        println!("{}", nedry_core::about("nedry-hub"));
+        return Ok(());
+    }
+    if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h")) {
+        println!("{}", hosts::USAGE);
+        return Ok(());
+    }
     let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
     let order = args.first().is_some_and(|a| a == "host" || a == "passkey");
     let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };
@@ -426,6 +442,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         held: held::Held::load(config.data.as_deref()),
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
+        policies: policies::Policies::load(config.data.as_deref()),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -451,6 +468,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/passkeys/held", post(held::report))
         .route("/api/v1/passkeys/trust", post(held::endorse))
         .route("/api/v1/hosts/remove", post(hosts::remove))
+        .route("/api/v1/policies", post(policies::publish))
+        .route("/api/v1/policies/active", post(policies::active))
+        .route("/api/v1/policies/refused", post(policies::refused))
+        .route("/api/v1/policies/propose", post(policies::propose))
+        .route("/policy/{host}", get(policies::page))
         .route("/r/{id}", get(request_page))
         .route("/r/{id}/stream", get(follow))
         .route("/passkey", get(list::passkey))
@@ -472,6 +494,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/manifest.webmanifest", get(page::manifest))
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .layer(axum::middleware::map_response(page::secure))
+        .layer(axum::middleware::from_fn_with_state(hub.clone(), hosts::versions))
         .with_state(hub);
     let listener = TcpListener::bind(config.listen).await?;
     eprintln!("nedry-hub ready");
@@ -480,4 +503,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(certificate.keep_fresh(Duration::from_secs(config.certificate_check_seconds.max(1))));
     axum::serve(Tls::new(listener, acceptor, config.listen), app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// `examples/hub` is what people copy.
+    #[test]
+    fn the_example_is_a_valid_configuration() {
+        let config: super::Config = serde_saphyr::from_str(include_str!("../../../examples/hub/hub.yaml")).unwrap();
+        assert!(config.push.is_some() && config.data.is_some() && config.viewers.len() == 1);
+    }
 }

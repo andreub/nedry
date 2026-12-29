@@ -29,6 +29,38 @@ pub struct Config {
     pub limits: Limits,
     #[serde(default)]
     pub runner: Runner,
+    /// Folder where each pending request is written as a plain HTML page, for comparison with the hub's page.
+    /// It has to be under `run_dir`: the systemd unit cannot write elsewhere. Created if missing; it must belong to root and not be writable by group or others. Without it, no pages.
+    #[serde(default)]
+    pub view_dir: Option<String>,
+    /// Address where the phone finds those pages, without the last `/`.
+    #[serde(default)]
+    pub view_url: Option<String>,
+    /// Who changes `policy.yaml` and `requesters.yaml`.
+    #[serde(default)]
+    pub policy: PolicySource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PolicySource {
+    /// Only root, here.
+    #[default]
+    File,
+    /// Also somebody with a passkey that has `policy: true`, from the phone.
+    Signed,
+}
+
+impl Config {
+    /// Where the second view of this host is, if it takes policies from the phone. That page is what a hub that lies cannot
+    /// change, so without it there are no signed policies.
+    pub fn signed_view(&self) -> Result<Option<&str>, String> {
+        match (self.policy, &self.view_dir, &self.view_url) {
+            (PolicySource::File, ..) => Ok(None),
+            (PolicySource::Signed, Some(_), Some(url)) if url.starts_with("https://") && !url.ends_with('/') => Ok(Some(url)),
+            _ => Err("nedryd.yaml: `policy: signed` needs `view_dir`, and `view_url` with https:// and no / at the end".into()),
+        }
+    }
 }
 
 /// How commands start.
@@ -83,6 +115,7 @@ pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, Str
         name: config.hub_name.clone(),
         address: config.hub_address.clone(),
         token: Some(token(dir)?),
+        says: Some((nedry_core::PROTOCOL_HEADER, nedry_core::Speaks::this().to_string())),
     })
 }
 
@@ -113,7 +146,68 @@ pub fn token_hash(dir: &Path) -> Result<String, String> {
 }
 
 pub fn policy(dir: &Path) -> Result<Policy, String> {
+    whole(dir)?;
     Policy::parse(&read_private(&dir.join("policy.yaml"))?).map_err(|e| format!("policy.yaml: {e}"))
+}
+
+/// The text of `policy.yaml` and `requesters.yaml`.
+pub fn policy_texts(dir: &Path) -> Result<(String, String), String> {
+    whole(dir)?;
+    Ok((read_private(&dir.join("policy.yaml"))?, read_private(&dir.join("requesters.yaml"))?))
+}
+
+const NEXT_POLICY: &str = "policy.next";
+
+/// While a change is half done, the two files may not belong together: nobody uses them.
+fn whole(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir.join(NEXT_POLICY)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("a change of the policy is half done ({NEXT_POLICY}), and nedryd is trying to end it")),
+    }
+}
+
+/// Replaces both files. They are two, so the whole change is written down first: after a cut, `finish_policy` ends it, and
+/// a host never uses one file of each. If it fails, the old ones stay. The caller has `lock_keys`.
+pub fn write_policy(dir: &Path, policy: &str, requesters: &str) -> Result<(), String> {
+    let old = policy_texts(dir)?;
+    let both = serde_json::to_string(&(policy, requesters)).map_err(|e| e.to_string())?;
+    replace(&dir.join(NEXT_POLICY), &both)?;
+    finish_policy(dir).map_err(|why| {
+        let back = |name: &str, text: &str| {
+            let path = dir.join(name);
+            if read_private(&path)? == text { Ok(()) } else { replace(&path, text) }
+        };
+        let undone = back("policy.yaml", &old.0)
+            .and_then(|()| back("requesters.yaml", &old.1))
+            .and_then(|()| std::fs::remove_file(dir.join(NEXT_POLICY)).map_err(|e| e.to_string()));
+        match undone {
+            Ok(()) => format!("{why}. The old policy stays"),
+            Err(_) => format!("{why}. It is half done: this host refuses everything until nedryd can end it"),
+        }
+    })
+}
+
+/// Ends a change that was cut. The caller has `lock_keys`.
+pub fn finish_policy(dir: &Path) -> Result<(), String> {
+    let next = dir.join(NEXT_POLICY);
+    if !next.exists() {
+        return Ok(());
+    }
+    let (policy, requesters): (String, String) =
+        serde_json::from_str(&read_private(&next)?).map_err(|e| format!("{NEXT_POLICY}: {e}"))?;
+    replace(&dir.join("policy.yaml"), &policy)?;
+    replace(&dir.join("requesters.yaml"), &requesters)?;
+    std::fs::remove_file(&next).map_err(|e| format!("{NEXT_POLICY}: {e}"))
+}
+
+/// In one step, so nobody reads half of it.
+fn replace(path: &Path, text: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    let _ = std::fs::remove_file(&new);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(fail)?;
+    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, path)).map_err(fail)
 }
 
 /// Read each time, because users change while the daemon runs.
@@ -122,8 +216,26 @@ pub fn account(name: &str) -> Result<Account, String> {
 }
 
 pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {
+    whole(dir)?;
+    requesters_in(&read_private(&dir.join("requesters.yaml"))?)
+}
+
+pub fn requesters_in(text: &str) -> Result<BTreeMap<String, u32>, String> {
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
-    parse_requesters(&read_private(&dir.join("requesters.yaml"))?, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
+    parse_requesters(text, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
+}
+
+/// The account of each requester, with its number: the name alone may belong to somebody else tomorrow.
+pub fn accounts_in(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
+    let name = |uid: u32| {
+        passwd.lines().find_map(|l| {
+            let mut fields = l.split(':');
+            let user = fields.next()?;
+            (fields.nth(1)?.parse() == Ok(uid)).then(|| format!("{user} ({uid})"))
+        })
+    };
+    Ok(requesters_in(text)?.into_iter().map(|(who, uid)| (who, name(uid).unwrap_or_else(|| uid.to_string()))).collect())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,6 +245,9 @@ pub struct KeyEntry {
     pub credential_id: String,
     pub es256_public_key: String,
     pub mldsa65_public_key: String,
+    /// It may sign new policies too, not only commands.
+    #[serde(default)]
+    pub policy: bool,
 }
 
 pub type KeyFile = BTreeMap<String, Vec<KeyEntry>>;
@@ -144,10 +259,87 @@ pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
 /// Only one at a time changes the keys, here or in another process, until the answer goes away. Take it before reading, or
 /// a passkey that somebody has just removed could come back.
 pub fn lock_keys(dir: &Path) -> Result<std::fs::File, String> {
+    flock(dir, rustix::fs::FlockOperation::LockExclusive)
+}
+
+/// To read files that go together, while no process is in the middle of changing them.
+pub fn lock_shared(dir: &Path) -> Result<std::fs::File, String> {
+    flock(dir, rustix::fs::FlockOperation::LockShared)
+}
+
+fn flock(dir: &Path, how: rustix::fs::FlockOperation) -> Result<std::fs::File, String> {
     let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
     let folder = std::fs::File::open(dir).map_err(fail)?;
-    rustix::fs::flock(&folder, rustix::fs::FlockOperation::LockExclusive).map_err(|e| fail(e.into()))?;
+    rustix::fs::flock(&folder, how).map_err(|e| fail(e.into()))?;
     Ok(folder)
+}
+
+/// One name in each line, or `*` for the whole host. Without the file nothing is locked.
+const LOCKED: &str = "locked";
+const EVERYTHING: &str = "*";
+
+fn locks(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join(LOCKED);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        // Any other problem ends as an error, and an error refuses.
+        _ => Ok(read_private(&path)?.lines().map(str::to_owned).collect()),
+    }
+}
+
+/// An error if the whole host is locked, or that requester. A file that cannot be read locks everything.
+pub fn not_locked(dir: &Path, who: Option<&str>) -> Result<(), String> {
+    let locks = locks(dir).map_err(|e| format!("this host is locked: {e}"))?;
+    if locks.iter().any(|l| l == EVERYTHING) {
+        return Err("this host is locked by its admin, and refuses everything".into());
+    }
+    match who {
+        Some(who) if locks.iter().any(|l| l == who) => Err(format!("{who} is locked by the admin of this host")),
+        _ => Ok(()),
+    }
+}
+
+pub fn lock(dir: &Path, who: Option<&str>) -> Result<(), String> {
+    let _lock = lock_keys(dir)?;
+    let Some(who) = who else {
+        // Locking everything has to work also when the file is broken. The locks of each one stay, if they can be read.
+        let mut all = locks(dir).unwrap_or_default();
+        all.retain(|l| l != EVERYTHING);
+        all.push(EVERYTHING.into());
+        return replace(&dir.join(LOCKED), &(all.join("\n") + "\n"));
+    };
+    // A name with a mistake would lock nobody.
+    if !requesters(dir)?.contains_key(who) {
+        return Err(format!("{who:?} is not a requester of this host. Nothing was locked"));
+    }
+    let mut all = locks(dir)?;
+    if !all.iter().any(|l| l == who) {
+        all.push(who.to_owned());
+    }
+    replace(&dir.join(LOCKED), &(all.join("\n") + "\n"))
+}
+
+/// Without a name it takes away every lock.
+pub fn unlock(dir: &Path, who: Option<&str>) -> Result<(), String> {
+    let _lock = lock_keys(dir)?;
+    let mut all = if who.is_some() { locks(dir)? } else { Vec::new() };
+    if let Some(who) = who {
+        if all.iter().any(|l| l == EVERYTHING) {
+            return Err("the whole host is locked: sudo nedry unlock takes away every lock".into());
+        }
+        let before = all.len();
+        all.retain(|l| l != who);
+        if all.len() == before {
+            return Err(format!("{who:?} was not locked"));
+        }
+    }
+    if !all.is_empty() {
+        return replace(&dir.join(LOCKED), &(all.join("\n") + "\n"));
+    }
+    match std::fs::remove_file(dir.join(LOCKED)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{LOCKED}: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// Replaces the file in one step, so nobody reads half of it. The caller has `lock_keys`. JSON is valid YAML, and quotes every value.
@@ -160,6 +352,9 @@ pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
                 "  - name: {}\n    credential_id: {:?}\n    es256_public_key: {:?}\n    mldsa65_public_key: {:?}\n",
                 k.name, k.credential_id, k.es256_public_key, k.mldsa65_public_key
             ));
+            if k.policy {
+                text.push_str("    policy: true\n");
+            }
         }
         if list.is_empty() {
             text.pop();
@@ -169,11 +364,7 @@ pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
     if keys.is_empty() {
         text.push_str("{}\n");
     }
-    let (path, new) = (dir.join("approvers.yaml"), dir.join("approvers.yaml.new"));
-    let fail = |e: std::io::Error| format!("{}: {e}", new.display());
-    let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(fail)?;
-    file.write_all(text.as_bytes()).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&new, path)).map_err(fail)
+    replace(&dir.join("approvers.yaml"), &text)
 }
 
 pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
@@ -186,6 +377,7 @@ pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
                 mldsa65: decode(&entry.mldsa65_public_key)?,
                 credential_id: entry.credential_id,
                 approver: approver.clone(),
+                policy: entry.policy,
             });
         }
     }

@@ -1,0 +1,9 @@
+listen: 0.0.0.0:443
+# The hub asks its Tailscale node for the certificate, and again before it ends.
+certificate: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}
+data: /data
+identity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}
+# Devices that may see the list, create a passkey and get notifications: their "ID" in `tailscale status --json`.
+# Seeing is not approving: that always needs a passkey.
+viewers: ["ID-OF-YOUR-PHONE"]
+push: {}

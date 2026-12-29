@@ -4,8 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Step, valid_user};
+use nedry_core::{Ask, Permission, Step, valid_user};
 use serde::Deserialize;
+
+mod diff;
+pub use diff::{Change, What, account_changes, changes};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +88,19 @@ impl Policy {
             None => Decision::Refused,
         }
     }
+
+    /// What each rule gives that requester, for `nedry whoami`. As in `decide`, only the first rule for a user counts.
+    pub fn permissions(&self, requester: &str) -> Vec<Permission> {
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for r in self.rules.iter().filter(|r| r.who == requester) {
+            let run_as: Vec<_> = r.run_as.iter().filter(|u| seen.insert(u.as_str())).cloned().collect();
+            if !run_as.is_empty() {
+                found.push(Permission { rule: r.id.clone(), can: "any".into(), run_as, approvers: r.approvers.clone() });
+            }
+        }
+        found
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +115,10 @@ pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32
     let mut found = BTreeMap::new();
     let mut uids = BTreeSet::new();
     for (name, entry) in entries {
+        // It is part of the path of a socket, which cannot be longer than 107 bytes.
+        if name.len() > 32 {
+            return Err(format!("requester name longer than 32 letters: {name:?}"));
+        }
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return Err(format!("requester name not allowed: {name:?}"));
         }
@@ -213,7 +233,16 @@ pub fn flags(ask: &Ask, uid: u32) -> BTreeSet<String> {
         let user_tools = ["useradd", "usermod", "userdel", "passwd", "chpasswd", "gpasswd"];
         add("guardrail", user_tools.contains(&program) || guarded.iter().any(|g| line.contains(g)));
         let paths = step.argv.iter().filter(|a| !names.contains(*a)).chain([&step.cwd]);
-        add("mutable-input", paths.into_iter().any(|p| writable_by(&Path::new(&step.cwd).join(p), uid)));
+        let open: BTreeSet<_> = paths
+            .map(|p| Path::new(&step.cwd).join(p))
+            .filter(|p| writable_by(p, uid))
+            .map(|p| p.display().to_string())
+            .collect();
+        add("mutable-input", !open.is_empty());
+        // Which ones, because a warning that never says it ends up ignored.
+        for path in open.iter().filter(|p| p.len() <= 300).take(5) {
+            add(&format!("mutable-input:{path}"), true);
+        }
     }
     found
 }
@@ -237,6 +266,35 @@ mod tests {
 
     fn step(argv: &[&str]) -> Step {
         Step { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: "/".into() }
+    }
+
+    #[test]
+    fn whoami_says_the_same_as_decide() {
+        let rule = |id: &str, users: &str, by: &str| {
+            format!("  - {{id: {id}, who: bot, can: any, run_as: [{users}], approval: required, approvers: [{by}]}}\n")
+        };
+        let text = format!(
+            "version: 1\nrules:\n{}{}{}",
+            rule("one", "root", "admin"),
+            rule("two", "root", "other"),
+            rule("three", "root, www-data", "other")
+        );
+        let policy = Policy::parse(&text).unwrap();
+        let shown: Vec<_> = policy.permissions("bot").into_iter().map(|p| (p.rule, p.run_as)).collect();
+        assert_eq!(shown, [("one".to_owned(), vec!["root".to_owned()]), ("three".to_owned(), vec!["www-data".to_owned()])]);
+    }
+
+    #[test]
+    fn the_examples_are_valid() {
+        let policy = Policy::parse(include_str!("../../../examples/host/policy.yaml")).unwrap();
+        assert!(matches!(policy.decide("bot", "root"), Decision::Required { .. }));
+        // Every whole policy of the design, too.
+        let design = include_str!("../../../docs/design.md");
+        let whole: Vec<_> = design.split("```yaml\n").skip(1).filter(|b| b.contains("policy.yaml\nversion: 1")).collect();
+        assert!(!whole.is_empty());
+        for block in whole {
+            Policy::parse(block.split("```").next().unwrap()).unwrap();
+        }
     }
 
     #[test]
@@ -350,7 +408,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nedry-flags-{}", std::process::id()));
         std::fs::write(&path, "x").unwrap();
         let ask = Ask { steps: vec![step(&["/bin/cat", path.to_str().unwrap()])], ..Ask::default() };
-        assert!(flags(&ask, mine).contains("mutable-input"));
+        let found = flags(&ask, mine);
+        assert!(found.contains("mutable-input") && found.contains(&format!("mutable-input:{}", path.display())), "{found:?}");
         std::fs::remove_file(path).unwrap();
     }
 }

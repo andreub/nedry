@@ -8,6 +8,7 @@ use std::os::unix::fs::{PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -361,11 +362,7 @@ impl World {
 
     /// The hub has just started, so the host may need some tries.
     pub fn ask_when_ready(&self, host: &str, args: &[&str]) -> Asked {
-        let start = Instant::now();
-        while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
-            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        self.connected();
         self.ask(host, args)
     }
     /// Waits until the hub has that request, after a restart.
@@ -379,7 +376,7 @@ impl World {
 
     pub fn client(&self, token: Option<String>) -> Client {
         let tls = nedry_http::client_config(&std::fs::read(self.dir.join("cert.pem")).unwrap()).unwrap();
-        Client { tls, name: NAME.into(), address: format!("127.0.0.1:{}", self.hub_port), token }
+        Client { tls, name: NAME.into(), address: format!("127.0.0.1:{}", self.hub_port), token, says: None }
     }
 
     pub fn call(&self, token: Option<String>, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
@@ -395,6 +392,59 @@ impl World {
         let mut conn = client.connect(Duration::from_secs(10)).unwrap();
         let body = serde_json::to_vec(body).unwrap();
         client.send_with(&mut conn, "POST", path, &[("Origin", origin)], &body, 1 << 20).unwrap().status
+    }
+
+    /// Changes a file of a host, which starts again.
+    pub fn restart_with(&mut self, host: &'static str, file: &str, change: impl FnOnce(String) -> String) {
+        self.stop_host(host);
+        let path = self.dir.join(host).join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, change(text)).unwrap();
+        self.start_host(host);
+    }
+
+    /// That host takes new policies from the phone, and `w.key` may sign them.
+    pub fn sign_policies(&mut self, host: &'static str) {
+        let view = self.dir.join(format!("view-{host}"));
+        self.restart_with(host, "nedryd.yaml", |t| {
+            format!("{t}policy: signed\nview_dir: {}\nview_url: https://view.example.com\n", view.display())
+        });
+        let etc = self.dir.join(host);
+        let out =
+            Command::new(binary("nedry")).args(["approver", "policy", "admin", "phone", "on", "--config"]).arg(etc).output();
+        assert!(out.unwrap().status.success());
+        self.connected();
+    }
+
+    /// Waits until the hub has both hosts.
+    pub fn connected(&self) {
+        let start = Instant::now();
+        while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Proposes a policy on the phone: the id of the request of the host, or why there is none.
+    pub fn propose(&self, host: &str, policy: &str, requesters: &str) -> Result<String, String> {
+        let client = self.client(None);
+        let mut conn = client.connect(Duration::from_secs(15)).unwrap();
+        let body = serde_json::json!({ "host": host, "policy": policy, "requesters": requesters }).to_string();
+        let path = "/api/v1/policies/propose";
+        let answer = client.send_with(&mut conn, "POST", path, &[("Origin", ORIGIN)], body.as_bytes(), 1 << 20).unwrap();
+        let text = serde_json::from_slice(&answer.body).unwrap_or_default();
+        if answer.status == 200 { Ok(text) } else { Err(format!("{} {text}", answer.status)) }
+    }
+    pub fn sign_policy(&self, id: &str, key: &SoftKey) -> Assertion {
+        key.prove(nedry_core::POLICY_CONTEXT, &self.look(id).1, ORIGIN, NAME).assertion
+    }
+    /// Waits until a request is in that state.
+    pub fn reaches(&self, id: &str, phase: &str) {
+        let start = Instant::now();
+        while self.look(id).0 != phase {
+            assert!(start.elapsed() < Duration::from_secs(5), "it is {} and not {phase}", self.look(id).0);
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// The hosts that took `new`, accepted by `by`.
@@ -539,6 +589,40 @@ impl Asked {
     }
 }
 
+/// In place of a hub that was stopped: it gives the same answer to everything, until dropped.
+pub struct PretendHub(Arc<AtomicBool>, u16);
+impl Drop for PretendHub {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+        // Wakes it up, and the port is free when it answers.
+        while TcpStream::connect(("127.0.0.1", self.1)).is_ok() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+pub fn pretend_hub(w: &World, status: &'static str, says: &'static str) -> PretendHub {
+    let pem = |name: &str| std::fs::read(w.dir.join(name)).unwrap();
+    let tls = nedry_http::server_config(&pem("cert.pem"), &pem("key.pem")).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", w.hub_port)).unwrap();
+    let over = Arc::new(AtomicBool::default());
+    let ended = over.clone();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            if ended.load(Ordering::SeqCst) {
+                return;
+            }
+            let stream = rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp);
+            let mut io = BufReader::new(stream);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") && io.read_line(&mut head).is_ok_and(|n| n > 0) {}
+            let answer = format!("HTTP/1.1 {status}\r\nX-Nedry-Protocol: {says}\r\nContent-Length: 0\r\n\r\n");
+            let _ = io.get_mut().write_all(answer.as_bytes()).and_then(|()| io.get_mut().flush());
+        }
+    });
+    PretendHub(over, w.hub_port)
+}
+
 /// A pretend platform (Telegram, or any webhook) that keeps what it receives.
 pub struct Platform {
     pub port: u16,
@@ -676,5 +760,13 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+    }
+}
+
+pub fn soon(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
