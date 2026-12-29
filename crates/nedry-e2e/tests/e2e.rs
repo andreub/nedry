@@ -228,11 +228,29 @@ fn requesters_are_separate() {
     assert!(!String::from_utf8_lossy(&end.stderr).contains("/r/"));
     // Two requesters wait at the same time; the same one cannot.
     let first = w.ask("host-a", &["--", "true"]);
-    assert_eq!(w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap().status.code(), Some(122));
     let other = Asked::wait(w.nedry("host-a", "reviewer", REVIEWER, &["--", "true"]).spawn().unwrap());
     w.approve(&first.id);
     w.approve(&other.id);
     assert_eq!((first.end().code, other.end().code), (0, 0));
+}
+
+#[test]
+fn several_wait_at_once_and_each_answer_is_for_its_own() {
+    let w = World::with(Setup { limits: Some("{waiting: 3}"), ..Setup::default() });
+    let [first, second, third] = ["one", "two", "three"].map(|t| w.ask("host-a", &["--", "echo", t]));
+    let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
+    assert!(end.status.code() == Some(122) && String::from_utf8_lossy(&end.stderr).contains("already has 3 requests waiting"));
+    // In any order, and a denial is only for one.
+    w.approve(&third.id);
+    assert_eq!(third.end().stdout, "three\n");
+    w.deny(&first.id);
+    assert_eq!(first.end().code, 120);
+    let fourth = w.ask("host-a", &["--", "echo", "four"]);
+    // The signature of one is no good for another.
+    assert_eq!(w.answer(&second.id, &w.sign(&fourth.id)), 200);
+    assert_eq!(second.end().code, 123);
+    w.approve(&fourth.id);
+    assert_eq!(fourth.end().stdout, "four\n");
 }
 
 #[test]
@@ -249,10 +267,38 @@ fn if_the_requester_leaves_a_late_approval_does_nothing() {
     asked.child.kill().unwrap();
     asked.child.wait().unwrap();
     settle();
-    assert_eq!(w.look(&asked.id).0, "denied");
+    assert_eq!(w.look(&asked.id).0, "cancelled");
     assert_eq!(w.answer(&asked.id, &answer), 409);
     settle();
     assert!(!w.dir.join("mark").exists());
+}
+
+/// A cut `ssh` or `docker exec` without a terminal: the program gets no signal, only its output closes.
+#[test]
+fn it_is_cancelled_too_if_only_the_output_closes() {
+    let w = World::new();
+    let mut asked = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let answer = w.sign(&asked.id);
+    settle();
+    assert_eq!(w.look(&asked.id).0, "pending");
+    drop(asked.child.stdout.take().unwrap());
+    settle();
+    assert_eq!(w.look(&asked.id).0, "cancelled");
+    assert_eq!(w.answer(&asked.id, &answer), 409);
+    assert_eq!(asked.child.wait().unwrap().code(), Some(120));
+    assert!(!w.dir.join("mark").exists());
+}
+
+/// Once it runs, a closed output does not hide how it ended, also if it has not written anything.
+#[test]
+fn a_silent_command_keeps_its_exit_code_if_the_output_closes() {
+    let w = World::new();
+    let mut asked = w.ask("host-a", &["--", "sh", "-c", "sleep 2; exit 7"]);
+    w.approve(&asked.id);
+    becomes(&w, &asked.id, "running", 5);
+    settle();
+    drop(asked.child.stdout.take().unwrap());
+    assert_eq!(asked.child.wait().unwrap().code(), Some(7));
 }
 
 #[test]
@@ -316,7 +362,7 @@ fn denials_in_a_row_pause_the_requester() {
     }
     let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
     assert_eq!(end.status.code(), Some(122));
-    assert!(String::from_utf8_lossy(&end.stderr).contains("paused"));
+    assert!(String::from_utf8_lossy(&end.stderr).contains("denied several times in a row, so it has to wait 1 min"));
 }
 
 #[test]
@@ -456,63 +502,6 @@ fn the_log_says_who_what_and_why() {
     assert!(log.contains("ALERT bad approval") && log.contains("UnknownCredential"));
 }
 
-/// Adding an approver without a browser: what the host checks by itself.
-#[test]
-fn only_a_verified_passkey_with_the_admins_yes_is_added() {
-    use std::io::{BufRead, BufReader, Read, Write};
-    let w = World::new();
-    let config = text(&w, "host-a");
-    let add = |answer: &dyn Fn(&str, &[u8]) -> nedry_core::EnrollmentAnswer, admin: &str| {
-        let mut p = Command::new(binary("nedry"));
-        p.args(["approver", "add", "admin", "new", "--config", &config]);
-        p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-        let mut p = p.spawn().unwrap();
-        let mut out = BufReader::new(p.stdout.take().unwrap());
-        let id = loop {
-            let mut line = String::new();
-            assert!(out.read_line(&mut line).unwrap() > 0);
-            if let Some((_, id)) = line.trim().rsplit_once("/enroll/") {
-                break id.to_owned();
-            }
-        };
-        let body = serde_json::to_vec(&answer(&id, &w.look(&id).1)).unwrap();
-        let path = format!("/api/v1/enrollments/{id}/answer");
-        assert_eq!(w.call(None, "POST", &path, &body).0, 200);
-        assert_eq!(w.call(None, "POST", &path, &body).0, 409, "only the first answer counts");
-        assert_eq!(w.call(Some(w.token("host-b")), "GET", &path, b"").0, 404, "another host cannot see it");
-        let _ = writeln!(p.stdin.take().unwrap(), "{admin}");
-        out.read_to_string(&mut String::new()).unwrap();
-        p.wait().unwrap().success()
-    };
-    let key = nedry_testkey::SoftKey::new();
-    let other = nedry_testkey::SoftKey::new();
-    let good = |_: &str, bytes: &[u8]| key.enroll(bytes, ORIGIN, NAME);
-    let mixed = |_: &str, bytes: &[u8]| nedry_core::EnrollmentAnswer {
-        mldsa65: nedry_core::b64(&other.mldsa65_public()),
-        ..good("", bytes)
-    };
-    let elsewhere = |_: &str, bytes: &[u8]| key.enroll(bytes, "https://evil.example", NAME);
-    assert!(!add(&mixed, "yes"));
-    assert!(!add(&elsewhere, "yes"));
-    assert!(!add(&good, "y"));
-    let asked = w.ask("host-a", &["--", "true"]);
-    let bytes = w.look(&asked.id).1;
-    w.answer(&asked.id, &key.sign(&bytes, ORIGIN, NAME, &Forge::default()));
-    assert_eq!(asked.end().code, 123, "nothing was added yet");
-
-    assert!(add(&good, "yes"));
-    let run = |key: &nedry_testkey::SoftKey| {
-        let asked = w.ask("host-a", &["--", "true"]);
-        w.answer(&asked.id, &key.sign(&w.look(&asked.id).1, ORIGIN, NAME, &Forge::default()));
-        asked.end().code
-    };
-    assert_eq!((run(&key), run(&w.key)), (0, 0), "the new one and the old one");
-    let remove =
-        Command::new(binary("nedry")).args(["approver", "remove", "admin", "new", "--config", &config]).output().unwrap();
-    assert!(remove.status.success());
-    assert_eq!((run(&key), run(&w.key)), (123, 0));
-}
-
 #[test]
 fn without_a_passkey_on_the_host_nobody_is_asked() {
     let w = World::new();
@@ -520,30 +509,6 @@ fn without_a_passkey_on_the_host_nobody_is_asked() {
     let end = w.nedry("host-a", "bot", BOT, &["--", "true"]).output().unwrap();
     assert_eq!(end.status.code(), Some(122));
     assert!(String::from_utf8_lossy(&end.stderr).contains("no approver"));
-}
-
-/// The hub answers "not yet" after 25 seconds, and the terminal must keep waiting. People take longer than that.
-#[test]
-fn a_slow_person_can_still_add_a_passkey() {
-    use std::io::{BufRead, BufReader, Write};
-    let w = World::new();
-    let mut p = Command::new(binary("nedry"));
-    p.args(["approver", "add", "admin", "slow", "--config", &text(&w, "host-a")]);
-    let mut p = p.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
-    let mut out = BufReader::new(p.stdout.take().unwrap());
-    let id = loop {
-        let mut line = String::new();
-        assert!(out.read_line(&mut line).unwrap() > 0);
-        if let Some((_, id)) = line.trim().rsplit_once("/enroll/") {
-            break id.to_owned();
-        }
-    };
-    std::thread::sleep(std::time::Duration::from_secs(27));
-    let key = nedry_testkey::SoftKey::new();
-    let body = serde_json::to_vec(&key.enroll(&w.look(&id).1, ORIGIN, NAME)).unwrap();
-    assert_eq!(w.call(None, "POST", &format!("/api/v1/enrollments/{id}/answer"), &body).0, 200);
-    let _ = writeln!(p.stdin.take().unwrap(), "yes");
-    assert!(p.wait().unwrap().success());
 }
 
 #[test]
@@ -574,4 +539,116 @@ fn a_renewed_certificate_is_used_without_a_restart() {
     // The connection that the host opened before is still good.
     w.approve(&asked.id);
     assert_eq!(asked.end().stdout, "still here\n");
+}
+
+fn becomes(w: &World, id: &str, phase: &str, limit: u64) {
+    let deadline = Instant::now() + Duration::from_secs(limit);
+    while w.look(id).0 != phase {
+        assert!(Instant::now() < deadline, "it is {} and not {phase}", w.look(id).0);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+/// Ctrl+C in a real terminal, while it waits.
+#[test]
+fn ctrl_c_in_a_terminal_cancels_it() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let w = World::new();
+    let line = format!("{} run -- touch {}", binary("nedry").display(), text(&w, "mark"));
+    let mut child = Command::new("script")
+        .args(["-qec", &line, "/dev/null"])
+        .env("NEDRY_SOCKET", w.socket("host-a", "bot"))
+        .current_dir(w.home(BOT))
+        .uid(BOT)
+        .gid(BOT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let id = loop {
+        let mut seen = String::new();
+        assert!(output.read_line(&mut seen).unwrap() > 0, "no link");
+        if let Some((_, id)) = seen.trim().rsplit_once("/r/") {
+            break id.to_owned();
+        }
+    };
+    let answer = w.sign(&id);
+    child.stdin.as_mut().unwrap().write_all(b"\x03").unwrap();
+    becomes(&w, &id, "cancelled", 5);
+    assert_eq!(w.answer(&id, &answer), 409);
+    child.wait().unwrap();
+    assert!(!w.dir.join("mark").exists());
+}
+
+#[test]
+fn a_restarted_host_leaves_nothing_waiting_on_the_phone() {
+    let mut w = World::new();
+    let waiting = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let running = w.ask("host-a", &["--", "sleep", "30"]);
+    let other = w.ask("host-b", &["--", "true"]);
+    let late = w.sign(&waiting.id);
+    let (first, second) = (waiting.id.clone(), running.id.clone());
+    w.approve(&running.id);
+    becomes(&w, &running.id, "running", 5);
+    w.stop_host("host-a");
+    assert_eq!(waiting.end().code, 123, "the terminal does not wait for ever");
+    running.end();
+    w.start_host("host-a");
+    becomes(&w, &first, "cancelled", 8);
+    becomes(&w, &second, "lost", 8);
+    assert_eq!(w.look(&other.id).0, "pending", "the other host has nothing to do with it");
+    assert_eq!(w.answer(&first, &late), 409);
+    w.approve(&other.id);
+    assert_eq!(other.end().code, 0);
+    let again = w.ask("host-a", &["--", "echo", "back"]);
+    w.approve(&again.id);
+    assert_eq!(again.end().stdout, "back\n");
+    assert!(!w.dir.join("mark").exists());
+}
+
+/// The host went away and never came back: the hub closes the request on its own.
+#[test]
+fn a_request_without_a_host_expires_on_the_phone() {
+    let mut w = World::new();
+    let asked = w.ask("host-a", &["--", "true"]);
+    let mut request: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    let id = nedry_core::random_id().unwrap();
+    request["id"] = id.clone().into();
+    request["expires_at"] = (request["created_at"].as_u64().unwrap()).into();
+    w.stop_host("host-a");
+    let body = serde_json::to_vec(&request).unwrap();
+    assert_eq!(w.call(Some(w.token("host-a")), "POST", "/api/v1/requests", &body).0, 200);
+    assert_eq!(w.look(&id).0, "pending");
+    // With the id of a good one it is refused, and its short time does not count for the good one.
+    let good = w.ask("host-b", &["--", "true"]);
+    let mut fake: serde_json::Value = serde_json::from_slice(&w.look(&good.id).1).unwrap();
+    fake["expires_at"] = fake["created_at"].clone();
+    let body = serde_json::to_vec(&fake).unwrap();
+    assert_eq!(w.call(Some(w.token("host-b")), "POST", "/api/v1/requests", &body).0, 409);
+    becomes(&w, &id, "expired", 15);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(w.look(&good.id).0, "pending");
+}
+
+/// Two devices, or two taps: only the first answer counts.
+#[test]
+fn only_the_first_answer_counts() {
+    let w = World::new();
+    let asked = w.ask("host-a", &["--", "touch", &text(&w, "mark")]);
+    let answer = w.sign(&asked.id);
+    w.deny(&asked.id);
+    assert_eq!(w.answer(&asked.id, &answer), 409);
+    asked.end();
+    assert!(!w.dir.join("mark").exists());
+    let asked = w.ask("host-a", &["--", "sh", "-c", &format!("echo x >> {}", text(&w, "count"))]);
+    let answer = w.sign(&asked.id);
+    let codes: Vec<u16> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..6).map(|_| s.spawn(|| w.answer(&asked.id, &answer))).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(codes.iter().filter(|c| **c == 200).count(), 1, "{codes:?}");
+    assert_eq!(asked.end().code, 0);
+    assert_eq!(std::fs::read_to_string(w.dir.join("count")).unwrap(), "x\n");
 }

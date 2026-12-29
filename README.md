@@ -39,7 +39,7 @@ demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of your
 demo/demo.sh down      # removes everything
 ```
 
-The address without a path (`https://nedry-demo…`) lists every request, live. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
+The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
 
@@ -86,10 +86,12 @@ NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
 It needs systemd, a C library as new as the one of Debian 13, and the hub running. The program comes from the private image, so log in to ghcr.io first. Do it in a folder that no other user can write to, because root is going to run that file:
 
 ```bash
-id=$(docker create ghcr.io/andreub/nedry-host:0.1.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
+id=$(docker create ghcr.io/andreub/nedry-host:0.2.0 /nedry) && docker cp "$id":/nedry . && docker rm "$id"
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
+
+The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
 
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
@@ -97,7 +99,10 @@ For notifications sent by the host, such as Telegram, copy `/nedry-notify` next 
 
 ## Publish a version
 
-Set `version` in `Cargo.toml`, merge, and push the tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
+Set `version` in `Cargo.toml`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR.
+
+To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
+drop-in, only in that container. A real amd64 host does not need it.
 
 ## License
 

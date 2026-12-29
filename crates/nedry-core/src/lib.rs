@@ -4,13 +4,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
-use aws_lc_rs::{digest, rand};
+use aws_lc_rs::{digest, hmac, rand};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 
 pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
+pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
+pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
+pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
+pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
+/// Orders that say when they were signed are good for this long, before and after (seconds).
+pub const ORDER_SECONDS: u64 = 300;
 pub const REQUEST_SECONDS: u64 = 300;
 pub const MAX_ARGV_BYTES: usize = 32 * 1024;
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
@@ -274,25 +280,62 @@ pub struct Assertion {
     pub mldsa65: String,
 }
 
-/// Invitation to add a passkey to a host. Its exact bytes are signed, like a request.
+/// The public keys of a new passkey, and both signatures over the name of the hub, which prove that it works.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Enrollment {
-    pub v: u32,
-    pub id: String,
-    pub host: String,
-    pub approver: String,
-    pub device: String,
-    pub expires_at: u64,
-}
-
-/// The new public keys, and a signature made with them.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EnrollmentAnswer {
+pub struct NewPasskey {
     pub es256: String,
     pub mldsa65: String,
     pub assertion: Assertion,
+}
+
+/// A host that asks a person to add it, or to add their passkey to it. The link on its terminal carries a secret that the
+/// hub never gets, only this id made from it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pairing {
+    pub id: String,
+    pub host: String,
+    /// The name that the passkey will have on that host.
+    pub approver: String,
+}
+
+/// The answer of the phone, on its way to the host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paired {
+    /// Name of the device that created the passkey. Only to tell them apart.
+    #[serde(default)]
+    pub device: String,
+    /// Signed over [`Pairing::text`].
+    pub passkey: NewPasskey,
+    /// Made with the secret of the link: it proves to the host that these keys come from whoever saw its terminal.
+    pub mac: String,
+}
+
+impl Pairing {
+    pub fn id_of(secret: &[u8]) -> String {
+        b64(&sha256(&[b"nedry/v1/pair-id", &[0], secret]))
+    }
+
+    /// The bytes that the passkey signs. `token` is the hash of the token of the host.
+    pub fn text(&self, hub: &str, token: &str) -> String {
+        [hub, &self.host, token, &self.approver, &self.id].join("\n")
+    }
+}
+
+impl Paired {
+    fn covered(passkey: &NewPasskey) -> String {
+        [passkey.assertion.credential_id.as_str(), &passkey.es256, &passkey.mldsa65].join("\n")
+    }
+    pub fn mac_of(secret: &[u8], passkey: &NewPasskey) -> String {
+        b64(hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, secret), Self::covered(passkey).as_bytes()).as_ref())
+    }
+    /// In constant time.
+    pub fn is_from(&self, secret: &[u8]) -> bool {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+        unb64(&self.mac).is_some_and(|mac| hmac::verify(&key, Self::covered(&self.passkey).as_bytes(), &mac).is_ok())
+    }
 }
 
 /// Short text to compare on the phone and on the terminal. It covers both keys and the credential.
@@ -323,12 +366,72 @@ pub fn valid_name(word: &str) -> bool {
     word.len() <= 40 && word.starts_with(|c: char| c.is_ascii_lowercase()) && word.chars().all(ok)
 }
 
+/// Somebody removes a passkey: from the hub, and from every host that trusts it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    /// The passkey that goes.
+    pub id: String,
+    /// When it was created on the hub, so that an old signature is good for nothing there if it comes back.
+    pub created_at: u64,
+    /// The passkey that says so: the same one, or an older one.
+    pub by: NewPasskey,
+}
+
+impl Removal {
+    /// The bytes that the passkey signs.
+    pub fn text(&self, hub: &str) -> String {
+        [hub, &self.id, &self.created_at.to_string()].join("\n")
+    }
+}
+
+/// Somebody accepts one more passkey on the hosts that trust theirs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endorsement {
+    /// The new one, as it was created: with its own signatures, which prove that it works.
+    pub passkey: NewPasskey,
+    /// Name of the device that created it. Only to tell them apart.
+    #[serde(default)]
+    pub device: String,
+    /// When it was signed, so that nobody can use it later to bring back a passkey that was removed.
+    pub at: u64,
+    /// The passkey that says so.
+    pub by: NewPasskey,
+}
+
+impl Endorsement {
+    /// The bytes that the passkey signs.
+    pub fn text(&self, hub: &str) -> String {
+        let new = &self.passkey;
+        [hub, &new.assertion.credential_id, &new.es256, &new.mldsa65, &self.at.to_string()].join("\n")
+    }
+}
+
+/// Somebody removes a host from the hub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostRemoval {
+    pub host: String,
+    pub at: u64,
+    pub by: NewPasskey,
+}
+
+impl HostRemoval {
+    /// The bytes that the passkey signs.
+    pub fn text(&self, hub: &str) -> String {
+        [hub, &self.host, &self.at.to_string()].join("\n")
+    }
+}
+
 /// What the hub sends to a host through its stream.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HubMessage {
     Assertion { id: String, assertion: Assertion },
     Denied { id: String },
+    Forget { removal: Box<Removal> },
+    Trust { endorsement: Box<Endorsement> },
 }
 
 /// What the daemon sends to the CLI, one JSON object per line.
@@ -345,6 +448,8 @@ pub enum CliEvent {
         channel: String,
         ok: bool,
     },
+    /// It was approved, and from now on it runs.
+    Started,
     Output {
         err: bool,
         data: String,

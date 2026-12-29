@@ -11,10 +11,14 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use nedry_core::{hex, host_code, sha256, valid_name};
+use nedry_approval::{Site, check_host_removal};
+use nedry_core::{HostRemoval, hex, host_code, sha256, valid_name};
 use serde::{Deserialize, Serialize};
 
+use crate::history::What;
 use crate::identity::Peer;
+use crate::list::from_our_page;
+use crate::passkeys::seen_by_the_browser;
 use crate::push::write_private;
 use crate::{Hub, Shared, lock};
 
@@ -29,6 +33,12 @@ pub struct Known {
     token: String,
     /// The only device that may use that token, if the identity provider knew it.
     node: Option<String>,
+}
+
+impl Known {
+    pub fn token(&self) -> &str {
+        &self.token
+    }
 }
 
 struct Waiting {
@@ -49,7 +59,7 @@ pub struct Hosts {
 }
 
 /// SHA-256 of the token of the call.
-fn token(headers: &HeaderMap) -> Option<String> {
+pub fn token(headers: &HeaderMap) -> Option<String> {
     let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
     Some(hex(&sha256(&[token.as_bytes()])))
 }
@@ -105,6 +115,29 @@ impl Hosts {
         })
     }
 
+    /// Another host has that name.
+    pub fn taken(&self, name: &str, new: &Known) -> bool {
+        lock(&self.known).get(name).is_some_and(|old| old != new)
+    }
+
+    /// Somebody added it from the phone. False if it was in already, which is fine.
+    pub fn welcome(&self, name: &str, new: &Known) -> Result<bool, String> {
+        let mut known = lock(&self.known);
+        match known.get(name) {
+            Some(old) if old == new => return Ok(false),
+            Some(_) => return Err(format!("there is already a host called {name}: remove it first")),
+            None => {}
+        }
+        let mut next = known.clone();
+        next.insert(name.to_owned(), new.clone());
+        self.save(&next)?;
+        *known = next;
+        // `accept` takes them in the other order, so never both at once here.
+        drop(known);
+        lock(&self.waiting).retain(|w| w.name != name);
+        Ok(true)
+    }
+
     fn remove(&self, name: &str) -> Result<String, String> {
         let mut known = lock(&self.known);
         let mut next = known.clone();
@@ -126,7 +159,40 @@ impl Hosts {
     }
 }
 
+/// What the settings show.
+#[derive(Serialize)]
+pub struct Shown {
+    pub name: String,
+    connected: bool,
+    /// The IDs of the passkeys that it trusts, if it has said so.
+    passkeys: Option<Vec<String>>,
+}
+
 impl Hub {
+    pub fn known_hosts(&self) -> Vec<Shown> {
+        let names: Vec<String> = lock(&self.hosts.known).keys().cloned().collect();
+        let streams = lock(&self.streams);
+        names
+            .into_iter()
+            .map(|name| Shown {
+                connected: streams.get(&name).is_some_and(|s| !s.is_closed()),
+                passkeys: self.held.of(&name),
+                name,
+            })
+            .collect()
+    }
+
+    /// `from` is the device where somebody did it, if it was not here.
+    fn remove_host(&self, name: &str, from: &str) -> Result<String, String> {
+        let done = self.hosts.remove(name)?;
+        lock(&self.streams).remove(name);
+        self.removals.without(name);
+        self.held.without(name);
+        self.hosts.removed.notify_waiters();
+        self.note(What::HostRemoved, name, from);
+        Ok(done)
+    }
+
     /// The host that owns the token, if it calls from its own device.
     pub async fn host(&self, headers: &HeaderMap, peer: Peer) -> Result<(String, Known), StatusCode> {
         let token = token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
@@ -139,12 +205,53 @@ impl Hub {
         }
         Ok((name, known))
     }
+
+    /// A host with that token, and a name of its device that is safe in a terminal. If the token is of a host that is
+    /// already in, it stays as it was accepted.
+    pub async fn newcomer(&self, token: String, peer: Peer) -> (Known, String) {
+        let device = self.identity.identify(peer).await;
+        let (node, device) = device.map_or((None, "unknown device".to_owned()), |d| (Some(d.id), d.name));
+        let device = device.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. ".contains(*c)).take(64).collect();
+        let old = lock(&self.hosts.known).values().find(|k| k.token == token).cloned();
+        // A token that was accepted without a device keeps working without it, and with one only from that one.
+        let same = old.filter(|k| k.node.is_none() || k.node == node);
+        (same.unwrap_or(Known { token, node }), device)
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Join {
     host: String,
+}
+
+/// Somebody removes a host from the settings. It needs a passkey that the host trusts. If it trusts none of the ones that
+/// are here, any of them is good: nobody can approve anything there, and this is how it gets in again.
+pub async fn remove(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(removal): Json<HostRemoval>,
+) -> StatusCode {
+    if !from_our_page(&headers) {
+        return StatusCode::FORBIDDEN;
+    }
+    let Ok(here) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
+    let (origin, rp_id) = seen_by_the_browser(&headers);
+    let by = &removal.by;
+    let Some((_, signer)) = hub.passkeys.find(&by.assertion.credential_id) else { return StatusCode::FORBIDDEN };
+    let same_keys = (&signer.es256, &signer.mldsa65) == (&by.es256, &by.mldsa65);
+    if !same_keys || check_host_removal(&removal, &Site { origin: &origin, rp_id: &rp_id }).is_err() {
+        return StatusCode::FORBIDDEN;
+    }
+    let held = hub.held.of(&removal.host).unwrap_or_default();
+    if held.iter().any(|id| hub.passkeys.find(id).is_some()) && !held.contains(&by.assertion.credential_id) {
+        return StatusCode::FORBIDDEN;
+    }
+    match hub.remove_host(&removal.host, &here.name) {
+        Ok(_) => StatusCode::OK,
+        Err(_) => StatusCode::NOT_FOUND,
+    }
 }
 
 /// A host that is not known asks to be accepted. It gets nothing until then.
@@ -158,16 +265,13 @@ pub async fn join(
     if hub.hosts.file.is_none() || !valid_name(&name) {
         return StatusCode::BAD_REQUEST;
     }
-    let device = hub.identity.identify(peer).await;
-    let (node, device) = device.map_or((None, "unknown device".to_owned()), |d| (Some(d.id), d.name));
-    // Shown in the terminal of the admin.
-    let device = device.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. ".contains(*c)).take(64).collect();
+    let (new, device) = hub.newcomer(token, peer).await;
     let mut waiting = lock(&hub.hosts.waiting);
-    waiting.retain(|w| w.seen.elapsed() < FORGET && w.known.token != token);
+    waiting.retain(|w| w.seen.elapsed() < FORGET && w.known.token != new.token);
     if waiting.len() >= MAX_WAITING {
         waiting.remove(0);
     }
-    waiting.push(Waiting { name, known: Known { token, node }, device, seen: Instant::now() });
+    waiting.push(Waiting { name, known: new, device, seen: Instant::now() });
     StatusCode::ACCEPTED
 }
 
@@ -184,11 +288,12 @@ pub fn admin(hub: Arc<Hub>, data: &Path) -> std::io::Result<()> {
             let words: Vec<&str> = line.split(' ').collect();
             let answer = match words.as_slice() {
                 ["list"] => Ok(hub.hosts.list()),
-                ["accept", name, code @ ..] => hub.hosts.accept(name, &code.concat()),
-                ["remove", name] => hub.hosts.remove(name).inspect(|_| {
-                    lock(&hub.streams).remove(*name);
-                    hub.hosts.removed.notify_waiters();
-                }),
+                ["accept", name, code @ ..] => {
+                    hub.hosts.accept(name, &code.concat()).inspect(|_| hub.note(What::HostAdded, name, ""))
+                }
+                ["remove", name] => hub.remove_host(name, ""),
+                ["passkey", "list"] => Ok(hub.list_passkeys()),
+                ["passkey", "remove", id] => hub.drop_passkey(id),
                 _ => Err(USAGE.into()),
             };
             let text = match answer {
@@ -205,9 +310,11 @@ const USAGE: &str = "\
 nedry-hub host list
 nedry-hub host accept NAME CODE      CODE as `nedry host` shows it on that host
 nedry-hub host remove NAME
+nedry-hub passkey list
+nedry-hub passkey remove ID          for a lost one; otherwise use the settings page
 The configuration is NEDRY_HUB_CONFIG, or /etc/nedry-hub/hub.yaml";
 
-/// `nedry-hub host …`, next to the running hub.
+/// `nedry-hub host …` and `nedry-hub passkey …`, next to the running hub.
 pub fn command(data: &Path, words: &[String]) -> i32 {
     if words.is_empty() {
         eprintln!("{USAGE}");

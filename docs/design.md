@@ -170,7 +170,7 @@ States:
 | `running` | `succeeded`, `failed`, `timed_out` | the command |
 
 - `nedryd` keeps the authoritative state. The hub's copy is only for display.
-- A request lives **5 minutes**. If the CLI disconnects while it is pending, it is cancelled: nobody should approve something
+- A request lives **5 minutes**. If the CLI disconnects while it is pending, or its output closes (a cut `ssh` without a terminal sends no signal), it is cancelled: nobody should approve something
   that no one is waiting for. Once running, it finishes even if the CLI leaves.
 - Pending requests live in memory. A restart of `nedryd` drops them, and a late approval then matches nothing.
 
@@ -201,6 +201,8 @@ How it is achieved:
   here, a reused one 24 ms. A heartbeat every 10 s finds dead ones; `nedryd` reconnects at once and publishes its pending requests again.
 - `nedry-notify` also keeps its channel connections open where the platform allows it.
 - **The hub works in memory.** Pending requests are not written to disk before answering (each synced write takes about 4 ms there); the history is saved afterwards. If the hub restarts, hosts
+- **Nothing stays open when a side goes away.** `nedryd` says when it has just started, and the hub closes what that host had: `cancelled` if it waited, `lost` if it was running (nobody knows how it ended). If the host never comes back, the hub closes the request 10 seconds after its time. This is only display: the host decides with its own clock.
+- **A host is added only when its terminal says so.** It checks the answer and reports `added`, `known` (it had that passkey, so nothing changed and nothing is notified) or `refused`, and the phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. `approver add` for somebody who can approve there already ends with an error; a second passkey needs `--another`. The QR code survives a restart of the hub, because its secret is in the terminal.
   publish again.
 - **Notifications never block.** They are handed over after the hub acknowledges, so the link always works, and nobody waits for the channel.
 - **The page is one small response**: request, styles and script included, below 100 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
@@ -455,18 +457,20 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `GET /r/{id}` | phone | Approval page |
 | `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
 | `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |
-| `GET /enroll/{id}` | phone | Create a passkey ([section 11](#11-policy-and-enrollment)) |
+| `GET /passkey`, `POST /api/v1/passkeys` | phone | Create a passkey, once for every host ([section 11](#enrollment)) |
+| `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
+| `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
   proxy it would only see internal addresses, and could not tell who connects. The hub asks the node's local API for the certificate (`TS_PERMIT_CERT_UID` allows it to that user only), keeps the key in memory, and asks again every hour, so a renewal needs no restart. PEM files are the other option.
 - **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
 - **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
 - **Denying** needs no signature, only the link: at worst, someone blocks a request.
-- **Page order**: one block in the colour of the host with its name, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
+- **Page order**: one block in the colour of its state, the same as in the list, with the name of the host, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
   computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
 - **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
   `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub.
-- The hub keeps only credential **ids** (to ask for the right passkey), not the keys that decide.
+- The hub keeps the **public** keys of the passkeys created on it. They decide nothing: each host verifies with the copy that it pinned.
 
 ### Identity and access
 
@@ -527,7 +531,7 @@ hosts:
 
 1. On its first start, `nedryd` creates a random 256-bit token, stored for root only, and connects to the hub.
 2. The hub keeps a hash of the token and the node it came from, as **pending**. A pending host cannot publish requests.
-3. Both sides show the same code of 80 bits, made from the name and the hash of the token: the host with `nedry host`, the hub with `nedry-hub host list`. The admin copies it from the host: `nedry-hub host accept host-a CODE`.
+3. The admin adds it from the phone with the passkey, through the link on the host's terminal ([section 11](#adding-a-host)). Without a phone, by hand: both sides show the same code of 80 bits, made from the name and the hash of the token: the host with `nedry host`, the hub with `nedry-hub host list`. The admin copies it from the host: `nedry-hub host accept host-a CODE`.
    Another host that asks with the same name has another code, and a name in use cannot be taken.
 4. The host connects by itself. `nedry-hub host remove host-a` ends its connection at once.
 
@@ -616,7 +620,9 @@ would run unreviewed code next to the tokens.
 
 **Web push is the exception**: its subscriptions are created by the hub's page, so the hub sends it, only to devices with the `viewer` role.
 
-- **It has no content.** The phone asks the hub which hosts are waiting, over its own private connection, and shows that; without an answer it shows a fixed text ("a request is waiting"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
+- **It also tells that a host shows its QR code**, so that the admin knows which one is waiting, on the home page too. It cannot open the link: the secret is only in that terminal, and the hub does not have it. Any device that reaches the hub can cause it, so it rings once every 5 seconds at most.
+- **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for 5 minutes. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
+- **It has no content.** The phone asks the hub which hosts are waiting, and what came in or left, over its own private connection, and shows that; without an answer it shows a fixed text ("there is something new"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
   only learns the moment.
 - The connection to the push service requires X25519MLKEM768: Apple, Google and Mozilla negotiate it (checked 2026-12-28), Windows does not and is refused.
 - The hub only calls the services in its configuration. Otherwise, a device could make it call any address.
@@ -635,11 +641,13 @@ Because a compromised hub controls it, a host can also have a channel of its own
 | Own network permissions for a requester | A Tailscale node next to it and its tag in the tailnet policy ([section 11](#requester-identity)) | `nedryd`, signatures |
 | An approver | Pinned keys on each host | Code |
 | An external service | A credential in `credentials.yaml`; a module only for a new type | Signed format, hub |
+| Policies from one place | A request of the kind `policy` and its permission, drafts on the hub ([section 11](#central-policy-next-phase)) | How approvals are verified, how the policy decides |
 | A named action | Policy, plus its validated parameters | Signed format |
+| Permissions for a limited time | A second signature context, a list in the memory of `nedryd`, and `timed` in the policy ([section 11](#timed-permissions-future)) | Hub protocol, runner, everything approved once |
 | Automatic approval of chosen actions | The policy decision and a second way to create an `AuthorizedRequest` ([section 11](#automatic-approval-future)) | Hub, signatures, everything else that asks |
 | A way to approve (native app) | A new key type in `nedry-approval` | Request format, notifications |
 
-The last two touch what decides, so they always need a security review of `nedryd`. A new credential type needs its own, because it handles a secret.
+The central policy, the timed permissions and the last two touch what decides, so they always need a security review of `nedryd`. A new credential type needs its own, because it handles a secret.
 
 ## 10. Security
 
@@ -677,11 +685,11 @@ Each signature covers the weakness of the other:
 
 When Apple supports ML-DSA passkeys, the key will live in the authenticator and both rows become one signature. Until then, a passkey provider without PRF cannot be enrolled.
 
-**Tested on a real iPhone** (Safari 27.3, 2026-12-28) with a throwaway page and server:
+**Tested on a real phone** (iOS, Safari 27.3, 2026-12-28) with a throwaway page and server:
 
 - The platform passkey returned the same PRF secret every time, in Safari and as a home-screen web app: the ML-DSA-65 public key was identical in both, and the server verified both signatures.
 - What was encrypted with a PRF-derived key in Safari was decrypted from the home-screen app, as the [GitHub App key](#keys-created-on-demand) needs.
-- **One passkey works on several devices**: a passkey created on the iPhone and synced by the platform account gave the same ML-DSA-65 key on a Mac (Firefox 162, Touch ID), which also decrypted what the
+- **One passkey works on several devices**: a passkey created on the phone and synced by the platform account gave the same ML-DSA-65 key on a computer (Firefox 162, fingerprint), which also decrypted what the
   phone had encrypted. One enrollment covers both devices. Safari on the Mac was not tested.
 - **Safari did not return the public key** through `getPublicKey()` when the passkey was created. The page must also send the attestation object, and enrollment reads the key from there.
 - A third-party password manager created the passkey but returned no PRF secret. Enrollment must check that PRF works with a real signature before accepting a passkey, and say why if it does not.
@@ -691,19 +699,19 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 | Attacker controls | Can | Cannot | Mitigation |
 |---|---|---|---|
 | A requester (e.g. an AI assistant under prompt injection) | Send misleading or repeated requests | Run anything without approval | Facts apart from claims, flags, limits below |
-| The hub | Refuse, delay, spy, show a false page | Forge an approval | Compare with the second view; the signatures are checked on the host |
+| The hub | Refuse, delay (also a new policy), spy, show a false page | Forge an approval or a policy | Compare with the second view; the signatures are checked on the host |
 | `nedry-notify`, or a channel's account or bot | See that requests exist, stay silent, send false links | Read commands or approve | Passkeys only work on the right domain |
 | A quantum computer | Forge ES256 and impersonate a TLS server while connected | Forge an approval, decrypt recorded traffic | ML-DSA-65, ML-KEM only |
 | A requester that still has its own credential | Use the external service without asking | Use the ones Nedry keeps | Remove and revoke its credentials before enabling the service |
 | A requester **and** the hub | Show a harmless page for a harmful request | Change the second view | **Residual risk**: open the second view for anything serious |
 | An unlocked phone | Open the page | Approve without Face ID or the passcode | User verification is mandatory |
-| The passcode, or the account that syncs the passkeys | **Approve** | | Remove the key on every host; optionally pin a hardware key instead |
+| The passcode, or the account that syncs the passkeys | **Approve** | | Remove it in the settings, which reaches every host; optionally pin a hardware key instead |
 | The identity module or its account (Tailscale, Pocket ID) | Let someone read, deny or fake requests | Approve, or run anything | Signatures do not depend on it; roles by stable id |
 | root on one host | Everything there, including the service credentials stored on it; send false requests in that host's name | Run anything on other hosts through Nedry | Each host has its own credentials, limited to what it needs |
 
 ### Against tired approvals
 
-- One pending request per requester and host, 20 per hour.
+- At most 10 requests waiting at once and 20 per hour, for each requester and host (`limits` in `nedryd.yaml`). They are answered in any order, and each one has its own 5 minutes.
 - After 2 denials in a row, 5 minutes without new requests.
 - `sudo nedry lock` stops a host at once; `unlock` needs the admin user. Stopping the hub stops all of them.
 
@@ -724,9 +732,9 @@ Traefik router of every second view uses a `pq-only` TLS option.
 
 | Leg or element | Protection | State |
 |---|---|---|
-| Approval | ES256 **+ ML-DSA-65**, both required | Tested on the approver's iPhone, in Safari and as a home-screen app (2026-12-28) |
+| Approval | ES256 **+ ML-DSA-65**, both required | Tested on a phone with iOS, in Safari and as a home-screen app (2026-12-28) |
 | Every `nedryd` → hub | X25519MLKEM768 required at both ends, both with `rustls` | Tested in the prototype: each side refuses a peer that only offers classical groups |
-| Phone → hub, and second views (Traefik) | X25519MLKEM768 required | The approver's iPhone negotiates it with a server that accepts nothing else (2026-12-28). The second views, to be tested in the prototype |
+| Phone → hub, and second views (Traefik) | X25519MLKEM768 required | A phone with iOS negotiates it with a server that accepts nothing else (2026-12-28). The second views, to be tested in the prototype |
 | Tailnet underneath | WireGuard with ML-KEM | On for the hub and the first host; phone and every new host **[verify]** |
 | `nedry-notify` → channel | X25519MLKEM768 required by `nedry-notify` | Telegram, Slack, Discord, Pushover and ntfy.sh negotiate it (checked 2026-12-28) |
 | Channel → phone | Assumed classical, outside our control | No command is sent through it |
@@ -799,7 +807,68 @@ admin:
 - What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
 - Later, `can` accepts **named actions** (`restart-service`, `deploy`) with validated parameters. Granular permissions only mean something with named actions:
   whoever may approve `any` can grant full root.
-- Rules live on each host and not on the hub; otherwise the hub could grant itself permissions. The cost is that a change for all hosts must be deployed to each one.
+- **Each host decides with its own copy**, never with what the hub says at that moment; otherwise the hub could grant itself permissions. In 0.1.0 the admin installs that copy on each host. In the next phase it is
+  [edited in one place and signed by the approver](#central-policy-next-phase).
+
+### Central policy (next phase)
+
+Planned for right after 0.1.0. The policy of every host is edited in one place, the hub's page, also from the phone. A host only takes a new one if it carries the approver's signature, so the hub **stores and carries
+policies but cannot change them**.
+
+```mermaid
+sequenceDiagram
+    participant A as Phone
+    participant H as Hub
+    participant D as nedryd (host)
+    A->>H: edit the draft for host-a, "propose"
+    H->>D: proposed policy
+    D->>D: validate it, compare it with the active one
+    D->>H: request: differences, full text, new id, 10 minutes
+    H->>A: page: what each requester gains and loses
+    A->>A: open the second view of host-a and compare
+    A->>H: Face ID, both signatures
+    H->>D: assertion
+    D->>D: verify, replace the active policy in one step
+    D->>H: active policy: hash and time
+```
+
+**It reuses the approval of a command.** A proposal is worth nothing by itself. The host turns it into a request of its own, so everything in [section 10](#10-security) applies without a second mechanism: a new id, a single
+use, expiry, its own host name and the hybrid signature.
+
+- **The host computes the differences**, against the policy that is really active on it, and they are part of the signed bytes together with the whole new text. The hub does not get to describe the change.
+- **An old policy cannot come back by itself.** A signature is only good for the request that the host has just created. That also covers a host that was installed again.
+- **Its own signature context**, `nedry/v1/policy`, so approving a command can never be used as approving a policy, nor the other way round.
+- **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host: `sudo nedry approver add NAME --policy`.
+- **What it contains**: requesters and rules. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
+- **One signature per host.** The page can propose the same change to several, but each one answers with its own differences and is approved separately.
+
+| | Hub | Host |
+|---|---|---|
+| Keeps | Drafts and the history of each host | The active policy, only for root |
+| Decides | Nothing | Whether it is valid, signed and by whom, and then every request |
+| If it is down | Nothing can be changed; the active policies go on | It takes the proposal when it is back |
+
+**What the page shows.** A command runs once, but a policy gives permission until it is changed, so this page is stricter than the one for commands:
+
+1. One line for each gain and each loss, by requester: "`bot` can now push to `web`, always asking".
+2. In red: a new requester, `can: any`, another user in `run_as` (root above all), writing to a new repository, anything that stops asking, and fewer limits on branches.
+3. The **second view is compulsory**: it is served by the host, and the page says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. So the second view is
+   built before this.
+4. Only one proposal per host at a time, and only the approver's devices can send it. A requester cannot propose policies in this phase.
+
+**On the host**
+
+- `nedryd.yaml` gets `policy: file` (as in 0.1.0, and still the default) or `policy: signed`. Only root changes it, on the host. With `file`, proposals are refused.
+- The check that already exists stays: a policy that is not valid as a whole is refused, and the active one goes on. New requesters get their socket without a restart, which today needs one.
+- The audit log keeps the old and the new hash, the differences, and `signature:<credential>`.
+- `sudo nedry policy show`, and `sudo nedry policy set DIR` to replace it by hand, always work. The hub then shows "changed on the host", and the next proposal is compared with that one.
+
+**A new host** needs nothing of its own: `nedry install` without `--config`, which refuses everything, accept it on the hub, add the passkey with `--policy`, and sign its policy from the phone.
+
+**Taking a permission away in a hurry** should not depend on this: a compromised hub can hold back a proposal. The page shows for each host the hash that it confirmed, but that also comes from the hub. On the host,
+`sudo nedry lock` or `sudo nedry policy set` take effect at once.
+
+**Moving to it**: with `policy: signed`, the file that the host already has stays active and is offered to the hub as the first draft. From then on the hub knows what each requester may do, as it already sees every request.
 
 ### Requester identity
 
@@ -861,6 +930,55 @@ How it works:
 
 **The limit**: a requester allowed to run `any` command as root can, once approved, read the credentials of the others. Those that must stay apart from it belong on another host.
 
+### Timed permissions (future)
+
+An approval is good for one run. When an assistant works on something for a while, it asks for the same thing again and again, and that is how people end up approving without reading. So the approver will be able to
+answer "**yes, and for the next hour**" to one concrete operation:
+
+```bash
+nedry run --for 1h --reason "adjusting its configuration" -- systemctl restart web
+```
+
+The page then has two buttons, "Only this time" and "For 1 hour", and both ask for Face ID. The requester proposes the time, the policy limits it and the approver decides.
+
+```yaml
+# Future example, rejected by v1
+  - id: bot-any
+    who: bot
+    can: any
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+    timed: 2h                 # the longest; without this line, never
+```
+
+**What it covers**
+
+- **Exactly what was signed**: the same steps, arguments, user, folder, variables and approved files. A different argument asks again. Nedry never decides that something is "similar".
+- For `git-push`, one repository and the branch pattern of the rule, because the content of each push is different by nature.
+- Not possible for shells, for anything with the flags `guardrail`, `mutable-input`, `network-exec` or `docker-privileged`, or for a [policy](#central-policy-next-phase). Those flags [can be evaded](#warning-flags), so this
+  only avoids mistakes: the approver still decides.
+- It belongs to one requester on one host. **Every program that runs as that user can use it**, not only the session that asked, and the page says so.
+
+**How it is signed.** The request carries the time offered, `"timed": 3600`, inside the same signed bytes. The button chooses the context: `nedry/v1/approve` for once, and `nedry/v1/timed` for the whole time. The hub cannot turn one into
+the other, because the signature would not verify.
+
+**How it ends**, whatever comes first:
+
+- The time is over. It counts from the approval, with a clock that a change of the system time does not move, and is never extended: more time is another approval.
+- 30 runs, or the number that the rule says.
+- "End now" on the page, which needs no signature, like denying. A compromised hub could hold it back, so `sudo nedry lock` on the host also ends all of them.
+- The policy or the passkey that signed it changes.
+- `nedryd` or the host restarts: it is only kept in memory.
+
+**What can be seen.** The home page shows the open ones first, with the time left, how many times they were used and "End now". There is a notification when one starts, none for each run, and one with the total when it ends.
+The audit log has a line for each run, `timed:<request id>`. The terminal says that nobody was asked: `nedry: allowed for 41 more minutes`.
+
+**The risk**: during that time, an assistant that was misled can repeat the operation whenever it wants, with nobody looking. It is right for restarting a service or pushing to a branch of its own, and wrong for deleting or for deploying.
+That is why it needs `timed` in the policy, which is off by default, and why the longest time that Nedry accepts is 8 hours.
+
+It is the only way for something that asks to run without a new signature, and it always starts with one. [Automatic approval](#automatic-approval-future) is different: there nobody signs, not even the first time.
+
 ### Automatic approval (future)
 
 Not part of the first version, where the approver signs **every operation that [needs approval](#what-needs-approval)**. Later, some operations could run without asking, for the requesters and hosts that the admin chooses:
@@ -886,10 +1004,10 @@ rules:
 
 What v1 already does so that this fits without a redesign:
 
-- **One decision point.** The policy returns `Refused`, `Required`, `Never` (reads) or, in the future, `Auto`; nothing else in `nedryd` decides whether to ask.
+- **One decision point.** The policy returns `Refused`, `Required`, `Never` (reads) or, in the future, `Timed` and `Auto`; nothing else in `nedryd` decides whether to ask.
 - **One way to run.** The runner only accepts an `AuthorizedRequest`, which records how it was authorized. Today the signature verifier is the only code that can create one.
 - **`approval` is explicit** in every rule, so an existing file never changes meaning.
-- **The audit log says why** each command ran: `signature:<credential>` today, `auto:<rule>` later.
+- **The audit log says why** each command ran: `signature:<credential>` today, `timed:<request id>` and `auto:<rule>` later.
 
 Rules that automatic approval must follow:
 
@@ -899,20 +1017,34 @@ Rules that automatic approval must follow:
 4. (About actions that run as root or another user; the requester's own `git pull` never asks.) Everything the action runs or reads as configuration must belong to root, not to the requester. This matters most for `git pull`, which can run hooks and change files that root uses later:
    only fixed repositories and branches, in checkouts that the requester cannot modify.
 5. Pulling does not include restarting or deploying: those keep asking.
-6. It is decided **on the host**, by a file only root can change. The hub, the identity module and the notification channels cannot turn it on. A change to that file through Nedry carries the
-   `guardrail` flag and needs a signature.
+6. It is decided **on the host**, by a file only root can change. The hub, the identity module and the notification channels cannot turn it on. With a [central policy](#central-policy-next-phase) it takes a signature, and the
+   page shows it in red. A change to that file through a command carries the `guardrail` flag.
 7. It has its own rate limit, `nedry lock` stops it too, and every run is in the audit log.
 
 An automatic action would need neither the hub nor the phone, so it would start in milliseconds and work while the hub is down.
 
 ### Enrollment
 
-1. `sudo nedry approver add admin phone` prints a one-time link to `/enroll`.
-2. The phone creates the passkey and derives the ML-DSA key. `nedryd` fetches both public keys and shows one fingerprint over the two.
-3. The admin confirms, and both are pinned together. A test request completes the process.
+The approver creates **one passkey, once, on the hub's page** (`/passkey`), and every host uses it. The first visit asks for it. The page creates it, derives the ML-DSA key and signs with both, and the hub keeps the public
+keys only if both signatures are good.
 
-This step **trusts the hub once**: a hub that is already compromised could swap the keys. Do it on a healthy system. Removing an approver is
-`sudo nedry approver remove`, and takes effect immediately.
+Being on the hub gives nothing: any device in `viewers` can create a passkey there. A passkey counts on a host only after [adding that host](#adding-a-host) with it. The settings list the passkeys and can remove one.
+
+**Removing a passkey** takes one signature, and reaches the hub and every host:
+
+- It is signed by **that passkey, or by an older one** of the same person (context `nedry/v1/forget`), so an unlocked phone in other hands is not enough. With any passkey, somebody could create theirs and remove the good one with it.
+- The hub only carries the order. **Each host checks it with the keys that it has**, removes the passkey and says so; a hub that lies cannot take a passkey away.
+- The hub writes the order down before it removes anything, and repeats it until each host says that it is done. A host that is off does it when it connects. The page says which ones are left, and which ones refused and need it by hand.
+- **The last passkey of a host never goes this way**, so nobody is left out: first another one has to be there. The host itself refuses, and the hub says it before anything changes, also when the host is off.
+- Root can always do it on the terminal: `sudo nedry approver remove NAME DEVICE` on the host, and `nedry-hub passkey remove ID` on the hub, with immediate effect.
+
+**Changing the passkey does not need the terminals.** Checking a new one on the hub also takes it to all the connected hosts, with one tap and two signatures, its own and one of the old one: a passkey that those hosts trust signs the new one (context `nedry/v1/trust`), and each connected host checks it and adds it for the same person. This gives nothing new to whoever has the old passkey, because it could already approve a command that does the same. The order is good for 5 minutes, so the hub cannot keep it and bring back later a passkey that was removed. It is never copied without that signature, or somebody with an unlocked phone could create theirs and get into every host. A host that was off gets it later, from the settings. If the second signature fails, the new passkey is saved all the same and the page offers the rest. One that was created but not checked is remembered on that device (its public key, nothing secret), to finish it or discard it.
+
+**Each host tells the hub which passkeys it trusts** (only their IDs), when it connects and when they change. With that the settings show where nobody can approve, and how to fix it. The hub cannot change anything with it.
+
+**Removing a host** from the settings takes the signature of a passkey that the host trusts (context `nedry/v1/remove-host`, 5 minutes). If it trusts none of the ones on the hub, any of them is good: nobody can approve anything there. The host keeps its passkeys and its policy, and comes back with `sudo nedry approver add NAME` on its terminal.
+
+The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
 ### Releases
 
@@ -921,21 +1053,30 @@ This step **trusts the hub once**: a hub that is already compromised could swap 
 
 ### Adding a host
 
-The approver does not need a new passkey: the same one works for every host, because it belongs to the hub's domain. Each new host only has to be told to trust it.
+One yes on the phone does both things: the hub accepts the host, and the host trusts the approver's passkey.
 
 1. Add the host to the tailnet, with a grant to reach the hub on `tcp:443` and nothing else.
 2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds the only two files that differ, the
    policy and the requesters. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
-3. Accept the host on the hub, after comparing the short code ([section 9](#identity-and-access)). The hub rejects requests that claim another name.
-4. Copy the approver's public keys from a host that already trusts them, over SSH and as admin. Not through the hub: this way the hub is trusted only in the first enrollment.
-5. Add its requesters and write their rules. A new host starts with **none**, so it refuses everything.
-6. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
-   the host. Then approve a test request.
+3. It shows a QR code. Scan it with the phone, read which host asks, and add it with the passkey. The first time, the page asks to create the passkey before. To show the code again, or to add another approver:
+   `sudo nedry approver add NAME`.
+4. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
+   the host. Then approve a test request. A new host without rules refuses everything.
 
-`sudo nedry uninstall` removes everything from the host; the hub forgets it with `nedry-hub host remove HOST`.
+How the host knows that the answer is from its admin and not from the hub or somebody else:
 
-Removing an approver, for example after losing a phone, **has to be done on every host**. The admin tool runs over SSH against a list of hosts and reports the ones it could not reach; the
-hub also stops offering that credential at once, but that is not the security boundary.
+- The link is `https://HUB/pair#SECRET`, with 256 random bits, good for 15 minutes and one use. The part after `#` never travels to the hub, which only knows `id = SHA-256("nedry/v1/pair-id" || 0x00 || SECRET)`.
+- The phone signs, with both keys, the name of the hub, the host, the hash of its token, the approver's name and the id. It also sends an HMAC-SHA256 of its public keys, made with the secret.
+- The hub checks that the passkey was created on it and that the signatures are good, and then accepts the host with that token and that device. A name in use cannot be taken.
+- The host checks **the HMAC and both signatures** again, with its own copy of every field, and only then pins the keys. A hub that puts other keys in their place does not have the secret. If the HMAC is wrong it raises an alert.
+
+**What is left**: the page itself comes from the hub. One that is already compromised could serve a page that reads the secret and uses it for its own keys, so add hosts on a healthy hub. To check afterwards, compare the
+fingerprint of `sudo nedry approver list` between hosts. Somebody who sees the terminal within those 15 minutes also needs a device in `viewers`.
+
+`sudo nedry uninstall` removes everything from the host; the hub forgets it from the settings, or with `nedry-hub host remove HOST`.
+
+After losing a phone, remove its passkey from the settings on another device that has it, or an older one: it [reaches every host](#enrollment). With no such device left, root removes it on each host with
+`sudo nedry approver remove NAME DEVICE`, and on the hub with `nedry-hub passkey remove ID`.
 
 The RP ID is the hub's full name, `nedry.example.com`. **Changing that name invalidates every passkey on every host**, so the hub must keep it if it moves to another machine.
 
@@ -948,7 +1089,7 @@ The RP ID is the hub's full name, `nedry.example.com`. **Changing that name inva
 | A device or browser without ML-KEM or PRF | The page does not load, or it cannot approve | Use an up-to-date device; there is no classical fallback |
 | A channel or `nedry-notify` down | No notification through it; other channels keep working | Open the link printed in the requester's terminal |
 | `nedryd` down | Requesters of that host cannot ask; other hosts keep working | `systemctl restart nedryd`; the admin user is unaffected |
-| Phone lost | No approvals from it | Use another synced device; remove the key on every host |
+| Phone lost | No approvals from it | Use another synced device, and [remove the passkey](#enrollment) from it |
 | Clock wrong by minutes | Requests expire too soon | Expiry only uses the host's clock, so the phone's does not matter |
 | A host reboots during a command | It is interrupted, never retried | Check its state by hand |
 
@@ -1007,6 +1148,7 @@ fuzz/                   request and assertion parsers
 
 ### Tests
 
+- **Journeys with interruptions**, with the real programs, a real browser and a real terminal: Ctrl+C, a closed terminal, a restart of the hub or of a host at each moment, a host that never comes back, two answers at once, and the QR code read as a camera would.
 - **Verification**: valid vectors plus one failing case per check in section 10 (wrong origin, no user verification, unknown key, changed byte, expired, reused,
   missing or invalid ML-DSA signature, signatures from two different credentials).
 - **Post-quantum**: a client or a server that only offers X25519 must fail the handshake, in both directions and on every leg.
@@ -1028,6 +1170,10 @@ fuzz/                   request and assertion parsers
 - **Requesters with a node**: `approval: never` is rejected; the requester cannot read its node's key or use another's node; a node removed from the tailnet can no longer ask.
 - **Policy**: with two requesters, each operation of one is tried by the other and refused. Outside the policy nothing reaches the hub, and a valid signature does not help. A push to a branch that is not
   allowed is refused before asking.
+- **Central policy** (next phase): a proposal without a signature, with one for another host, for an older proposal or for a command, or from a passkey without `policy: true` changes nothing. A hub that changes one byte
+  of the text or the differences is refused, a policy that is not valid leaves the active one, and one signed before a reinstall is worthless after it.
+- **Timed permissions** (future): a signature for once does not open one, not even through a lying hub. A run with one argument, variable, folder or file changed asks again, and so does another requester. It ends on time when the
+  system clock moves back, after a restart, and when the policy changes.
 - **Identity**: one shared test suite for every provider, with a fake one. A valid token from another node, a pending host, an unknown device asking for the list, and an identity with every
   role trying to approve without a signature must all fail.
 - **Channels**: one shared test suite that every channel must pass against a fake server (timeout, rejection, retry, expiry, no post-quantum group). An event never contains the command.
@@ -1055,7 +1201,9 @@ This repository ships programs and an image, never a real configuration. Each in
 |---|---|---|
 | 0. Prototype | Hub, two hosts and CLI in throwaway containers, software passkey. A test page to check PRF on the real phone (**done**, 2026-12-28) | The adversarial tests pass, and the phone returns the same PRF secret twice, in the browser and as a home-screen app |
 | 1. First version | Real passkey, Telegram, Tailscale identity, the hub and one host installed | A requester installs a package after Face ID, and every denied case fails |
+| 1a. Central policy | The second view first. Then drafts and history on the hub, proposals that each host turns into a request, and the page with what is gained and lost ([section 11](#central-policy-next-phase)) | A host installed without files gets its policy from the phone, and a hub that lies cannot change one |
 | 1b. External services | Reads through `nedry-read` and `git-push` first, then `ssh`. Keys created on demand from the phone. The requester's own credentials removed and revoked | `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push |
+| 1c. Timed permissions | "For 1 hour" on one concrete operation, open ones on the home page with "End now" ([section 11](#timed-permissions-future)) | A service is restarted three times with one Face ID, and a changed argument asks again |
 | 2. Web push | The page installed on the phone's home screen, a second channel, and the live list | A push opens the request, an open page shows new ones without a notification, and the second channel was added without touching `nedryd` |
 | 3. More hosts and users | Second real host, requests from one host to another, optional Tailscale node for each requester, named actions, more approvers, history page, OIDC identity if there are more people | The second host is added with the steps of section 11, without touching the first |
 | 4. Native app | Approve from the notification, ML-DSA key inside the Secure Enclave | Only if phase 2 falls short; push needs a paid Apple developer account |
@@ -1065,22 +1213,22 @@ Automatic approval has no phase yet. It needs named actions (phase 3), some mont
 **Phase 0 so far.** Works: each command in its own systemd unit, as root or as the user of `--as`, the service files of `systemd/` with their sandbox, new hosts joining with a code, the request format and its limits, both signatures, the policy (refused or approval required), requesters by socket and user, limits against tired approvals, scripts as approved copies, the hub in memory
 with its permanent stream, two hosts, and post-quantum TLS only. The end-to-end tests attack it as a lying hub, another host, another user and a changed script.
 
-The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done on an iPhone, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone. `/settings` turns push on or off for the device and sends a test.
+The approval page (`web/`) and `nedry approver add` work too, tested in Chromium with a virtual passkey, and `demo/demo.sh` runs everything in containers to try them with a real phone (done with iOS, 2026-12-28). The home page is the live list, for the devices that Tailscale identifies and the hub has in `viewers`; an unknown device sees its own id, to add it. It can be installed on the phone. `/settings` turns push on or off for the device and sends a test.
 
 Notifications work through `nedry-notify`, with Telegram and `webhook`, tested against a pretend platform. What all this settled:
 
 - The page is one response of about 45 KB. Its Content-Security-Policy only allows the hash of its own script and style.
 - Invisible, direction-changing and unusual space characters are shown as red codes such as `U+202E`, and add a warning.
 - The host sends the credential ids of the approvers with each request (header `X-Nedry-Credentials`), so the phone offers the right passkey. They are public, and the host never trusts them back.
-- Enrollment signs the exact bytes of the invitation with its own context, `nedry/v1/enroll`, so that signature is worthless as an approval. The host verifies both signatures before showing the fingerprint: a passkey without PRF never gets there.
-- The fingerprint is 80 bits of SHA-256 over the credential id and both public keys.
+- Creating a passkey and adding a host have their own signature contexts, `nedry/v1/enroll` and `nedry/v1/pair`, so those signatures are worthless as an approval. A passkey without PRF never gets to the hub.
+- The fingerprint is 80 bits of SHA-256 over the credential id and both public keys. The settings and `nedry approver list` show it, to check by eye that both have the same.
 - For now the keys are read again from `approvers.yaml` for each request, so adding or removing a passkey takes effect at once.
 
 Not yet in the prototype, on purpose:
 
 | Missing | Today instead |
 |---|---|
-| History on disk | Everything in memory, with the last 20 finished requests in the list |
+| History of requests on disk | Requests in memory, with the last 20 finished ones in the list. Hosts and passkeys that came in or left are on disk (`history.json`, the last 50) |
 | Channels without post-quantum TLS (`allow_classical`), and other platforms than Telegram and `webhook` | They are refused |
 | Second view, `status`, `logs`, `lock`, the `sudo` shim | The link printed in the terminal |
 | Containers, one per host | Separate processes in one container, with a slow link between hosts and hub |
@@ -1096,7 +1244,10 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 4. **Resolved** (2026-12-28): a container that shares the network of its own Tailscale node sees the real tailnet address, and the node's local API identifies the device.
 5. **[verify]** The phone can register a deploy key from the page: GitHub answers cross-origin requests to both endpoints (checked 2026-12-28), but the full flow is untested. From the phone's page, the API answers a request with a
    fake token as expected (401).
-6. **Resolved** (2026-12-28): an iPhone receives the empty push in the home-screen web app, and the request can be approved from there.
+6. **Resolved** (2026-12-28): a phone with iOS receives the empty push in the home-screen web app, and the request can be approved from there.
+
+7. **Central policy: a lost phone.** Its passkey is still removed on every host by hand. Should another passkey with `policy: true` be able to remove it from all of them, with one signature per host? Proposed: yes, only to
+   remove and never to add, once the central policy works.
 
 ## 17. Rejected alternatives
 
@@ -1122,6 +1273,8 @@ The format and the hub support several hosts from phase 0; phase 3 only installs
 | Approve or deny buttons in Telegram, Slack... | Whoever controls the bot or the account becomes root |
 | Channels inside `nedryd` | Simpler, but every platform would add code, tokens and network access to a root process |
 | Decision made on the hub | A compromised hub would mean root on every host |
-| Policy stored on the hub | Easier with many hosts, but the hub could grant itself permissions |
+| Time windows for everything ("root for 1 hour") | An assistant that was misled would have a whole hour as root with nobody looking |
+| Policy decided by the hub, or stored there without a signature | The hub could grant itself permissions. [Signed](#central-policy-next-phase), it can be edited there |
+| One signed policy document for all hosts, with a version number | One Face ID for everything, but each host would need to remember the last version, a reinstalled one would accept an old one, and nobody would see the differences with what is active on each |
 | Go | Fewer dependencies and simpler builds, but more memory and weaker compile-time guarantees for a root daemon |
 | `NOPASSWD` wrapper through `sudo` | See [section 3](#why-a-daemon-and-not-sudo) |

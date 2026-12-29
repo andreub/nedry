@@ -18,14 +18,17 @@ use nedry_core::{
 };
 use nedry_policy::{Decision, can_enter, flags, refused_program};
 
+use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
 use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
 
-const MAX_CONNECTIONS: usize = 8;
+/// Of one requester: the ones that wait and the ones that run.
+const MAX_CONNECTIONS: usize = 32;
 const BAD_APPROVAL: &str = "the approval did not verify";
+const CANCELLED: &str = "cancelled";
 
 struct Daemon {
     dir: PathBuf,
@@ -83,6 +86,7 @@ fn start(dir: &Path) -> Result<(), String> {
     runner::clean(&run_dir.join("jobs"), Duration::from_secs(config.limits.command_seconds));
 
     let notifier = Notifier::new(config.notify_socket.clone());
+    let trusted = Trusted { dir: dir.to_owned(), origin: config.origin.clone(), hub_name: config.hub_name.clone() };
     let daemon = Arc::new(Daemon { dir: dir.to_owned(), config, notifier, hub: hub.clone(), limiter: Limiter::default() });
     for (name, uid) in requesters {
         let listener =
@@ -91,7 +95,7 @@ fn start(dir: &Path) -> Result<(), String> {
         std::thread::spawn(move || daemon.accept(&listener, &Requester { uid, name }));
     }
     eprintln!("nedryd ready");
-    hub.listen();
+    hub.listen(&trusted);
     Ok(())
 }
 
@@ -205,6 +209,7 @@ impl Daemon {
             Ok(job) => job,
             Err((exit, why)) => {
                 let (state, kind) = match exit {
+                    EXIT_DENIED if why == CANCELLED => ("cancelled", EventKind::Denied),
                     EXIT_DENIED => ("denied", EventKind::Denied),
                     EXIT_EXPIRED => ("expired", EventKind::Expired),
                     _ if why == BAD_APPROVAL => ("rejected", EventKind::Rejected),
@@ -223,6 +228,7 @@ impl Daemon {
             who,
             serde_json::json!({ "id": id, "by": job.by(), "as": job.request().run_as, "steps": job.request().steps }),
         );
+        cli.send(&CliEvent::Started);
         self.hub.report(&id, "running", None);
         tell(EventKind::Running);
         let jobs = Path::new(&self.config.run_dir).join("jobs");
@@ -271,7 +277,7 @@ impl Daemon {
     fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<AuthorizedRequest, Stop> {
         let assertion = match answer {
             Answer::Assertion(a) => a,
-            Answer::Cancelled => return Err((EXIT_DENIED, "cancelled".into())),
+            Answer::Cancelled => return Err((EXIT_DENIED, CANCELLED.into())),
             Answer::Denied => {
                 self.limiter.denied(&who.name, &self.config.limits, Instant::now());
                 return Err((EXIT_DENIED, "denied".into()));

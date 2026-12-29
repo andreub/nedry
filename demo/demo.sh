@@ -3,12 +3,32 @@
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
 #   demo/demo.sh up             only start or update it, keeping the passkey
 #   demo/demo.sh ask HOST CMD…  ask as the user "bot" on host-a or host-b
+#   demo/demo.sh new HOST       a new host, that you add from the phone with the passkey
 #   demo/demo.sh telegram       also get the links in Telegram, with a bot of yours
 #   demo/demo.sh down           remove everything, including the Tailscale node
 set -eu
 cd "$(dirname "$0")/.."
 ts() { docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock "$@"; }
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+run_host() {
+  host=$1
+  docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
+    umask 077; mkdir -p /etc/nedry; cd /etc/nedry
+    printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
+    printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
+    printf "bot:\n  user: bot\n" > requesters.yaml
+    test -s approvers.yaml || echo "{}" > approvers.yaml # a restart keeps the passkeys
+    umask 022; exec nedry daemon' >/dev/null
+}
+
+ready() {
+  tries=0
+  until docker logs "nedry-demo-$1" 2>&1 | grep -q ready; do
+    tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$1"; exit 1; }
+    sleep 0.5
+  done
+}
 
 start() {
   say "1/4  Building and starting"
@@ -54,22 +74,10 @@ start() {
     tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
     sleep 0.5
   done
+  for host in host-a host-b; do run_host "$host"; done
   for host in host-a host-b; do
-    docker run -d --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
-      umask 077; mkdir -p /etc/nedry; cd /etc/nedry
-      printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\n" "$HOST" "$NAME" "$NAME" > nedryd.yaml
-      printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
-      printf "bot:\n  user: bot\n" > requesters.yaml
-      echo "{}" > approvers.yaml
-      umask 022; exec nedry daemon' >/dev/null
-  done
-  for host in host-a host-b; do
-    tries=0
-    until docker logs "nedry-demo-$host" 2>&1 | grep -q ready; do
-      tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$host"; exit 1; }
-      sleep 0.5
-    done
-    # A real installation compares the two codes by eye; here the same machine runs both sides.
+    ready "$host"
+    # These two are accepted by hand. `new` does it from the phone, like a real installation.
     code=$(docker exec "nedry-demo-$host" nedry host)
     tries=0
     until docker exec nedry-demo-hub nedry-hub host accept "$host" "$code" 2>/dev/null; do
@@ -80,9 +88,26 @@ start() {
   done
 }
 
+new() {
+  case "$1" in "" | *[!a-z0-9-]*) echo "Names use lowercase letters, digits and hyphens"; exit 2 ;; esac
+  # If it is there already, it only shows another QR code.
+  if ! docker inspect "nedry-demo-$1" >/dev/null 2>&1; then
+    name=$(ts status --json --peers=false | sed -n 's/.*"DNSName": "\(.*\)\.",*/\1/p' | head -1)
+    run_host "$1"
+    ready "$1"
+  fi
+  # With a terminal, so that Ctrl+C reaches the program and not only the docker client.
+  if [ -t 0 ] && [ -t 1 ]; then tty=-it; else tty=-i; fi
+  docker exec "$tty" -u root "nedry-demo-$1" nedry approver add admin
+  echo "Now try: demo/demo.sh ask $1 -- id"
+}
+
 ask() {
   host=$1; shift
-  docker exec -u bot -w / "nedry-demo-$host" nedry run "$@"
+  # With a terminal, Ctrl+C reaches the program inside, which cancels the request.
+  tty=; if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+  # shellcheck disable=SC2086 # empty means no option
+  docker exec $tty -u bot -w / "nedry-demo-$host" nedry run "$@"
 }
 
 telegram() {
@@ -115,9 +140,9 @@ case "${1:-}" in
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
       echo "It was added before."
     else
-      docker exec -it -u root nedry-demo-host-a nedry approver add admin phone
+      docker exec -it -u root nedry-demo-host-a nedry approver add admin
     fi
-    # The same passkey for host-b: its public keys are copied, never through the hub.
+    # A shortcut for host-b: its files are copied.
     docker exec nedry-demo-host-a cat /etc/nedry/approvers.yaml | docker exec -i nedry-demo-host-b sh -c 'cat > /etc/nedry/approvers.yaml'
     say "4/4  First request. Open the link on the phone"
     ask host-a --reason "First test of Nedry" -- sh -c 'echo "Hello from $(hostname), I am $(whoami)"' || echo "exit code $?"
@@ -128,13 +153,14 @@ case "${1:-}" in
     echo "  demo/demo.sh down" ;;
   up) start; say "Ready: https://$name" ;;
   telegram) telegram ;;
+  new) new "${2:-}" ;;
   ask) shift; ask "$@" ;;
   down)
     docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock logout 2>/dev/null || true
-    docker rm -f nedry-demo-hub nedry-demo-host-a nedry-demo-host-b nedry-demo-ts >/dev/null 2>&1 || true
+    docker ps -aq --filter name=^nedry-demo- | xargs docker rm -f >/dev/null 2>&1 || true
     docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data >/dev/null 2>&1 || true
     docker network rm nedry-demo >/dev/null 2>&1 || true
     docker image rm nedry-demo >/dev/null 2>&1 || true
     echo "Removed. Delete the passkey for nedry-demo from your phone." ;;
-  *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

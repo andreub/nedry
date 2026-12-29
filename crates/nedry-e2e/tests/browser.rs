@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use common::*;
+use nedry_testkey::SoftKey;
 use serde_json::{Value, json};
 
 struct Browser {
@@ -70,64 +71,42 @@ impl Drop for Browser {
     }
 }
 
-/// `nedry approver add`, with the admin at the terminal.
-struct Terminal {
-    process: Child,
-    output: BufReader<ChildStdout>,
-    id: String,
+#[test]
+#[ignore = "needs node"]
+fn a_notification_that_failed_is_told_later() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/sw.mjs");
+    let out = Command::new("node").arg(script).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-impl Terminal {
-    fn invite(w: &World, device: &str) -> Terminal {
-        let mut process = Command::new(binary("nedry"))
-            .args(["approver", "add", "admin", device, "--config", w.dir.join("host-a").to_str().unwrap()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut output = BufReader::new(process.stdout.take().unwrap());
-        let id = line_with(&mut output, "/enroll/").rsplit('/').next().unwrap().to_owned();
-        Terminal { process, output, id }
-    }
-    fn fingerprint(&mut self) -> String {
-        line_with(&mut self.output, "exactly");
-        self.output.read_line(&mut String::new()).unwrap();
-        let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        line.trim().to_owned()
-    }
-    fn answer(mut self, text: &str) -> bool {
-        writeln!(self.process.stdin.take().unwrap(), "{text}").unwrap();
-        self.process.wait().unwrap().success()
-    }
-}
-
-fn line_with(from: &mut impl BufRead, what: &str) -> String {
-    loop {
-        let mut line = String::new();
-        assert!(from.read_line(&mut line).unwrap() > 0, "{what:?} not found");
-        if line.contains(what) {
-            return line.trim().to_owned();
-        }
-    }
-}
-
+/// From the link of a host to a passkey that the host trusts.
 fn enroll(w: &World, b: &mut Browser) {
-    let mut terminal = Terminal::invite(w, "browser");
-    b.open(&format!("/enroll/{}", terminal.id));
-    b.shot("1-enroll");
+    let terminal = Terminal::another(w, "host-a");
+    b.open(&format!("/pair#{}", terminal.secret));
+    b.shot("1-pair-first");
+    b.click("a.go");
     b.click("button.go");
+    b.shot("2-check");
     b.click("button.go");
-    assert_eq!(b.text(".print"), terminal.fingerprint());
-    b.shot("2-fingerprint");
-    assert!(terminal.answer("yes"));
-    b.phase("succeeded");
+    b.phase("created");
+    b.shot("3-created");
+    b.click("a.go");
+    b.shot("4-pair");
+    b.click("button.go");
+    b.phase("added");
+    b.shot("5-added");
+    let (good, text) = terminal.end();
+    assert!(good && text.contains("Added. admin can approve on host-a with the passkey of my-phone."), "{text}");
+}
+
+fn with_list() -> World {
+    World::with(Setup { list: true, ..Setup::default() })
 }
 
 #[test]
 #[ignore = "needs the browser image"]
 fn from_a_new_passkey_to_an_approved_command() {
-    let w = World::new();
+    let w = with_list();
     let mut b = Browser::new(&w, "es-ES", true);
     enroll(&w, &mut b);
 
@@ -156,7 +135,7 @@ fn from_a_new_passkey_to_an_approved_command() {
 #[test]
 #[ignore = "needs the browser image"]
 fn denying_and_failing_are_shown_in_english() {
-    let w = World::new();
+    let w = with_list();
     let mut b = Browser::new(&w, "en-GB", true);
     b.act(json!({ "op": "dark" }));
     enroll(&w, &mut b);
@@ -232,7 +211,7 @@ fn the_list_is_live() {
     b.phase("denied");
     b.click(".brand");
     b.act(json!({ "op": "waiting", "is": 1 }));
-    assert!(b.text(".recent").contains("Rechazada") && b.text(".recent").contains("Ya terminadas"));
+    assert!(b.text(".recent .no").contains("Rechazada") && b.text(".recent").contains("Historial"));
     w.deny(&two.id);
     b.act(json!({ "op": "waiting", "is": 0 }));
     b.shot("8-list-empty");
@@ -298,31 +277,362 @@ fn a_hostile_request_is_shown_as_it_is() {
 #[test]
 #[ignore = "needs the browser image"]
 fn a_passkey_without_the_second_signature_cannot_be_added() {
-    let w = World::new();
+    let w = with_list();
     let mut b = Browser::new(&w, "es-ES", false);
-    let before = std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap();
-    let terminal = Terminal::invite(&w, "browser");
-    b.open(&format!("/enroll/{}", terminal.id));
+    b.open("/passkey");
     b.click("button.go");
     b.click("button.go");
     b.act(json!({ "op": "status", "has": "no pueden hacer la firma post-cuántica" }));
-    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap(), before);
-    let mut terminal = terminal;
-    let _ = terminal.process.kill();
-    let _ = terminal.process.wait();
+    assert!(!w.dir.join("data/passkeys.json").exists());
 }
 
+/// The push is empty: what it says comes from the hub.
 #[test]
 #[ignore = "needs the browser image"]
-fn an_admin_who_does_not_say_yes_adds_nothing() {
-    let w = World::new();
+fn a_notification_says_who_came_in() {
+    let w = with_list();
     let mut b = Browser::new(&w, "en-GB", true);
-    let mut terminal = Terminal::invite(&w, "browser");
-    b.open(&format!("/enroll/{}", terminal.id));
+    let ring = |b: &mut Browser| b.act(json!({ "op": "ring" }));
+    assert_eq!(w.register(&w.key), 200);
+    let push = w.push.as_ref().unwrap();
+    b.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{}/sub", push.port) }));
+    b.open("/settings");
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]), "before turning them on");
+
+    std::fs::write(w.dir.join("host-a/approvers.yaml"), "{}\n").unwrap();
+    let terminal = Terminal::add(&w, "host-a");
+    push.wait(1);
+    assert_eq!(ring(&mut b), json!(["join: Add host-a? | Scan the QR code in its terminal. It is not added until then."]));
+    b.open("/");
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    assert!(b.text(".item.ask").contains("Scan the QR code"));
+    b.shot("8-joining");
+    assert_eq!(w.pair(&terminal.secret, &w.key), 200);
+    b.act(json!({ "op": "waiting", "is": 0 }));
+    assert!(terminal.end().0);
+    push.wait(2);
+    let asked = w.ask("host-b", &["--", "true"]);
+    assert_eq!(
+        ring(&mut b),
+        json!([
+            "news: host-a: passkey added | From my-phone, TIME. Was it not you? Check it now.",
+            "pending: host-b asks for permission | It is waiting for your answer."
+        ])
+    );
+    assert_eq!(ring(&mut b), json!(["pending: host-b asks for permission | It is waiting for your answer."]), "only once");
+    w.deny(&asked.id);
+    asked.end();
+
+    let second = SoftKey::new();
+    assert_eq!(w.register(&second), 200);
+    assert_eq!(w.forget(&second.id, &second), 200);
+    assert_eq!(ring(&mut b), json!(["news: 2 changes | In the hosts or passkeys. Open it to see them."]));
+
+    // A device that turned them on with an older version has no mark: what is old is not told as new.
+    b.act(json!({ "op": "forgetNews" }));
+    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
+    assert_eq!(w.register(&SoftKey::new()), 200);
+    assert_eq!(ring(&mut b), json!(["news: my-phone: passkey created | From my-phone, TIME. Was it not you? Check it now."]));
+}
+
+/// Everything about passkeys, with one that already exists and a second host.
+#[test]
+#[ignore = "needs the browser image"]
+fn one_passkey_for_every_host() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    b.open("/");
+    assert!(b.text("main").contains("Create your passkey first"));
+    b.shot("6-first-visit");
+    enroll(&w, &mut b);
+    b.open("/");
+    assert!(!b.text("main").contains("Create your passkey first"));
+
+    // The same one on another host, without creating anything.
+    let terminal = Terminal::another(&w, "host-b");
+    b.open(&format!("/pair#{}", terminal.secret));
+    assert!(b.text("h1").contains("Trust your passkey on host-b?"));
     b.click("button.go");
+    b.phase("added");
+    assert!(terminal.end().0);
+
+    // It cannot be created twice on the same phone.
+    b.open("/passkey");
     b.click("button.go");
-    terminal.fingerprint();
-    assert!(!terminal.answer("no"));
-    b.phase("rejected");
-    assert!(!std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap().contains("browser"));
+    b.act(json!({ "op": "status", "has": "You already have a passkey" }));
+    b.open("/pair#nothing");
+    assert!(b.text("h1").contains("no longer works"));
+
+    b.open("/");
+    assert!(b.text(".recent .yes").contains("host-b"));
+    let history = b.text(".recent");
+    assert!(history.contains("host-b") && history.contains("From my-phone") && history.contains("Passkey created"), "{history}");
+    b.shot("8-history");
+    b.open("/settings");
+    assert!(b.text("main").contains("Connected"));
+    assert!(b.text(".passkey").contains("my-phone"));
+    b.shot("7-settings");
+    b.click(".passkey button");
+    b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
+    assert!(b.text(".passkey").contains("every host") && b.text(".passkey").contains("Works on host-a, host-b"));
+    b.shot("7-remove");
+    // Without the face or the finger, nothing happens.
+    b.act(json!({ "op": "refuseOnce" }));
+    b.click(".passkey button");
+    b.act(json!({ "op": "has", "at": ".passkey [role=status]", "text": "was not used" }));
+    assert!(w.passkeys_on("host-b").contains("my-phone"));
+    b.click(".passkey button");
+    b.act(json!({ "op": "gone", "at": ".passkey" }));
+    assert!(b.text(".gone").contains("No host accepts it any more"));
+    b.shot("7-removed");
+    assert!(!w.passkeys_on("host-a").contains("my-phone") && !w.passkeys_on("host-b").contains("my-phone"));
+}
+
+/// Somebody creates a passkey and leaves before checking it. It is not lost.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_passkey_that_was_not_checked_can_be_finished_later() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    let saved =
+        |w: &World| std::fs::read_to_string(w.dir.join("data/passkeys.json")).unwrap_or_default().matches("created_at").count();
+    b.open("/passkey");
+    b.click("button.go");
+    b.phase("unfinished");
+    assert!(b.text("main").contains("does not work yet"));
+    b.shot("A-unfinished");
+    b.open("/");
+    assert_eq!(saved(&w), 0);
+
+    // The settings remember it, and it goes on where it was.
+    b.open("/settings");
+    assert!(b.text(".half").contains("Unfinished passkey"));
+    assert!(b.text(".source").contains("Source code"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".source a[href='https://github.com/andreub/nedry']" })), 1);
+    b.shot("A-settings");
+    b.click(".half a.go");
+    b.phase("unfinished");
+    b.act(json!({ "op": "refuseOnce" }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "was not used" }));
+    b.click("button.go");
+    b.phase("created");
+    assert_eq!(saved(&w), 1);
+    b.open("/settings");
+    assert!(b.text(".passkey").contains("my-phone"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".half" })), 0);
+
+    // Or it is discarded, from any of both pages.
+    for (page, button) in [("/settings", ".half button"), ("/passkey", ".actions a.button")] {
+        b.open("/passkey?another");
+        b.click("button.go");
+        b.phase("unfinished");
+        b.open(page);
+        b.click(button);
+        b.open("/settings");
+        assert_eq!(b.act(json!({ "op": "elements", "at": ".half" })), 0, "{page}");
+    }
+    assert_eq!(saved(&w), 1);
+    b.no_problems();
+}
+
+/// Changing the passkey without the terminals, and never being left out.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_settings_say_where_nobody_can_approve() {
+    let w = with_list();
+    for host in ["host-a", "host-b"] {
+        std::fs::write(w.dir.join(host).join("approvers.yaml"), "{}\n").unwrap();
+    }
+    let mut b = Browser::new(&w, "en-GB", true);
+    enroll(&w, &mut b);
+    let start = std::time::Instant::now();
+    while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[]}"#) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(14));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    b.open("/settings");
+    let nobody = b.text(".host.nobody");
+    assert!(nobody.contains("host-b") && nobody.contains("No passkey"), "{nobody}");
+    assert!(nobody.contains("sudo nedry approver add admin"), "{nobody}");
+    // The only one of host-a has no button to remove it, and says why.
+    assert!(b.text(".passkey").contains("You cannot remove it: it is the only one on host-a"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 0);
+    b.shot("9-nobody");
+
+    // Another one on the same phone, that the first one accepts.
+    b.click("a.more");
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "button.go", "text": "Check it and use it on all" }));
+    assert!(b.text("main").contains("able to approve on host-a."));
+    b.shot("9-check-and-use");
+    // One tap and two signatures. Without the second one it is saved, but no host takes it, and the page offers it again.
+    b.act(json!({ "op": "refuseOnce", "after": 1 }));
+    b.click("button.go");
+    b.phase("spread");
+    assert!(!w.passkeys_on("host-a").contains("my-phone-2"));
+    b.click("button.go");
+    b.phase("created");
+    assert!(b.text("main").contains("Works on host-a."));
+    assert!(w.passkeys_on("host-a").contains("my-phone-2"));
+    // And with both, it is all done.
+    b.open("/passkey?another");
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "button.go", "text": "Check it and use it on all" }));
+    b.click("button.go");
+    b.phase("created");
+    b.shot("9-spread-done");
+    let print = w.passkeys_on("host-a").lines().last().unwrap().split('\t').nth(2).unwrap().to_owned();
+    assert!(w.passkeys_on("host-a").contains("my-phone-3"));
+    b.open("/settings");
+    assert!(b.text(".passkey:nth-of-type(3)").contains(&print));
+    b.click(".passkey:nth-of-type(3) button");
+    b.act(json!({ "op": "has", "at": ".passkey:nth-of-type(3)", "text": "stops working" }));
+    b.click(".passkey:nth-of-type(3) button");
+    b.act(json!({ "op": "gone", "at": ".passkey:nth-of-type(3)" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 2, "both can go");
+
+    // Whoever leaves it for later has it in the settings.
+    let third = SoftKey::new();
+    assert_eq!(w.register(&third), 200);
+    let new = ".passkey:nth-of-type(3)";
+    b.act(json!({ "op": "has", "at": new, "text": "No host accepts it yet" }));
+    b.click(&format!("{new} button"));
+    b.act(json!({ "op": "has", "at": new, "text": "able to approve on host-a" }));
+    b.click(&format!("{new} button"));
+    b.act(json!({ "op": "has", "at": new, "text": "Works on host-a" }));
+    assert!(w.passkeys_on("host-a").contains("my-phone-3"));
+    assert_eq!(w.forget(&third.id, &third), 200);
+    b.act(json!({ "op": "gone", "at": new }));
+
+    // Without host-b, only host-a is there.
+    b.click(".host.nobody button");
+    b.act(json!({ "op": "has", "at": ".host.nobody", "text": "until you add it again" }));
+    b.click(".host.nobody button");
+    b.act(json!({ "op": "gone", "at": ".host.nobody" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".host" })), 1);
+    b.click(".host summary");
+    b.act(json!({ "op": "has", "at": ".host[open]", "text": "Approved with the passkey of my-phone, my-phone" }));
+    b.shot("9-host");
+
+    b.click(".passkey button");
+    b.act(json!({ "op": "text", "at": ".passkey [role=status]:not(:empty)" }));
+    b.click(".passkey button");
+    b.act(json!({ "op": "has", "at": ".gone", "text": "No host accepts it any more" }));
+    // Without loading the page again, the one that is left says that it cannot go, and has no button.
+    assert!(b.text(".passkey").contains("You cannot remove it: it is the only one on host-a"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".passkey button" })), 0);
+    b.shot("9-last");
+    assert_eq!(w.passkeys_on("host-a").lines().count(), 1);
+    b.no_problems();
+}
+
+/// The hub restarts while the pages are open on the phone.
+#[test]
+#[ignore = "needs the browser image"]
+fn open_pages_survive_a_restart_of_the_hub() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    enroll(&w, &mut b);
+    b.open("/");
+    b.act(json!({ "op": "waiting", "is": 0 }));
+    w.stop_hub();
+    b.act(json!({ "op": "status", "has": "No connection" }));
+    w.start_hub();
+    let asked = w.ask_when_ready("host-a", &["--", "echo", "after"]);
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    b.click(".item.ask");
+    b.act(json!({ "op": "text", "at": "header.ask" }));
+    w.stop_hub();
+    w.start_hub();
+    w.published(&asked.id);
+    b.click("button.go");
+    b.phase("succeeded");
+    assert_eq!(asked.end().stdout, "after\n");
+}
+
+/// What the page says when the other side goes away before the tap.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_says_when_nobody_waits_any_more() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    let mut asked = w.ask("host-a", &["--", "true"]);
+    b.open(&format!("/r/{}", asked.id));
+    asked.child.kill().unwrap();
+    asked.child.wait().unwrap();
+    b.phase("cancelled");
+    assert!(b.text(".title").contains("Cancelada"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".actions button:not([hidden])" })), 0);
+
+    let terminal = Terminal::another(&w, "host-b");
+    b.open(&format!("/pair#{}", terminal.secret));
+    drop(terminal);
+    b.click("button.go");
+    b.act(json!({ "op": "slowStatus", "has": "Nadie contesta" }));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "button.go:not([hidden])" })), 0);
+    b.open("/");
+    assert!(!b.text("main").contains("host-b"));
+    // The logo leads to the list from every page, and the title of the page is not the name of the app again.
+    for path in ["/settings", "/passkey", "/pair"] {
+        b.open(path);
+        assert!(!b.text(".bar").contains("Nedry"));
+        b.click(".brand");
+        b.act(json!({ "op": "waiting", "is": 0 }));
+    }
+}
+
+/// Adding again a host that has the passkey: the page says that nothing changed, and nothing is notified.
+#[test]
+#[ignore = "needs the browser image"]
+fn adding_the_same_host_again_changes_nothing() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    let events = |b: &mut Browser| {
+        b.open("/");
+        b.act(json!({ "op": "elements", "at": ".event" }))
+    };
+    let before = events(&mut b);
+    let terminal = Terminal::another(&w, "host-a");
+    b.open(&format!("/pair#{}", terminal.secret));
+    b.click("button.go");
+    b.phase("known");
+    assert!(b.text("main").contains("no ha cambiado nada") && b.text(".title").contains("ya se fiaba de ti"));
+    assert!(terminal.end().1.contains("Nothing changed"));
+    assert_eq!(events(&mut b), before);
+    b.no_problems();
+}
+
+/// The colour says the state: the same in the list and on the page of the request, from the start to the end.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_colour_is_the_state_on_every_page() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let colour = |b: &mut Browser, at: &str| b.act(json!({ "op": "colour", "at": at })).as_str().unwrap().to_owned();
+    let mut seen = std::collections::BTreeSet::new();
+    let ends: [(&str, &[&str]); 4] =
+        [("denied", &["true"]), ("failed", &["false"]), ("succeeded", &["true"]), ("cancelled", &["true"])];
+    for (phase, command) in ends {
+        let mut asked = w.ask("host-a", &[&["--"], command].concat());
+        b.open("/");
+        let list = colour(&mut b, ".item.ask");
+        b.open(&format!("/r/{}", asked.id));
+        assert_eq!(colour(&mut b, "header.ask"), list, "waiting");
+        seen.insert(list);
+        match phase {
+            "denied" => w.deny(&asked.id),
+            "cancelled" => asked.child.kill().unwrap(),
+            _ => w.approve(&asked.id),
+        }
+        b.phase(phase);
+        b.shot(&format!("a-{phase}"));
+        assert!(seen.insert(colour(&mut b, "header.ask")), "{phase} looks like another state");
+        asked.child.wait().unwrap();
+    }
+    b.no_problems();
 }

@@ -14,7 +14,7 @@ use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::identity::{Device, Peer};
-use crate::{HEARTBEAT, Hub, Phase, Shared, Status, lock, push};
+use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, pairings, passkeys, push, removals};
 
 const MAX_FINISHED: usize = 20;
 const MAX_TEXT: usize = 200;
@@ -68,30 +68,52 @@ struct Item {
     summary: Summary,
 }
 
+/// What changes while the page is open.
+#[derive(Serialize)]
+struct Live {
+    items: Vec<Item>,
+    /// Hosts that show their QR code now.
+    joining: Vec<pairings::Joining>,
+    /// Hosts and passkeys that came in or left.
+    history: Vec<history::Event>,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Screen {
     Home {
-        items: Vec<Item>,
+        #[serde(flatten)]
+        live: Live,
         push_key: Option<String>,
+        passkeys: Vec<passkeys::Shown>,
     },
     Settings {
         device: Device,
         push_key: Option<String>,
+        hosts: Vec<hosts::Shown>,
+        passkeys: Vec<passkeys::Shown>,
+        /// Passkeys that some host has not forgotten yet.
+        removals: Vec<removals::Shown>,
     },
+    /// Where this person creates a passkey.
+    Passkey { passkeys: Vec<passkeys::Shown> },
+    /// Where this person adds a host. The secret of its link never gets here.
+    Pair { passkeys: Vec<passkeys::Shown> },
     /// The device is not in `viewers`, or nobody knows who it is.
-    Stranger {
-        device: Option<Device>,
-    },
+    Stranger { device: Option<Device> },
 }
 
 impl Hub {
+    fn live(&self) -> Live {
+        Live { items: self.items(), joining: self.pairings.joining(), history: self.history.shown() }
+    }
+
     /// Waiting ones first, and then the last ones that ended. Newest first in both.
     fn items(&self) -> Vec<Item> {
         let requests = lock(&self.requests);
         let mut items: Vec<Item> = requests
             .iter()
-            .filter_map(|(id, e)| Some(Item { id: id.clone(), status: *e.status.borrow(), summary: e.summary.clone()? }))
+            .map(|(id, e)| Item { id: id.clone(), status: *e.status.borrow(), summary: e.summary.clone() })
             .collect();
         items.sort_by_key(|i| (i.status.phase.is_final(), std::cmp::Reverse(i.summary.created_at)));
         let waiting = items.iter().filter(|i| !i.status.phase.is_final()).count();
@@ -99,7 +121,14 @@ impl Hub {
         items
     }
 
-    async fn viewer(&self, peer: Peer) -> Result<Device, Option<Device>> {
+    async fn for_viewers(&self, peer: Peer, page: Screen) -> Response {
+        match self.viewer(peer).await {
+            Ok(_) => self.page.render(Some(&page)),
+            Err(device) => (StatusCode::FORBIDDEN, self.page.render(Some(&Screen::Stranger { device }))).into_response(),
+        }
+    }
+
+    pub async fn viewer(&self, peer: Peer) -> Result<Device, Option<Device>> {
         match self.identity.identify(peer).await {
             Some(device) if self.viewers.contains(&device.id) => Ok(device),
             other => Err(other),
@@ -108,13 +137,8 @@ impl Hub {
 }
 
 pub async fn home(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
-    match hub.viewer(peer).await {
-        Ok(_) => {
-            let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
-            hub.page.render(Some(&Screen::Home { items: hub.items(), push_key }))
-        }
-        Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Screen::Stranger { device }))).into_response(),
-    }
+    let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
+    hub.for_viewers(peer, Screen::Home { live: hub.live(), push_key, passkeys: hub.passkeys.shown() }).await
 }
 
 /// Sends the whole list each time that something changes.
@@ -122,7 +146,7 @@ pub async fn follow(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) ->
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
     let changes = WatchStream::new(hub.changes.subscribe());
     let hub = Arc::clone(&hub);
-    let events = changes.map(move |_| Event::default().json_data(hub.items()));
+    let events = changes.map(move |_| Event::default().json_data(hub.live()));
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT)))
 }
 
@@ -131,16 +155,51 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
     match hub.viewer(peer).await {
         Ok(device) => {
             let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
-            hub.page.render(Some(&Screen::Settings { device, push_key }))
+            hub.page.render(Some(&Screen::Settings {
+                device,
+                push_key,
+                hosts: hub.known_hosts(),
+                passkeys: hub.passkeys.shown(),
+                removals: hub.removals.shown(),
+            }))
         }
         Err(device) => (StatusCode::FORBIDDEN, hub.page.render(Some(&Screen::Stranger { device }))).into_response(),
     }
+}
+
+pub async fn passkey(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    hub.for_viewers(peer, Screen::Passkey { passkeys: hub.passkeys.shown() }).await
+}
+
+pub async fn pair(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    hub.for_viewers(peer, Screen::Pair { passkeys: hub.passkeys.shown() }).await
+}
+
+/// The device is known by its address, so another web page open on it must not be able to ask in its name.
+pub fn from_our_page(headers: &HeaderMap) -> bool {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    text(header::ORIGIN) == format!("https://{}", text(header::HOST))
 }
 
 /// Hosts with something pending: the phone asks when a push arrives, because the push itself says nothing.
 pub async fn pending(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<String>>, StatusCode> {
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
     Ok(Json(hub.items().into_iter().filter(|i| i.status.phase == Phase::Pending).map(|i| i.summary.host).collect()))
+}
+
+/// Hosts and passkeys that came in or left lately, for the same moment.
+pub async fn news(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<history::Event>>, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(hub.history.news()))
+}
+
+/// Hosts that show their QR code, for the same moment.
+pub async fn joining(
+    State(hub): Shared,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+) -> Result<Json<Vec<pairings::Joining>>, StatusCode> {
+    hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
+    Ok(Json(hub.pairings.joining()))
 }
 
 #[derive(Deserialize)]
@@ -159,9 +218,7 @@ pub async fn push(
     headers: HeaderMap,
     Json(wanted): Json<push::Wanted>,
 ) -> StatusCode {
-    // The device is known by its address, so another web page open on it must not be able to ask in its name.
-    let text = |name| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if text(header::ORIGIN) != format!("https://{}", text(header::HOST)) {
+    if !from_our_page(&headers) {
         return StatusCode::FORBIDDEN;
     }
     let Ok(device) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };

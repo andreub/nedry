@@ -11,10 +11,12 @@ description = "End-to-end tests: one hub, two hosts and a software passkey"
 nedry-core.workspace = true
 nedry-http.workspace = true
 nedry-testkey.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 aws-lc-rs.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls.workspace = true
+rqrr = { version = "0.9", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

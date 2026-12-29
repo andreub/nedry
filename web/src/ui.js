@@ -1,5 +1,4 @@
 // Building blocks of the pages. Text only enters as text nodes: everything in a request is hostile.
-import { sha256 } from './sign.js';
 import { T } from './texts.js';
 
 export function el(tag, attributes = {}, ...children) {
@@ -29,12 +28,17 @@ export const command = (argv) => el('p', { class: 'cmd' }, argv.map((a, i) => (i
 export const card = (extra, ...children) => el('div', { class: `card ${extra}` }, ...children);
 export const section = (title, ...children) => el('section', {}, el('h2', {}, ...[title].flat()), ...children);
 export const small = (...children) => el('p', { class: 'small' }, ...children);
+/** What the settings show now. */
+export async function settingsNow() {
+  const answer = await fetch('/settings', { cache: 'no-store' });
+  if (!answer.ok) throw new Error(String(answer.status));
+  return JSON.parse(new DOMParser().parseFromString(await answer.text(), 'text/html').getElementById('data').textContent);
+}
 export const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '' });
 
-export async function hostColour(name) {
-  const [a, b] = await sha256(new TextEncoder().encode(name));
-  return `oklch(42% 0.11 ${Math.round((a * 256 + b) / 65536 * 360)})`;
-}
+// The colour is the state, and the same on every page. Orange: waiting. Green: approved. Red: denied, or an answer that is
+// not valid. Black: the command failed. White: expired. What was cancelled or removed is grey.
+export const TONE = { pending: 'wait', answered: 'yes', running: 'yes', succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', lost: 'broke', expired: 'late', cancelled: 'off' };
 
 function slidersIcon() {
   const svg = (tag, attributes) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attributes)) n.setAttribute(k, v); return n; };
@@ -43,9 +47,25 @@ function slidersIcon() {
   return icon;
 }
 
-/** The bar of every page: the logo leads to the list of requests, and the button to the settings. */
-export const bar = () => el('nav', { class: 'bar' },
-  el('a', { class: 'brand', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 }), el('span', {}, 'Nedry')),
+/** The bar of every page, with its title: the logo leads to the list of requests, and the button to the settings. */
+export const bar = (heading) => el('nav', { class: 'bar' },
+  el('a', { class: 'brand', href: '/', 'aria-label': `Nedry: ${T.all}` }, el('img', { src: '/icon.svg', alt: '', width: 34, height: 34 })), heading,
   el('a', { class: 'gear', href: '/settings', 'aria-label': T.settings }, slidersIcon()));
 
 export const title = (text) => el('h1', { class: 'title' }, text);
+
+/** Follows what the hub pushes, for as long as the page is open. The browser gives up when the hub answers with an error,
+ * for example just after a restart, and a phone cuts it without saying so while the page is not in view. */
+export function follow(url, onData, onLost = () => {}) {
+  let events, again, over = false;
+  const open = () => {
+    clearTimeout(again); events?.close();
+    events = new EventSource(url);
+    events.onmessage = (e) => onData(JSON.parse(e.data));
+    events.onerror = () => { onLost(); if (events.readyState === EventSource.CLOSED && !over) { clearTimeout(again); again = setTimeout(open, 1500); } };
+  };
+  const seen = () => { if (document.visibilityState === 'visible' && !over) open(); };
+  document.addEventListener('visibilitychange', seen);
+  open();
+  return () => { over = true; clearTimeout(again); events.close(); document.removeEventListener('visibilitychange', seen); };
+}

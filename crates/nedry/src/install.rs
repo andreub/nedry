@@ -1,7 +1,7 @@
 //! `nedry install`, `verify` and `uninstall`: the same on every host. What is different in each one is a folder with its policy.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,7 +10,7 @@ use std::time::Duration;
 use nedry_core::valid_name;
 use nedry_policy::Policy;
 
-use crate::config;
+use crate::{approver, config};
 
 const USAGE: &str = "\
 On a host, as root:
@@ -282,13 +282,18 @@ fn install(options: &Options) -> Done {
         println!("nedry {version} is up to date on {}. To check it: nedry verify", settings.host);
         return Ok(());
     }
-    println!(
-        "nedry {version} is installed on {0}. Now:\n
-  1. On the hub, accept this host if it shows the same code:  nedry-hub host accept {0} {code}
-  2. Here, add the passkey of who approves:  sudo nedry approver add NAME DEVICE
-  3. Check it:  sudo nedry verify",
-        settings.host
-    );
+    let policy = config::policy(dir)?;
+    let approvers: Vec<_> = policy.approvers().into_iter().collect();
+    let name = approvers.first().unwrap_or(&"NAME");
+    println!("nedry {version} is installed on {}.", settings.host);
+    // With somebody at the terminal, the phone adds this host now.
+    if let ([name], true) = (approvers.as_slice(), std::io::stdin().is_terminal()) {
+        approver::add(dir, name, false)?;
+        println!("To check it: sudo nedry verify");
+        return Ok(());
+    }
+    println!("To add it from the phone:  sudo nedry approver add {name}\nAnd then check it:  sudo nedry verify");
+    println!("(Without a phone, on the hub:  nedry-hub host accept {} {code})", settings.host);
     Ok(())
 }
 
@@ -400,7 +405,7 @@ fn verify() -> Done {
         Err(e) => all.check(false, &e),
     }
     let keys = config::key_file(dir).map_or(0, |k| k.values().map(Vec::len).sum::<usize>());
-    all.check(keys > 0, if keys > 0 { "somebody can approve" } else { "no passkey yet: sudo nedry approver add NAME DEVICE" });
+    all.check(keys > 0, if keys > 0 { "somebody can approve" } else { "no passkey yet: sudo nedry approver add NAME" });
     match all.0 {
         0 => Ok(()),
         n => Err(format!("{n} checks failed")),

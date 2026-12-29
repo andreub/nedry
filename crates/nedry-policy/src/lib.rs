@@ -53,6 +53,11 @@ pub enum Decision {
 }
 
 impl Policy {
+    /// Every approver that some rule names.
+    pub fn approvers(&self) -> std::collections::BTreeSet<&str> {
+        self.rules.iter().flat_map(|r| r.approvers.iter().map(String::as_str)).collect()
+    }
+
     pub fn parse(text: &str) -> Result<Policy, String> {
         let policy: Policy = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
         if policy.version != 1 {
