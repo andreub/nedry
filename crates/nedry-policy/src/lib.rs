@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Permission, Step, valid_user};
+use nedry_core::{Ask, Permission, Repo, Step, valid_user};
 use serde::Deserialize;
 
 mod diff;
@@ -22,27 +22,49 @@ pub struct Policy {
 struct Rule {
     id: String,
     who: String,
-    #[serde(rename = "can")]
-    _can: Can,
-    /// Names of users.
+    can: Can,
+    /// Names of users. Only for commands.
+    #[serde(default)]
     run_as: Vec<String>,
-    #[serde(rename = "approval")]
-    _approval: Approval,
+    /// Only for `git-read`, each one with its whole name.
+    #[serde(default)]
+    repos: Vec<Repo>,
+    approval: Approval,
+    #[serde(default)]
     approvers: Vec<String>,
 }
 
-/// The prototype only runs commands. Reads and writes on external services come in phase 1b.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Can {
+    /// Any command.
     Any,
+    GitRead,
 }
 
-/// `never` and `auto` do not exist here, so a file that uses them is rejected.
-#[derive(Debug, Deserialize)]
+/// `auto` does not exist here, so a file that uses it is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Approval {
     Required,
+    /// Only for reads.
+    Never,
+}
+
+/// A read that the policy allows. Only `Policy::read` makes one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AllowedRead {
+    repo: Repo,
+    rule: String,
+}
+
+impl AllowedRead {
+    pub fn repo(&self) -> &Repo {
+        &self.repo
+    }
+    pub fn rule(&self) -> &str {
+        &self.rule
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,8 +93,26 @@ impl Policy {
             if rule.id.is_empty() || !ids.insert(&rule.id) {
                 return Err(format!("rule id missing or repeated: {:?}", rule.id));
             }
-            if rule.approvers.is_empty() || rule.run_as.is_empty() {
-                return Err(format!("rule {}: approvers and run_as cannot be empty", rule.id));
+            match (rule.can, rule.approval) {
+                (Can::Any, Approval::Required) => {
+                    if rule.approvers.is_empty() || rule.run_as.is_empty() {
+                        return Err(format!("rule {}: approvers and run_as cannot be empty", rule.id));
+                    }
+                    if !rule.repos.is_empty() {
+                        return Err(format!("rule {}: repos is only for git-read", rule.id));
+                    }
+                }
+                (Can::Any, Approval::Never) => {
+                    return Err(format!("rule {}: a command always needs approval: required", rule.id));
+                }
+                (Can::GitRead, Approval::Never) => {
+                    if rule.repos.is_empty() || !rule.approvers.is_empty() || !rule.run_as.is_empty() {
+                        return Err(format!("rule {}: git-read needs repos, and has no approvers and no run_as", rule.id));
+                    }
+                }
+                (Can::GitRead, Approval::Required) => {
+                    return Err(format!("rule {}: git-read only works with approval: never", rule.id));
+                }
             }
             if let Some(user) = rule.run_as.iter().find(|u| !valid_user(u)) {
                 return Err(format!("rule {}: run_as has a user name that is not valid: {user:?}", rule.id));
@@ -83,7 +123,8 @@ impl Policy {
 
     /// The first rule for that requester and that user decides. No rule, no permission.
     pub fn decide(&self, requester: &str, run_as: &str) -> Decision {
-        match self.rules.iter().find(|r| r.who == requester && r.run_as.iter().any(|u| u == run_as)) {
+        let runs = |r: &&Rule| r.can == Can::Any && r.who == requester && r.run_as.iter().any(|u| u == run_as);
+        match self.rules.iter().find(runs) {
             Some(rule) => Decision::Required { rule: rule.id.clone(), approvers: rule.approvers.clone() },
             None => Decision::Refused,
         }
@@ -94,11 +135,18 @@ impl Policy {
         let mine = self.rules.iter().filter(|r| r.who == requester);
         mine.map(|r| Permission {
             rule: r.id.clone(),
-            can: "any".into(),
+            can: if r.can == Can::Any { "any" } else { "git-read" }.into(),
             run_as: r.run_as.clone(),
+            repos: r.repos.clone(),
             approvers: r.approvers.clone(),
         })
         .collect()
+    }
+
+    /// Whether that requester may read that repository without asking.
+    pub fn read(&self, requester: &str, repo: &Repo) -> Option<AllowedRead> {
+        let rule = self.rules.iter().find(|r| r.can == Can::GitRead && r.who == requester && r.repos.contains(repo))?;
+        Some(AllowedRead { repo: repo.clone(), rule: rule.id.clone() })
     }
 }
 
@@ -294,6 +342,8 @@ mod tests {
             ("approvers: [admin]", "approvers: []"),
             ("approvers: [admin]", "approvers: [admin]\n    from: host-b"),
             ("can: any", "can: git-push"),
+            ("can: any", "can: git-read"),
+            ("can: any", "can: any\n    repos: [\"github:a/b\"]"),
             ("run_as: [root]", "run_as: []"),
             ("run_as: [root]", "run_as: [\"*\"]"),
             ("run_as: [root]", "run_as: [\"0\"]"),
@@ -306,6 +356,39 @@ mod tests {
         }
         let repeated = format!("{GOOD}{}", GOOD.split_once("rules:\n").unwrap().1);
         assert!(Policy::parse(&repeated).is_err());
+    }
+
+    #[test]
+    fn only_the_repositories_of_the_rule_can_be_read() {
+        let rule =
+            "  - id: bot-read\n    who: bot\n    can: git-read\n    repos: [\"github:Example/Web\"]\n    approval: never\n";
+        let policy = Policy::parse(&format!("{GOOD}{rule}")).unwrap();
+        let read = |who: &str, repo: &str| policy.read(who, &repo.parse().unwrap()).map(|r| r.rule().to_owned());
+        assert_eq!(read("bot", "github:example/WEB").as_deref(), Some("bot-read"));
+        for (who, repo) in [("bot", "github:example/web2"), ("bot", "github:other/web"), ("reviewer", "github:example/web")] {
+            assert_eq!(read(who, repo), None, "{who} {repo}");
+        }
+        // Reading gives no command, and a command gives no reading.
+        let only = Policy::parse(&format!("version: 1\nrules:\n{rule}")).unwrap();
+        assert_eq!(only.decide("bot", "root"), Decision::Refused);
+        assert_eq!(Policy::parse(GOOD).unwrap().read("bot", &"github:example/web".parse().unwrap()), None);
+        for (from, to) in [
+            ("approval: never", "approval: required"),
+            ("approval: never", "approval: never\n    approvers: [admin]"),
+            ("approval: never", "approval: never\n    run_as: [root]"),
+            ("    repos: [\"github:Example/Web\"]\n", ""),
+            ("github:Example/Web", "github:Example/*"),
+            ("github:Example/Web", "github:Example"),
+            ("github:Example/Web", "github:../web"),
+            ("github:Example/Web", "github:a/b/c"),
+            ("github:Example/Web", "github:-a/b"),
+            ("github:Example/Web", "github:a/b'; id"),
+            ("github:Example/Web", "github:a/b.git"),
+            ("github:Example/Web", "gitlab:a/b"),
+        ] {
+            let text = format!("{GOOD}{}", rule.replace(from, to));
+            assert!(text != format!("{GOOD}{rule}") && Policy::parse(&text).is_err(), "{to:?}");
+        }
     }
 
     #[test]

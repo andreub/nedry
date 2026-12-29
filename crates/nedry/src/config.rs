@@ -39,6 +39,29 @@ pub struct Config {
     /// Who changes `policy.yaml` and `requesters.yaml`.
     #[serde(default)]
     pub policy: PolicySource,
+    #[serde(default)]
+    pub github: GitHub,
+}
+
+/// Where the repositories are read from.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GitHub {
+    pub host: String,
+    pub port: u16,
+    /// Its public key. A server with another one gets no connection.
+    pub host_key: String,
+}
+
+impl Default for GitHub {
+    fn default() -> Self {
+        GitHub {
+            host: "github.com".into(),
+            port: 22,
+            // From https://api.github.com/meta, 2026-12-29.
+            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

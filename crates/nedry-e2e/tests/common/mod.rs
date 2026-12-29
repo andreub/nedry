@@ -141,7 +141,7 @@ fn start(program: &str, args: &[&str], uid: u32) -> Process {
     Process(child, kept)
 }
 
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 

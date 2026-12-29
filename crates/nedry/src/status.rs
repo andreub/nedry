@@ -115,5 +115,9 @@ fn whoami(r: &Report) -> String {
 }
 
 fn line(p: &Permission) -> String {
-    format!("any command as {}, if {} approves it", p.run_as.join(" or "), p.approvers.join(" or "))
+    if p.can == "any" {
+        return format!("any command as {}, if {} approves it", p.run_as.join(" or "), p.approvers.join(" or "));
+    }
+    let repos: Vec<_> = p.repos.iter().map(ToString::to_string).collect();
+    format!("read without asking: {}", repos.join(", "))
 }

@@ -6,7 +6,9 @@
 
 use std::fs::{DirBuilder, OpenOptions, Permissions};
 use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, chown};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use nedry_approval::AuthorizedRequest;
 use nedry_core::{EXIT_UNAVAILABLE, PATH_DIRS, Request, Step, unb64};
-use nedry_policy::Account;
+use nedry_policy::{Account, AllowedRead};
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use crate::config::{self, Runner};
+use crate::config::{self, GitHub, Runner};
+use crate::git;
 
 pub const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// Same code as a shell gives for a killed program.
@@ -54,7 +57,7 @@ pub fn run(job: &AuthorizedRequest, runner: Runner, jobs: &Path, limit: Duration
                     Runner::Systemd => unit(request, step, number, &dir.0, &user, limit),
                     Runner::Direct => direct(request, step, &dir.0, &user),
                 };
-                let code = run_step(command, runner, limit, &output);
+                let code = run_step(command, runner, None, limit, &output);
                 if code != 0 {
                     return code;
                 }
@@ -136,11 +139,110 @@ fn unit(request: &Request, step: &Step, number: usize, dir: &Path, user: &Accoun
     command
 }
 
-fn run_step(mut command: Command, runner: Runner, limit: Duration, output: &(impl Fn(bool, &[u8]) + Sync)) -> i32 {
+/// User without privileges that has the keys of services, each one only while it is in use.
+pub const EXTERNAL_USER: &str = "nedry-ext";
+const SSH: &str = "/usr/bin/ssh";
+/// The post-quantum ones. With none of them there is no connection.
+const KEY_EXCHANGE: [&str; 3] = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"];
+
+pub struct GitRead<'a> {
+    pub id: &'a str,
+    pub key: &'a Path,
+    pub github: &'a GitHub,
+    pub v2: bool,
+}
+
+/// Reads a repository: Git's download command on the other side, and nothing else. It is a unit of its own with one key.
+/// Whoever asks only chooses the repository, among the ones of its rules.
+pub fn read(job: &AllowedRead, how: &GitRead, limit: Duration, from: UnixStream, output: impl Fn(bool, &[u8]) + Sync) -> i32 {
+    // An older SSH does not know the first one, and does not start with a name that it does not know.
+    let known = Command::new(SSH).env_clear().args(["-Q", "kex"]).output().map(|o| o.stdout).unwrap_or_default();
+    let known = String::from_utf8_lossy(&known);
+    let exchange: Vec<_> = KEY_EXCHANGE.into_iter().filter(|k| known.lines().any(|l| l == *k)).collect();
+    if exchange.is_empty() {
+        output(true, format!("nedry: {SSH} is missing, or has no post-quantum key exchange\n").as_bytes());
+        return EXIT_UNAVAILABLE;
+    }
+    let GitHub { host, port, host_key } = how.github;
+    let unit = format!("nedry-read-{}.service", how.id);
+    let mut command = Command::new(SYSTEMD_RUN);
+    command.env_clear().args(["--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--expand-environment=no"]);
+    command.arg(format!("--unit={unit}")).arg(format!("--description=Nedry: reads {}", job.repo()));
+    command.arg(format!("--uid={EXTERNAL_USER}")).arg("--working-directory=/");
+    command.arg(format!("--property=LoadCredential=key:{}", how.key.display()));
+    command.arg(format!("--property=SetCredential=known:github {host_key}"));
+    command.arg(format!("--property=RuntimeMaxSec={}", limit.as_secs()));
+    command.args(READ_SANDBOX.map(|p| format!("--property={p}")));
+    if how.v2 {
+        command.arg("--setenv=GIT_PROTOCOL=version=2");
+    }
+    let secrets = format!("/run/credentials/{unit}");
+    command.args(["--", SSH, "-F", "none", "-T", "-i"]).arg(format!("{secrets}/key"));
+    let options = [
+        "BatchMode=yes".to_owned(),
+        "IdentitiesOnly=yes".into(),
+        "IdentityAgent=none".into(),
+        "PreferredAuthentications=publickey".into(),
+        "StrictHostKeyChecking=yes".into(),
+        "HostKeyAlias=github".into(),
+        format!("UserKnownHostsFile={secrets}/known"),
+        "GlobalKnownHostsFile=none".into(),
+        "UpdateHostKeys=no".into(),
+        "ClearAllForwardings=yes".into(),
+        "ConnectTimeout=15".into(),
+        "ServerAliveInterval=30".into(),
+        "SendEnv=GIT_PROTOCOL".into(),
+        format!("KexAlgorithms={}", exchange.join(",")),
+    ];
+    command.args(options.iter().flat_map(|o| ["-o", o.as_str()]));
+    command.arg("-p").arg(port.to_string()).arg(format!("git@{host}"));
+    // Its parts only have letters, digits, `-`, `_` and `.`.
+    command.arg(format!("git-upload-pack '{}/{}.git'", job.repo().owner(), job.repo().name()));
+    run_step(command, Runner::Systemd, Some(from), limit, &output)
+}
+
+const READ_SANDBOX: [&str; 22] = [
+    "TimeoutStopSec=5",
+    "KillMode=control-group",
+    "MemoryMax=256M",
+    "TasksMax=16",
+    "ProtectSystem=strict",
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "CapabilityBoundingSet=",
+    "NoNewPrivileges=yes",
+    "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+    "ProtectProc=invisible",
+    "ProtectClock=yes",
+    "ProtectControlGroups=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelTunables=yes",
+    "RestrictNamespaces=yes",
+    "RestrictSUIDSGID=yes",
+    "LockPersonality=yes",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+];
+
+/// `input` is what the program reads. Without it, nothing.
+fn run_step(
+    mut command: Command,
+    runner: Runner,
+    input: Option<UnixStream>,
+    limit: Duration,
+    output: &(impl Fn(bool, &[u8]) + Sync),
+) -> i32 {
     // systemd ends the unit by itself; this is only for a `systemd-run` that does not come back.
     let patience = if runner == Runner::Systemd { limit.saturating_add(Duration::from_secs(10)) } else { limit };
     let start = Instant::now();
-    let child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
+    let child = command
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
     let mut child = match child {
         Ok(child) => child,
         Err(e) => {
@@ -149,11 +251,19 @@ fn run_step(mut command: Command, runner: Runner, limit: Duration, output: &(imp
         }
     };
     let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let code = std::thread::scope(|scope| {
         scope.spawn(|| copy(out, |b| output(false, b)));
         scope.spawn(|| copy(err, |b| output(true, b)));
-        wait(child, group, patience)
+        if let (Some(from), Some(to)) = (&input, stdin) {
+            scope.spawn(move || git::feed(from, to));
+        }
+        let code = wait(child, group, patience);
+        if let Some(from) = &input {
+            // Wakes up the thread that reads it.
+            let _ = from.shutdown(Shutdown::Read);
+        }
+        code
     });
     if code != 0 && start.elapsed() >= limit {
         output(true, format!("nedry: stopped after {} seconds\n", limit.as_secs()).as_bytes());
