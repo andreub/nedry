@@ -48,6 +48,8 @@ pub enum Runner {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
+    /// Requests of one requester that wait for an answer at the same time.
+    pub waiting: usize,
     pub per_hour: usize,
     pub denials: u32,
     pub pause_seconds: u64,
@@ -56,7 +58,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { per_hour: 20, denials: 2, pause_seconds: 300, command_seconds: 900 }
+        Limits { waiting: 10, per_hour: 20, denials: 2, pause_seconds: 300, command_seconds: 900 }
     }
 }
 
@@ -146,7 +148,16 @@ pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
     serde_saphyr::from_str(&read_private(&dir.join("approvers.yaml"))?).map_err(|e| format!("approvers.yaml: {e}"))
 }
 
-/// Replaces the file in one step, so nobody reads half of it. JSON is valid YAML, and quotes every value.
+/// Only one at a time changes the keys, here or in another process, until the answer goes away. Take it before reading, or
+/// a passkey that somebody has just removed could come back.
+pub fn lock_keys(dir: &Path) -> Result<std::fs::File, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let folder = std::fs::File::open(dir).map_err(fail)?;
+    rustix::fs::flock(&folder, rustix::fs::FlockOperation::LockExclusive).map_err(|e| fail(e.into()))?;
+    Ok(folder)
+}
+
+/// Replaces the file in one step, so nobody reads half of it. The caller has `lock_keys`. JSON is valid YAML, and quotes every value.
 pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
     let mut text = String::from("# Passkeys accepted on this host. Managed by `nedry approver`.\n");
     for (approver, list) in keys {

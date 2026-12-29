@@ -1,10 +1,13 @@
 //! Verifies an approval. This crate is the only place that can create an [`AuthorizedRequest`], and the runner
 //! accepts nothing else, so running an unapproved request does not compile.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
-    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, NewPasskey, PAIR_CONTEXT, POLICY_CONTEXT, PendingPolicy, PendingRequest,
-    PolicyChange, Request, challenge, sha256, unb64,
+    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, Endorsement, FORGET_CONTEXT, HostRemoval, NewPasskey, ORDER_SECONDS,
+    PAIR_CONTEXT, POLICY_CONTEXT, PendingPolicy, PendingRequest, PolicyChange, REMOVE_HOST_CONTEXT, Removal, Request,
+    TRUST_CONTEXT, challenge, sha256, unb64,
 };
 use serde::Deserialize;
 
@@ -170,6 +173,29 @@ pub fn check_passkey(answer: &NewPasskey, site: &Site) -> Result<PinnedKey, Reje
 /// Checks the passkey of somebody who adds a host, over the text of that pairing.
 pub fn check_pairing(text: &str, answer: &NewPasskey, approver: &str, site: &Site) -> Result<PinnedKey, Reject> {
     self_signed(PAIR_CONTEXT, text.as_bytes(), answer, approver, site)
+}
+
+/// Checks the signatures of somebody who removes a passkey. Who may do it is for the caller to say.
+pub fn check_removal(removal: &Removal, site: &Site) -> Result<PinnedKey, Reject> {
+    self_signed(FORGET_CONTEXT, removal.text(site.rp_id).as_bytes(), &removal.by, "", site)
+}
+
+/// Checks the new passkey, and the signatures of whoever accepts it. If that person may do it is for the caller to say.
+/// Returns the new one.
+pub fn check_endorsement(order: &Endorsement, site: &Site) -> Result<PinnedKey, Reject> {
+    in_time(order.at)?;
+    self_signed(TRUST_CONTEXT, order.text(site.rp_id).as_bytes(), &order.by, "", site)?;
+    check_passkey(&order.passkey, site)
+}
+
+pub fn check_host_removal(order: &HostRemoval, site: &Site) -> Result<PinnedKey, Reject> {
+    in_time(order.at)?;
+    self_signed(REMOVE_HOST_CONTEXT, order.text(site.rp_id).as_bytes(), &order.by, "", site)
+}
+
+fn in_time(at: u64) -> Result<(), Reject> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if now.abs_diff(at) > ORDER_SECONDS { Err(Reject::Expired) } else { Ok(()) }
 }
 
 /// Both signatures, with the keys that come next to them.

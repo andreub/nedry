@@ -359,6 +359,24 @@ impl World {
         Asked::wait(child)
     }
 
+    /// The hub has just started, so the host may need some tries.
+    pub fn ask_when_ready(&self, host: &str, args: &[&str]) -> Asked {
+        let start = Instant::now();
+        while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
+            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.ask(host, args)
+    }
+    /// Waits until the hub has that request, after a restart.
+    pub fn published(&self, id: &str) {
+        let start = Instant::now();
+        while self.call(None, "GET", &format!("/api/v1/requests/{id}"), b"").0 != 200 {
+            assert!(start.elapsed() < Duration::from_secs(15), "the host did not publish it again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     pub fn client(&self, token: Option<String>) -> Client {
         let tls = nedry_http::client_config(&std::fs::read(self.dir.join("cert.pem")).unwrap()).unwrap();
         Client { tls, name: NAME.into(), address: format!("127.0.0.1:{}", self.hub_port), token }
@@ -374,14 +392,48 @@ impl World {
     /// Like the page of the hub in the browser.
     pub fn post(&self, origin: &str, path: &str, body: &impl serde::Serialize) -> u16 {
         let client = self.client(None);
-        let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+        let mut conn = client.connect(Duration::from_secs(10)).unwrap();
         let body = serde_json::to_vec(body).unwrap();
         client.send_with(&mut conn, "POST", path, &[("Origin", origin)], &body, 1 << 20).unwrap().status
+    }
+
+    /// The hosts that took `new`, accepted by `by`.
+    pub fn endorse(&self, new: &SoftKey, by: &SoftKey) -> (u16, Vec<String>) {
+        let client = self.client(None);
+        let mut conn = client.connect(Duration::from_secs(10)).unwrap();
+        let body = serde_json::to_vec(&endorsement(new, by, now())).unwrap();
+        let path = "/api/v1/passkeys/trust";
+        let answer = client.send_with(&mut conn, "POST", path, &[("Origin", ORIGIN)], &body, 1 << 20).unwrap();
+        (answer.status, serde_json::from_slice(&answer.body).unwrap_or_default())
+    }
+    pub fn remove_host(&self, host: &str, key: &SoftKey) -> u16 {
+        self.post(ORIGIN, "/api/v1/hosts/remove", &host_removal(host, key, now()))
     }
 
     /// Creates that passkey on the hub.
     pub fn register(&self, key: &SoftKey) -> u16 {
         self.post(ORIGIN, "/api/v1/passkeys", &key.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME))
+    }
+
+    /// `nedry approver list` on that host.
+    pub fn passkeys_on(&self, host: &str) -> String {
+        let etc = self.dir.join(host);
+        let out = Command::new(binary("nedry")).args(["approver", "list", "--config", etc.to_str().unwrap()]).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Removes `id` from the hub, signed by `key`.
+    pub fn forget(&self, id: &str, key: &SoftKey) -> u16 {
+        self.forget_as(id, key, 0, ORIGIN)
+    }
+    /// The same, with another time of creation in what is signed (`later` seconds more) or from another page.
+    pub fn forget_as(&self, id: &str, key: &SoftKey, later: u64, origin: &str) -> u16 {
+        let file = std::fs::read(self.dir.join("data/passkeys.json")).unwrap_or_default();
+        let all: serde_json::Value = serde_json::from_slice(&file).unwrap_or_default();
+        let found = all.as_array().and_then(|l| l.iter().find(|p| p["passkey"]["assertion"]["credential_id"] == id));
+        let created = found.map_or(0, |p| p["created_at"].as_u64().unwrap()) + later;
+        self.post(origin, "/api/v1/passkeys/remove", &removal(id, created, key, ORIGIN, NAME))
     }
 
     /// What the phone does with the link of a host.
@@ -552,20 +604,52 @@ impl Platform {
     }
 }
 
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// `by` accepts `new` on its hosts.
+pub fn endorsement(new: &SoftKey, by: &SoftKey, at: u64) -> nedry_core::Endorsement {
+    let passkey = new.prove(ENROLL_CONTEXT, NAME.as_bytes(), ORIGIN, NAME);
+    let mut order = nedry_core::Endorsement { by: passkey.clone(), passkey, device: "tablet".into(), at };
+    order.by = by.prove(nedry_core::TRUST_CONTEXT, order.text(NAME).as_bytes(), ORIGIN, NAME);
+    order
+}
+
+pub fn host_removal(host: &str, key: &SoftKey, at: u64) -> nedry_core::HostRemoval {
+    let text = format!("{NAME}\n{host}\n{at}");
+    let by = key.prove(nedry_core::REMOVE_HOST_CONTEXT, text.as_bytes(), ORIGIN, NAME);
+    nedry_core::HostRemoval { host: host.into(), at, by }
+}
+
+/// A signed order to remove `id`.
+pub fn removal(id: &str, created_at: u64, key: &SoftKey, origin: &str, hub: &str) -> nedry_core::Removal {
+    let text = format!("{hub}\n{id}\n{created_at}");
+    let by = key.prove(nedry_core::FORGET_CONTEXT, text.as_bytes(), origin, hub);
+    nedry_core::Removal { id: id.into(), created_at, by }
+}
+
 /// `nedry approver add` on the terminal of a host.
 pub struct Terminal {
     process: Child,
     output: BufReader<std::process::ChildStdout>,
     pub secret: String,
+    /// What it showed until the link.
+    pub screen: String,
 }
 
 impl Terminal {
     pub fn add(w: &World, host: &str) -> Terminal {
-        Terminal::start(&binary("nedry"), &w.dir.join(host))
+        Terminal::start(&binary("nedry"), &w.dir.join(host), &[])
     }
-    pub fn start(program: &Path, etc: &Path) -> Terminal {
+    /// For a host that trusts somebody already.
+    pub fn another(w: &World, host: &str) -> Terminal {
+        Terminal::start(&binary("nedry"), &w.dir.join(host), &["--another"])
+    }
+    #[expect(clippy::zombie_processes, reason = "the test ends right there if there is no link")]
+    pub fn start(program: &Path, etc: &Path, options: &[&str]) -> Terminal {
         let mut command = Command::new(program);
-        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]);
+        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]).args(options);
         let mut process = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut output = BufReader::new(process.stdout.take().unwrap());
         let mut seen = String::new();
@@ -574,7 +658,7 @@ impl Terminal {
             assert!(output.read_line(&mut seen).unwrap() > 0, "no link: {seen}");
             if let Some((_, secret)) = seen[from..].trim().split_once("/pair#") {
                 assert!(seen.contains('█'), "no QR code: {seen}");
-                return Terminal { process, output, secret: secret.into() };
+                return Terminal { process, output, secret: secret.into(), screen: seen.clone() };
             }
         }
     }

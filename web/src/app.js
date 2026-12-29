@@ -1,6 +1,6 @@
 import { T, spanish } from './texts.js';
 import { NoPrf, challenge, hex, sign, unb64 } from './sign.js';
-import { card, command, el, hostColour, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
+import { TONE, card, command, el, follow, oddSeen, post, quoted, safe, section, small, bar, title } from './ui.js';
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
 import { settingsPage } from './settings.js';
@@ -22,11 +22,6 @@ function browserHelp() {
   return card('help', el('p', {}, T.embedded), ...(phone ? [el('a', { href: `x-safari-${location.href}` }, T.openSafari)] : []));
 }
 
-/** Follows the state that the hub pushes. */
-function follow(id, onChange) {
-  const events = new EventSource(`/r/${id}/stream`);
-  events.onmessage = (e) => { const s = JSON.parse(e.data); onChange(s); if (!['pending', 'answered', 'running'].includes(s.phase)) events.close(); };
-}
 
 async function approvalPage() {
   const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -42,15 +37,14 @@ async function approvalPage() {
     ? el('section', { class: 'warn' }, el('h2', {}, T.warnings), el('ul', {}, flags.map((f) => el('li', {}, T.flags[f] ?? `${T.unknownFlag}: `, ...(T.flags[f] ? [] : safe(f))))))
     : el('section', {}, small(T.none));
 
-  const clock = el('span', { class: 'clock' }), top = el('p', {}, T.title), wants = el('span', {}, T.wants), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
+  const clock = el('span', { class: 'clock' }), top = el('p', { class: 'title' }, T.title), wants = el('span', {}, T.wants), status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
   help.hidden = Boolean(window.PublicKeyCredential);
   const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
-  const header = el('header', { class: 'ask' }, top, el('h1', {}, ...safe(r.host)),
+  const header = el('header', { class: 'ask' }, el('h1', {}, ...safe(r.host)),
     el('p', { class: 'who' }, el('strong', {}, ...safe(r.requester.name)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
     steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
     el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
-  header.style.setProperty('--host', await hostColour(r.host));
-  app.replaceChildren(bar(), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
+  app.replaceChildren(bar(top), header, warnings, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)),
     ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
     el('div', { class: 'actions' }, approve, deny), status, help);
 
@@ -60,7 +54,9 @@ async function approvalPage() {
   const show = (s) => {
     phase = s.phase;
     document.body.dataset.phase = phase;
+    header.className = `ask ${TONE[phase]}`;
     if (phase === 'pending') return;
+    help.hidden = true;
     // The top says it too: on a finished request it must not look as if an answer were missing.
     top.textContent = `${T.short[phase]} ${T.inHost}`;
     clock.textContent = '';
@@ -68,8 +64,7 @@ async function approvalPage() {
     lock(true);
     help.hidden = true;
     approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);
-    const bad = ['failed', 'rejected', 'expired'].includes(phase);
-    say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), bad ? 'bad' : phase === 'succeeded' ? 'good' : '');
+    say(T.phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), { yes: 'good', no: 'bad' }[TONE[phase]]);
   };
   const refused = (statusCode) => { lock(statusCode === 409); say({ 409: T.already, 503: T.offline, 404: T.gone }[statusCode] ?? T.failedSend, 'bad'); };
   const send = async (work) => {
@@ -92,11 +87,11 @@ async function approvalPage() {
   // Only for display: the host decides with its own clock.
   const tick = () => {
     const left = Math.max(0, r.expires_at - Math.floor(Date.now() / 1000));
-    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} ${T.left}` : T.expiredNow;
+    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.expiredNow;
   };
   tick(); setInterval(tick, 1000);
   show(data);
-  follow(r.id, show);
+  const stop = follow(`/r/${r.id}/stream`, (s) => { show(s); if (!['pending', 'answered', 'running'].includes(s.phase)) stop(); });
 }
 
 if (data.kind === 'home') homePage(app, data);
@@ -104,5 +99,5 @@ else if (data.kind === 'settings') settingsPage(app, data);
 else if (data.kind === 'passkey') passkeyPage(app, data);
 else if (data.kind === 'pair') pairPage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
-else if (!data.request) app.replaceChildren(bar(), title(T.gone));
+else if (!data.request) app.replaceChildren(bar(title(T.gone)));
 else approvalPage();

@@ -1,8 +1,10 @@
 # Nedry
 
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+
 <img src="docs/assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="140">
 
-**Approve root commands from your phone.** A program without privileges, such as an AI assistant, asks to run something as root. You see exactly what will run, approve it with Face ID, and
+**Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with Face ID, and
 only then does the machine run it.
 
 > Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). Installing it on real machines is starting, with the images of each release.
@@ -37,13 +39,13 @@ demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of your
 demo/demo.sh down      # removes everything
 ```
 
-The address without a path (`https://nedry-demo…`) lists every request, live. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
+The address without a path (`https://nedry-demo…`) lists every request, live, and the history: finished requests, and hosts and passkeys that came in or left. Add it to the home screen and turn on notifications in its settings (the button at the top right): Telegram is not needed.
 
 Save the passkey in the phone's own password manager (Apple Passwords, Google Password Manager). Some others cannot make the post-quantum signature.
 
 ## Try the tests
 
-You only need Docker: nothing is installed on your machine.
+You only need Docker: nothing is installed on your machine. GitHub runs all of them on every pull request, and `main` only takes the ones that pass.
 
 ```bash
 docker build -t nedry-dev -f dev.Dockerfile .
@@ -51,11 +53,18 @@ docker build -t nedry-dev -f dev.Dockerfile .
 
 # The page, in a real browser
 docker build -t nedry-browser -f browser.Dockerfile .
+(cd web && npm ci --ignore-scripts)
 ./dev.sh --browser sh -c 'cargo build && cargo test -p nedry-e2e --test browser -- --ignored'
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
+```
+
+The builds are kept in the Docker volume `nedry-target`. If you work in several checkouts (Git worktrees, for example), give each one its own volume, so that they do not wait for each other or reuse each other's builds:
+
+```bash
+NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
 ```
 
 `crates/nedry-e2e/tests/e2e.rs` starts a hub and two hosts, and then attacks them. It is the quickest way to see what Nedry protects against.
@@ -69,6 +78,7 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
 | `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
 | `systemd` | Service files for a host, with their sandbox |
+| `site` | The [project page](https://andreub.github.io/nedry/), in English and Spanish |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
 
@@ -82,7 +92,7 @@ sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
 
-The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`.
+The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
 
 `my-host/` has `policy.yaml` and `requesters.yaml`. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
@@ -96,3 +106,9 @@ Set `version` in `Cargo.toml`, merge, and push the tag: `git tag vX.Y.Z && git p
 
 To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
 drop-in, only in that container. A real amd64 host does not need it.
+
+## License
+
+Copyright (C) 2026 [andreub](https://github.com/andreub)
+
+Nedry is free software: you can redistribute it and modify it under the terms of the [GNU Affero General Public License](LICENSE), version 3 or any later version. It comes without any warranty. If others use your modified version over a network, you have to offer them its source code.

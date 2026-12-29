@@ -1,8 +1,8 @@
-// The settings: notifications of this device, and the passkeys.
+// The settings: notifications of this device, the hosts and the passkeys.
 import { T } from './texts.js';
-import { passkeyList } from './passkey.js';
+import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, small, title } from './ui.js';
+import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
 const tell = async (action, subscription) => {
   if (!(await post(`/api/v1/push/${action}`, { endpoint: subscription.endpoint })).ok) throw new Error('refused');
@@ -17,6 +17,12 @@ export async function refreshPush() {
     await navigator.serviceWorker.register('/sw.js');
     await tell('on', subscription);
   } catch { /* Settings shows it. */ }
+}
+
+/** What happened before turning them on is not news. The worker reads this mark. */
+async function markSeen() {
+  const [last] = await (await fetch('/api/v1/news')).json();
+  await (await caches.open('news')).put('/seen', new Response(last ? JSON.stringify(last) : 'none'));
 }
 
 async function notifications(key) {
@@ -49,6 +55,7 @@ async function notifications(key) {
     await navigator.serviceWorker.register('/sw.js');
     const worker = await navigator.serviceWorker.ready;
     const fresh = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64(key) });
+    await markSeen().catch(() => {});
     await tell('on', fresh);
     subscription = fresh;
   });
@@ -59,7 +66,35 @@ async function notifications(key) {
 
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
-  app.replaceChildren(bar(), title(T.settings), section(T.notifications, ...(await notifications(data.push_key))),
-    passkeyList(data.passkeys),
-    section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))));
+  const lists = () => [hostList(data.hosts, data.passkeys, again), passkeyList(data.passkeys, data.removals, data.hosts, again)];
+  const draw = () => {
+    const open = [...document.querySelectorAll('.host[open]')].map((h) => h.dataset.name);
+    const fresh = lists();
+    shown.forEach((old, i) => old.replaceWith(fresh[i]));
+    shown = fresh;
+    for (const h of document.querySelectorAll('.host')) if (open.includes(h.dataset.name)) h.open = true;
+  };
+  /** After each change everything is drawn again: what can be done with one passkey depends on the others. */
+  async function again(message = '') {
+    data = await settingsNow();
+    draw();
+    document.querySelector('.gone').textContent = message;
+  }
+  let shown = lists();
+  app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), ...shown,
+    section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))),
+    // The AGPL asks to offer the source to whoever uses this over the network. Whoever changes Nedry points it to their own.
+    el('p', { class: 'small source' }, `${T.freeSoftware} `, el('a', { href: 'https://github.com/andreub/nedry', rel: 'noreferrer' }, T.source)));
+
+  // Somebody may change it on another device, or on a terminal. Not in the middle of a signature.
+  const busy = () => document.hidden || shown.some((s) => s.querySelector('button:disabled'));
+  const look = async () => {
+    if (busy()) return;
+    const now = await settingsNow().catch(() => null);
+    if (!now || busy() || JSON.stringify(now) === JSON.stringify(data)) return;
+    data = now;
+    draw();
+  };
+  setInterval(look, 4000);
+  document.addEventListener('visibilitychange', look);
 }

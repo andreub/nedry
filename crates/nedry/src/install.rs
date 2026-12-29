@@ -288,7 +288,7 @@ fn install(options: &Options) -> Done {
     println!("nedry {version} is installed on {}.", settings.host);
     // With somebody at the terminal, the phone adds this host now.
     if let ([name], true) = (approvers.as_slice(), std::io::stdin().is_terminal()) {
-        approver::add(dir, name)?;
+        approver::add(dir, name, false)?;
         println!("To check it: sudo nedry verify");
         return Ok(());
     }

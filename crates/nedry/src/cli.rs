@@ -4,8 +4,12 @@ use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use nedry_core::{Ask, AskFile, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Step, b64, unb64};
+use nedry_core::{
+    Ask, AskFile, CliEvent, EXIT_DENIED, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_FILE_BYTES, MAX_MESSAGE_BYTES, Step, b64, unb64,
+};
 
 pub const USAGE: &str = "\
 Ask to run a command as root, or as another user. A person approves it on their phone.
@@ -107,19 +111,41 @@ fn attach_script(step: &mut Step, files: &mut Vec<AskFile>) -> Result<(), String
     Ok(())
 }
 
+/// Ends this program, which cancels the request, if the other side of its output goes away while it waits. Without a
+/// terminal, a cut `ssh` or `docker exec` sends no signal, and somebody could approve what nobody waits for.
+fn leave_with_the_output(waiting: Arc<AtomicBool>) {
+    use rustix::event::{PollFd, PollFlags, poll};
+    std::thread::spawn(move || {
+        let out = std::io::stdout();
+        let mut fds = [PollFd::new(&out, PollFlags::empty())];
+        // Without flags it only wakes up for a hang-up or an error, never for a file or /dev/null.
+        while poll(&mut fds, None).is_err() {}
+        if waiting.load(Ordering::SeqCst) {
+            std::process::exit(EXIT_DENIED);
+        }
+    });
+}
+
 fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
     let mut stream = UnixStream::connect(socket)?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');
     stream.write_all(&line)?;
     let mut reader = BufReader::new(stream);
+    let waiting = Arc::new(AtomicBool::new(true));
+    leave_with_the_output(waiting.clone());
     loop {
-        match serde_json::from_str(&nedry_http::read_line(&mut reader, MAX_MESSAGE_BYTES)?)? {
+        let event = serde_json::from_str(&nedry_http::read_line(&mut reader, MAX_MESSAGE_BYTES)?)?;
+        if !matches!(event, CliEvent::Pending { .. } | CliEvent::Notified { .. }) {
+            waiting.store(false, Ordering::SeqCst);
+        }
+        match event {
             CliEvent::Pending { code, url, .. } => eprintln!("nedry: waiting for approval, code {code}\nnedry: {url}"),
             CliEvent::Notified { channel, ok: true } => eprintln!("nedry: notification sent through {channel}"),
             CliEvent::Notified { channel, ok: false } => {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
+            CliEvent::Started => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

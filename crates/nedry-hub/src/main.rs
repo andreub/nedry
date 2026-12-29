@@ -1,6 +1,8 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
 mod certificate;
+mod held;
+mod history;
 mod hosts;
 mod identity;
 mod list;
@@ -8,6 +10,7 @@ mod page;
 mod pairings;
 mod passkeys;
 mod push;
+mod removals;
 mod tailscale;
 
 use std::collections::BTreeMap;
@@ -71,10 +74,14 @@ enum Phase {
     Answered,
     Running,
     Denied,
+    /// The program that asked left before there was an answer.
+    Cancelled,
     Expired,
     Rejected,
     Succeeded,
     Failed,
+    /// The host stopped in the middle, so nobody knows how it ended.
+    Lost,
 }
 
 impl Phase {
@@ -115,7 +122,10 @@ struct Hub {
     page: page::Page,
     hosts: hosts::Hosts,
     passkeys: passkeys::Passkeys,
+    removals: removals::Removals,
+    held: held::Held,
     pairings: pairings::Pairings,
+    history: history::History,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -133,9 +143,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
+    /// Sends the list again to the open pages.
+    fn refresh(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
         entry.status.send_replace(Status { phase, exit });
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.refresh();
     }
 
     /// Hands an answer to the host. The request stays pending if the host is not connected.
@@ -156,6 +171,41 @@ impl Hub {
     }
 }
 
+/// After its time plus this, a request without news is over: its host is gone. The host decides with its own clock.
+const GRACE: u64 = 10;
+/// No request lasts longer than this, whatever the host says.
+const MAX_LIFE: u64 = 3600;
+
+impl Hub {
+    fn close_in_time(self: &Arc<Self>, id: String, expires_at: u64) {
+        let hub = Arc::clone(self);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let left = expires_at.saturating_sub(now).min(MAX_LIFE).saturating_add(GRACE);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(left)).await;
+            // Another one may have taken its place.
+            if let Some(entry) = lock(&hub.requests).get(&id).filter(|e| e.expires_at == expires_at) {
+                match entry.phase() {
+                    Phase::Pending => hub.set(entry, Phase::Expired, None),
+                    Phase::Answered => hub.set(entry, Phase::Lost, None),
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// `nedryd` has just started, so what it had before is over. It publishes again what it has now.
+    fn host_started(&self, host: &str) {
+        for entry in lock(&self.requests).values().filter(|e| e.host == host) {
+            match entry.phase() {
+                Phase::Pending => self.set(entry, Phase::Cancelled, None),
+                Phase::Answered | Phase::Running => self.set(entry, Phase::Lost, None),
+                _ => {}
+            }
+        }
+    }
+}
+
 async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
     let host = match hub.host(&headers, peer).await {
         Ok((host, _)) => host,
@@ -169,7 +219,11 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     let credentials: Vec<String> =
         credentials.split(',').filter(|c| nedry_core::unb64(c).is_some_and(|b| !b.is_empty())).map(str::to_owned).collect();
     let summary = list::Summary::new(&request, &bytes);
-    hub.store(request.id, Entry::new(host, bytes, request.expires_at, credentials, summary))
+    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials, summary));
+    if status == StatusCode::OK {
+        hub.close_in_time(request.id, request.expires_at);
+    }
+    status
 }
 
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
@@ -189,7 +243,7 @@ impl Hub {
             oldest.and_then(|id| requests.remove(&id));
         }
         requests.insert(id, new);
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.refresh();
         if let Some(push) = &self.push {
             push.wake();
         }
@@ -229,13 +283,27 @@ async fn result(
 }
 
 /// One JSON line per answer, and an empty line as heartbeat.
-async fn stream(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> Result<Response, StatusCode> {
+async fn stream(
+    State(hub): Shared,
+    ConnectInfo(peer): From,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
     let (host, known) = hub.host(&headers, peer).await?;
+    if uri.query() == Some("started=true") {
+        hub.host_started(&host);
+    }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     lock(&hub.streams).insert(host.clone(), tx.clone());
     tokio::spawn(async move {
         // A host that was removed loses its stream too.
         while hub.hosts.is(&host, &known) && tx.send(Bytes::from_static(b"\n")).await.is_ok() {
+            // Again until the host says that it is done, so none is lost if there are many.
+            for line in hub.removals.lines(&host) {
+                if tx.send(line).await.is_err() {
+                    return;
+                }
+            }
             tokio::select! {
                 () = tokio::time::sleep(HEARTBEAT) => {}
                 () = hub.hosts.removed.notified() => {}
@@ -335,12 +403,15 @@ impl axum::serve::Listener for Tls {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
-    let order = args.first().is_some_and(|a| a == "host");
+    let order = args.first().is_some_and(|a| a == "host" || a == "passkey");
     let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };
     let config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
     if order {
         let data = config.data.ok_or("hub.yaml has no `data` folder")?;
-        std::process::exit(hosts::command(&data, args.get(1..).unwrap_or_default()));
+        std::process::exit(hosts::command(
+            &data,
+            args.get(usize::from(args.first().is_some_and(|a| a == "host"))..).unwrap_or_default(),
+        ));
     }
     let certificate = certificate::Certificate::load(config.certificate).await?;
     let push = config
@@ -351,7 +422,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         page: page::Page::new(),
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
+        removals: removals::Removals::load(config.data.as_deref())?,
+        held: held::Held::load(config.data.as_deref()),
         pairings: pairings::Pairings::default(),
+        history: history::History::load(config.data.as_deref()),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -373,6 +447,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/ping", post(ping))
         .route("/api/v1/passkeys", post(passkeys::add))
         .route("/api/v1/passkeys/remove", post(passkeys::remove))
+        .route("/api/v1/passkeys/forgotten", post(removals::report))
+        .route("/api/v1/passkeys/held", post(held::report))
+        .route("/api/v1/passkeys/trust", post(held::endorse))
+        .route("/api/v1/hosts/remove", post(hosts::remove))
         .route("/r/{id}", get(request_page))
         .route("/r/{id}/stream", get(follow))
         .route("/passkey", get(list::passkey))
@@ -380,10 +458,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/pairings", post(pairings::start))
         .route("/api/v1/pairings/{id}", get(pairings::show).post(pairings::answer))
         .route("/api/v1/pairings/{id}/answer", get(pairings::result))
+        .route("/api/v1/pairings/{id}/outcome", post(pairings::outcome))
         .route("/", get(list::home))
         .route("/api/v1/list/stream", get(list::follow))
         .route("/api/v1/push/{action}", post(list::push))
         .route("/api/v1/pending", get(list::pending))
+        .route("/api/v1/news", get(list::news))
+        .route("/api/v1/joining", get(list::joining))
         .route("/settings", get(list::settings))
         .route("/icon.svg", get(page::icon))
         .route("/icon.png", get(page::icon_png))

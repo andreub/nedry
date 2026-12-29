@@ -28,7 +28,19 @@ const operations = {
   text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.innerText); },
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
+  slowStatus: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 12000 }, has); },
+  // The next time, the person closes the question of the phone. (The virtual passkey stays locked after a failed check.)
+  refuseOnce: async ({ after = 0 }) => page.evaluate((after) => {
+    const real = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = async (options) => {
+      if (after-- > 0) return real(options);
+      navigator.credentials.get = real;
+      throw new DOMException('no', 'NotAllowedError');
+    };
+  }, after),
+  has: async ({ at, text }) => { await page.waitForFunction((a, t) => document.querySelector(a)?.innerText.includes(t), { timeout: 5000 }, at, text); },
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
+  colour: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => getComputedStyle(e).backgroundColor); },
   elements: async ({ at }) => (await page.$$(at)).length,
   noPasskeys: async () => page.evaluateOnNewDocument(() => { delete window.PublicKeyCredential; }),
   // No real push service here: only what the page does with the answer of the browser.
@@ -38,9 +50,31 @@ const operations = {
     PushManager.prototype.subscribe = async () => (on = { endpoint: e, unsubscribe: async () => { on = null; } });
     PushManager.prototype.getSubscription = async () => on;
   }, endpoint),
+  // Delivers a push to the worker, like the browser does, and says which notifications it shows.
+  ring: async () => {
+    await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
+    const worker = await page.createCDPSession();
+    const found = new Promise((done) => worker.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: [r] }) => r && done(r.registrationId)));
+    await worker.send('ServiceWorker.enable');
+    const all = () => page.evaluate(async () => {
+      const list = await (await navigator.serviceWorker.ready).getNotifications();
+      return list.map((n) => `${n.tag}: ${n.title} | ${n.body.replace(/\d+:\d+\s[AP]M/, "TIME")}`).sort();
+    });
+    await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
+    await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId: await found, data: '' });
+    let shown = [];
+    for (let i = 0; i < 50 && !shown.length; i++) { await new Promise((r) => setTimeout(r, 100)); shown = await all(); }
+    await new Promise((r) => setTimeout(r, 300));
+    await worker.detach();
+    return all();
+  },
+  forgetNews: async () => page.evaluate(() => caches.delete('news')),
   waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },
   dark: async () => page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]),
-  shot: async ({ path }) => { await page.screenshot({ path, fullPage: true }); },
+  shot: async ({ path }) => {
+    // The page may be changing at that moment.
+    for (let left = 3; ; left--) try { await page.waitForSelector('h1'); await page.screenshot({ path, fullPage: true }); return; } catch (e) { if (!left) throw e; await new Promise((r) => setTimeout(r, 200)); }
+  },
   problems: async () => problems,
 };
 console.log('ready');

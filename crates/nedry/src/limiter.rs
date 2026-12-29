@@ -1,4 +1,4 @@
-//! Limits against tired approvals: one pending request per requester, a number per hour, a pause after denials.
+//! Limits against tired approvals: some waiting at once per requester, a number per hour, a pause after denials.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,7 +8,7 @@ use crate::config::Limits;
 
 #[derive(Default)]
 struct State {
-    pending: bool,
+    waiting: usize,
     recent: VecDeque<Instant>,
     denials: u32,
     paused_until: Option<Instant>,
@@ -21,7 +21,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Frees the slot of the pending request when dropped.
+/// One request that waits, until dropped.
 pub struct Slot {
     limiter: Limiter,
     who: String,
@@ -31,12 +31,16 @@ impl Limiter {
     pub fn begin(&self, who: &str, limits: &Limits, now: Instant) -> Result<Slot, String> {
         let mut all = lock(&self.0);
         let state = all.entry(who.to_owned()).or_default();
-        if state.pending {
-            return Err("another request is already waiting for an answer".into());
+        if state.waiting >= limits.waiting {
+            return Err(format!(
+                "{who} already has {} requests waiting, the most allowed. Answer one on the phone, or press Ctrl+C where it was asked",
+                state.waiting
+            ));
         }
         if let Some(until) = state.paused_until {
             if now < until {
-                return Err("paused after several denials".into());
+                let left = until.duration_since(now).as_secs().div_ceil(60);
+                return Err(format!("{who} was denied several times in a row, so it has to wait {left} min to ask again"));
             }
             state.paused_until = None;
         }
@@ -45,10 +49,10 @@ impl Limiter {
             state.recent.pop_front();
         }
         if state.recent.len() >= limits.per_hour {
-            return Err("too many requests in the last hour".into());
+            return Err(format!("{who} made {} requests in the last hour, the most allowed", state.recent.len()));
         }
         state.recent.push_back(now);
-        state.pending = true;
+        state.waiting = state.waiting.saturating_add(1);
         Ok(Slot { limiter: self.clone(), who: who.to_owned() })
     }
 
@@ -72,7 +76,7 @@ impl Limiter {
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(state) = lock(&self.limiter.0).get_mut(&self.who) {
-            state.pending = false;
+            state.waiting = state.waiting.saturating_sub(1);
         }
     }
 }
@@ -81,14 +85,16 @@ impl Drop for Slot {
 mod tests {
     use super::*;
 
-    const LIMITS: Limits = Limits { per_hour: 3, denials: 2, pause_seconds: 300, command_seconds: 1 };
+    const LIMITS: Limits = Limits { waiting: 2, per_hour: 4, denials: 2, pause_seconds: 300, command_seconds: 1 };
 
     #[test]
-    fn one_pending_and_a_number_per_hour() {
+    fn some_waiting_and_a_number_per_hour() {
         let (l, t) = (Limiter::default(), Instant::now());
         let first = l.begin("bot", &LIMITS, t).unwrap();
+        let second = l.begin("bot", &LIMITS, t).unwrap();
         assert!(l.begin("bot", &LIMITS, t).is_err());
         assert!(l.begin("other", &LIMITS, t).is_ok());
+        drop(second);
         drop(first);
         drop(l.begin("bot", &LIMITS, t).unwrap());
         drop(l.begin("bot", &LIMITS, t).unwrap());
