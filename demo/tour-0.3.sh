@@ -90,8 +90,14 @@ enter
 
 step "6/6  Read a private repository of GitHub without asking (optional)"
 echo "The agent never sees the key, and with it nothing can be pushed."
-enter "Repository as github:owner/name, or Enter to skip:"
-repo=$answer
+# As people write it: owner/name, with github: or the address of the page.
+while :; do
+  enter "Repository as owner/name, or Enter to skip:"
+  repo=$(printf '%s' "$answer" | sed -E 's#^(https://github\.com/|git@github\.com:|github:)##; s#(\.git)?/*$##')
+  [ -n "$repo" ] || break
+  if printf '%s' "$repo" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then repo=github:$repo; break; fi
+  echo "That is not a repository. For example: owner/name"
+done
 if [ -n "$repo" ]; then
   git_host "$repo"
   docker exec -u root nedry-demo-host-git nedry key add bot "$repo"

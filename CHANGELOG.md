@@ -20,7 +20,6 @@ To explore it: `demo/demo.sh tour 0.3`.
 - The hub and the hosts know if their versions work together, and say what to update. The settings show the version of each host.
 - The messages are for any phone: they no longer send Android users to the iCloud Keychain. An Android phone that has nowhere to save the passkey is told what to check.
 - `nedry --help` has groups, and every command has its own `--help`.
-
 - **Approving a dangerous command takes more than a tap**: the ones that run as root or have a serious warning. You press and hold the button for a second. In the settings of each device you can change it to pressing twice, or once as before.
 - Deny and Approve have the same size, the reason is next to the command, and the warning about files that can still change says which ones.
 - `demo/demo.sh down` says that the Tailscale node has to be deleted by hand.
