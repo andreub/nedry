@@ -10,7 +10,6 @@ use std::time::Duration;
 use nedry_core::valid_name;
 use nedry_policy::Policy;
 
-use crate::runner::EXTERNAL_USER;
 use crate::{approver, config};
 
 pub const USAGE: &str = "\
@@ -249,11 +248,11 @@ fn install(options: &Options) -> Done {
         return Ok(());
     }
 
-    for (user, needed) in [(NOTIFY_USER, with_notify), (EXTERNAL_USER, true)] {
-        if needed && !works("id", &[user]) {
-            let shape = ["--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin"];
-            run("useradd", &[&shape[..], &[user]].concat())?;
-        }
+    if with_notify && !works("id", &[NOTIFY_USER]) {
+        run(
+            "useradd",
+            &["--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", NOTIFY_USER],
+        )?;
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{DIR}: {e}"))?;
     std::os::unix::fs::chown(dir, Some(0), Some(0)).map_err(|e| format!("{DIR}: {e}"))?;
@@ -453,10 +452,8 @@ fn uninstall(yes: bool) -> Done {
         gone(std::fs::remove_dir_all(path), path)?;
     }
     run("systemctl", &["daemon-reload"])?;
-    for user in [NOTIFY_USER, EXTERNAL_USER] {
-        if works("id", &[user]) {
-            run("userdel", &[user])?;
-        }
+    if works("id", &[NOTIFY_USER]) {
+        run("userdel", &[NOTIFY_USER])?;
     }
     println!("Removed. On the hub: nedry-hub host remove {}", host.as_deref().unwrap_or("HOST"));
     Ok(())

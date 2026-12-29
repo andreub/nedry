@@ -134,7 +134,6 @@ fn line(change: &Change) -> String {
         What::Requester { name } => format!("{name} has rules"),
         What::RunAs { requester, user } => format!("{requester} may ask to run as {user}"),
         What::Account { requester, account } => format!("{requester} is the account {account}"),
-        What::Read { requester, repo } => format!("{requester} may read {repo} without asking"),
         What::Approver { requester, user, approver } => format!("{approver} may approve {requester} as {user}"),
     };
     format!("{}  {what}", if change.gain { "+ gains" } else { "- loses" })

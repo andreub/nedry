@@ -108,7 +108,7 @@ Left out of the diagram: each `nedryd` hands events to its local `nedry-notify`,
 | `nedry-hub` | unprivileged container, one in total | availability, honest display | It can refuse, delay, or show false text ([section 10](#10-security)) |
 | Passkey | approver's device | the decision | Its holder can approve |
 | `nedry-view` | unprivileged container, one per host | a second view of the command | It can show false text, not approve |
-| `nedry-read-<id>` | `nedry-ext`, an unprivileged user; one unit for each read | read one listed repository | Its read-only credentials leak: someone can read those repositories, not change them |
+| `nedry-read` | its own unprivileged user, one per host | read from listed services | Its read-only credentials leak: someone can read those repositories, not change them |
 | `nedry-ext` | its own unprivileged user, only while an approved write runs | one approved write | The credential of that write leaks |
 | `nedry-notify` | its own unprivileged user, one per host | deliver notifications | It can stay silent or send false links, not approve |
 | Channel (Telegram, Slack...) | third party | deliver the notification | It sees that a request exists, not the command |
@@ -314,33 +314,21 @@ Refused outright, because they would leave root open with no further control: sh
 
 Asking for permission only means something if the requester cannot do it by itself. So its credentials move to Nedry:
 
-- The requester holds none, not even to read. Every credential for a service that Nedry protects is stored on the host, for root only, **under the requester it belongs to**, in a path that says what it is for: `/etc/nedry/keys/<requester>/github/<owner>/<name>.read`. Never in the request, the hub or a notification.
-- Each service has **two**: one to read and one to write. Each operation runs in its own process, which gets only the one it needs, so a fault while reading cannot write.
+- The requester holds none, not even to read. Every credential for a service that Nedry protects is stored on the host, for root only, **under the requester it belongs to**, and described in `/etc/nedry/credentials.yaml` by name, type and what they are valid for. Never in the request, the hub or a notification.
+- Each service has **two**: one to read and one to write. They live in different processes, so a fault while reading cannot write.
 - A write runs after approval as `nedry-ext`: a separate user without privileges, which receives **only** the credential that was approved, for that run (systemd `LoadCredential`).
 - The page shows the credential's name, the service and the destination, next to the operation.
 
 **Reading, without asking**
 
-Built for `git clone`, `fetch` and `pull` from GitHub:
+`nedry-read` is a small local proxy with its own user. There is one instance per requester, which only has the read-only credentials of **that** requester, and uses them for the repositories and addresses that the policy allows it:
 
-- **Git works as always.** `nedry git setup`, as the requester, tells its Git to use a small helper in place of `ssh`. For GitHub the helper asks `nedryd`; for any other machine it runs the usual `ssh`. Addresses have to be
-  like `git@github.com:owner/name.git`: the ones with `https://` are not touched, so public repositories still work without Nedry.
-- **`nedryd` decides**, with the same checks as for a command: the account behind the socket, the lock and the policy. The whole name of the repository has to be in a `git-read` rule. Nobody is asked, and the log has a line
-  with `never:<rule>`.
-- **Each read is a unit of its own**, `nedry-read-<id>`, that ends with it. It runs `ssh` as `nedry-ext`, in a sandbox, and systemd gives it one key: the one of that requester for that repository. No service stays
-  running, and nothing holds two keys.
-- **The requester only chooses the repository.** The command on the other side is always Git's download command, the server has to have GitHub's public key, which is part of the program, and there is no connection
-  without a post-quantum key exchange.
-- At most 4 reads of one requester at a time. They need neither the hub nor the phone.
-
-`sudo nedry key add REQUESTER github:owner/name` makes the key and says where to register it. [From the phone](#keys-created-on-demand) comes later. `sudo nedry key list` and `remove` do the rest.
-
-In general:
-
+- `git pull`, `git fetch` and `git clone` work as always. The requester's Git is configured to use a small helper instead of `ssh` (`core.sshCommand`, plus `insteadOf` for `https://`
+  addresses). The helper talks to `nedry-read`, which opens the real SSH connection with a read-only deploy key of that repository, and only for Git's download command.
 - For APIs it accepts `GET` and `HEAD` to the addresses in the policy.
 - What makes it safe is the credential, not the filter: **the service itself** refuses to write with it. Nedry never guesses if an operation is a read. A service without read-only credentials has no
   automatic reads.
-- Reads are logged without content.
+- It listens on a Unix socket that only the requesters can open. Reads are logged without content, and need neither the hub nor the phone, so they add a few milliseconds.
 - The requester does see **the content** it reads. The policy is the limit, so it should only list what each requester needs.
 
 **Writing, with approval**
@@ -670,7 +658,7 @@ Because a compromised hub controls it, a host can also have a channel of its own
 | A requester | Its user, its socket and its rules on that host ([section 11](#requester-identity)) | The other requesters, the hub, code |
 | Own network permissions for a requester | A Tailscale node next to it and its tag in the tailnet policy ([section 11](#requester-identity)) | `nedryd`, signatures |
 | An approver | Pinned keys on each host | Code |
-| An external service | Its keys; a module only for a new type | Signed format, hub |
+| An external service | A credential in `credentials.yaml`; a module only for a new type | Signed format, hub |
 | Policies from one place | A request of the kind `policy` and its permission, history on the hub ([section 11](#central-policy)) | How approvals are verified, how the policy decides |
 | A named action | Policy, plus its validated parameters | Signed format |
 | Permissions for a limited time | A second signature context, a list in the memory of `nedryd`, and `timed` in the policy ([section 11](#timed-permissions-future)) | Hub protocol, runner, everything approved once |
@@ -772,7 +760,7 @@ Traefik router of every second view uses a `pq-only` TLS option.
 | Hub → push service → phone | X25519MLKEM768 up to the service; from there it is Apple's, Google's or Mozilla's | The message is empty |
 | Traefik → `nedry-view` | Plain HTTP inside one host's Docker network | Not TLS, never leaves the host |
 | Request hash, tokens, ids | SHA-256 and 256-bit random values | Enough against known quantum attacks |
-| `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them, and the API only with the `allow_classical` exception |
+| `nedry-read` and `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them, and the API only with the `allow_classical` exception |
 | Phone → GitHub's API, to register a key | **Classical**: GitHub does not accept X25519MLKEM768 there (checked 2026-12-28) | It carries public keys and tokens that expire in an hour or less, so recording it is of no use later |
 | Identity with OIDC (only if enabled) | Its tokens are usually signed with RSA or ECDSA | **Not post-quantum**, but it only controls who can see requests |
 | TLS certificates | RSA or ECDSA | **Not post-quantum**: public CAs do not issue such certificates yet |
@@ -794,16 +782,16 @@ rules:
     run_as: [root]
     approval: required
     approvers: [admin]
-  - id: bot-read              # since 0.3.0
+```
+
+**Not yet.** This is how a later version will allow reading and pushing. Today a file with one of these rules is rejected as a whole:
+
+```yaml
+  - id: bot-read
     who: bot
     can: git-read
     repos: ["github:example/web", "github:example/infra"]
     approval: never           # only for reads
-```
-
-**Not yet.** This is how a later version will allow pushing. Today a file with this rule is rejected as a whole:
-
-```yaml
   - id: bot-push
     who: bot
     can: git-push
@@ -826,9 +814,10 @@ admin:
 
 - **Refused by default.** Without a matching rule, the operation is refused at once and nobody is asked. A requester that is not in the file can do nothing through Nedry.
 - **The policy comes before the person.** An approver cannot approve something outside the policy: the request never reaches the phone. To allow it, the admin changes the file.
-- **It covers everything that goes through Nedry**: commands, reads and writes on external services, and which credential and which approvers apply. The requester is always identified by its Unix user (`SO_PEERCRED`).
+- **It covers everything that goes through Nedry**: commands, reads and writes on external services, and which credential and which approvers apply. `nedryd` gives `nedry-read` only the part about
+  reads, and both identify the requester by its Unix user (`SO_PEERCRED`).
 - **Permissions and credentials belong to the requester**, not to the host ([below](#requester-identity)).
-- The first matching rule applies. `can` accepts `any` (commands) and `git-read` today; `git-push`, `ssh`, `api-read` and `api-write` come with the phase that builds each one. `approval: never` is only valid
+- The first matching rule applies. In v1, `can` accepts `any` (commands), `git-read`, `git-push`, `ssh`, `api-read` and `api-write`, each from the phase that builds it. `approval: never` is only valid
   for `git-read` and `api-read`. A file with anything else, or with unknown fields, is rejected as a whole and `nedryd` refuses every request.
 - `nedry policy` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them. (The first one does not exist yet.)
 - What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
@@ -879,7 +868,7 @@ use, expiry, its own host name and the hybrid signature.
 
 1. One line for each gain and each loss: who has rules, who may ask to run as which user, who approves it, and which account of the host is behind each name. A name that goes to another account is a gain, because that account gets
    all that the name could do.
-2. Every gain of a command or an account is in red. Reading one more repository is in the same list, without the red.
+2. Every gain is in red. Today every rule is `can: any`, so there are no small ones.
 3. The whole text of both files.
 4. The **second view is compulsory**: the host serves it, and the page links to it and says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. A host with
    `policy: signed` does not start without `view_dir` and `view_url`.

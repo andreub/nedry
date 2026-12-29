@@ -14,10 +14,3 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-cert
     && useradd --system --uid 990 --shell /usr/sbin/nologin nedry-notify
 COPY --from=build /usr/local/bin/nedry /usr/local/bin/nedry-hub /usr/local/bin/nedry-notify /usr/local/bin/
 ENV USER=bot
-
-# A host with a real systemd, for reading repositories.
-FROM demo AS git
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd dbus git openssh-client >/dev/null && rm -rf /var/lib/apt/lists/*
-CMD ["/lib/systemd/systemd"]
-
-FROM demo

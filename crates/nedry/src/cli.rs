@@ -29,8 +29,9 @@ pub fn run(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    match parse(args) {
-        Ok(ask) => talk(&ask, &socket()).unwrap_or_else(|e| {
+    let result = parse(args).map(|ask| (ask, socket()));
+    match result {
+        Ok((ask, socket)) => talk(&ask, &socket).unwrap_or_else(|e| {
             eprintln!("nedry: not available: {e}");
             EXIT_UNAVAILABLE
         }),

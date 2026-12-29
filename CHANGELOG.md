@@ -10,7 +10,6 @@ To explore it: `demo/demo.sh tour 0.3`.
 
 - **Change the policy from the phone.** You edit it on the page of the hub, the host works out what each requester would gain and lose, and you sign it. The hub cannot change it alone. It is off until you turn it on, on each host.
 - **Each host shows its own page of a request**, to compare it with the one of the hub.
-- **Read private GitHub repositories without asking.** `git clone` and `git pull` work as always for the repositories in the policy. The requester never has the key, and cannot push with it.
 - **Stop everything at once** with `nedry lock`, or only one requester.
 - **`nedry status` and `nedry whoami`**: if Nedry works here, what is waiting, and what this user may ask for.
 - `nedry policy show`, `check` and `set`, to do the same by hand, and `nedry version`.
@@ -30,7 +29,6 @@ To explore it: `demo/demo.sh tour 0.3`.
 ### When you update
 
 - A hub with 0.3.0 works with hosts with 0.2.0, and the other way round.
-- `nedry install` creates one more user without privileges, `nedry-ext`, which is the one that reads repositories.
 
 ## 0.2.0 (2026-12-29)
 

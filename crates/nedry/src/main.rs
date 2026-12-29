@@ -5,11 +5,9 @@ mod approver;
 mod cli;
 mod config;
 mod daemon;
-mod git;
 mod help;
 mod hub;
 mod install;
-mod keys;
 mod limiter;
 mod notifier;
 mod runner;
@@ -45,9 +43,6 @@ fn main() -> ExitCode {
         }
         Some(order @ ("install" | "verify" | "uninstall")) => install::main(order, args.get(1..).unwrap_or_default()),
         Some("skill") => skill::main(args.get(1..).unwrap_or_default()),
-        Some("key") => keys::main(args.get(1..).unwrap_or_default()),
-        Some("git") => git::main(args.get(1..).unwrap_or_default()),
-        Some("git-ssh") => git::ssh(args.get(1..).unwrap_or_default()),
         Some("version" | "--version" | "-V") => {
             println!("{}", nedry_core::about("nedry"));
             0

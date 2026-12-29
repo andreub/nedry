@@ -110,69 +110,6 @@ pub struct Ask {
     pub run_as: Option<String>,
 }
 
-/// To read a repository, which nobody has to approve if the policy allows it. After `Started`, everything that the CLI
-/// sends is for Git on the other side.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AskRead {
-    pub git_read: Repo,
-    /// Git can speak version 2 of its protocol.
-    #[serde(default)]
-    pub v2: bool,
-}
-
-/// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
-/// side, so nothing else gets in.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Repo {
-    owner: String,
-    name: String,
-}
-
-impl Repo {
-    pub fn owner(&self) -> &str {
-        &self.owner
-    }
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl std::str::FromStr for Repo {
-    type Err = String;
-    fn from_str(text: &str) -> Result<Self, String> {
-        let part = |t: &str| {
-            let plain = t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            t.len() <= 100 && plain && t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        };
-        match text.strip_prefix("github:").and_then(|t| t.split_once('/')) {
-            Some((owner, name)) if part(owner) && part(name) && !name.ends_with(".git") => {
-                Ok(Repo { owner: owner.to_ascii_lowercase(), name: name.to_ascii_lowercase() })
-            }
-            _ => {
-                Err(format!("not a repository: {:?} (for example github:owner/name)", text.chars().take(120).collect::<String>()))
-            }
-        }
-    }
-}
-impl TryFrom<String> for Repo {
-    type Error = String;
-    fn try_from(text: String) -> Result<Self, String> {
-        text.parse()
-    }
-}
-impl From<Repo> for String {
-    fn from(repo: Repo) -> String {
-        repo.to_string()
-    }
-}
-impl std::fmt::Display for Repo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "github:{}/{}", self.owner, self.name)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskFile {
@@ -703,10 +640,9 @@ pub struct WaitingReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
     pub rule: String,
-    /// `any` (a command) or `git-read`, as in the policy.
+    /// `any` (a command), as in the policy.
     pub can: String,
     pub run_as: Vec<String>,
-    pub repos: Vec<Repo>,
     pub approvers: Vec<String>,
 }
 
