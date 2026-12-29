@@ -64,9 +64,15 @@ const operations = {
       return list.map((n) => `${n.tag}: ${n.title} | ${n.body.replace(/\d+:\d+\s[AP]M/, "TIME")}`).sort();
     });
     await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
-    await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId: await found, data: '' });
+    // A busy browser loses one now and then, so it is delivered again if nothing at all appears. A notification that the worker
+    // lost would still be noticed: the second time it would say something else.
+    const registrationId = await found;
     let shown = [];
-    for (let i = 0; i < 50 && !shown.length; i++) { await new Promise((r) => setTimeout(r, 100)); shown = await all(); }
+    for (let i = 0; i < 80 && !shown.length; i++) {
+      if (i % 40 === 0) await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId, data: '' });
+      await new Promise((r) => setTimeout(r, 100));
+      shown = await all();
+    }
     await new Promise((r) => setTimeout(r, 300));
     await worker.detach();
     return all();

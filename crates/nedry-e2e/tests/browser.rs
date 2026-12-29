@@ -661,7 +661,8 @@ fn a_policy_is_changed_from_the_phone() {
     let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
     b.act(json!({ "op": "fill", "at": "#policy", "text": wanted.replace("approval: required", "approval: never") }));
     b.click("#propose");
-    b.act(json!({ "op": "has", "at": ".status", "text": "El servidor dice que no: policy.yaml" }));
+    b.act(json!({ "op": "has", "at": ".status", "text": "El servidor dice que no" }));
+    assert!(b.text(".status pre").starts_with("policy.yaml: "));
     b.shot("P1-refused");
     b.act(json!({ "op": "fill", "at": "#policy", "text": wanted }));
     b.open("/policy/host-a");

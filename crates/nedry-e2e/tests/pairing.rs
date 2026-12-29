@@ -614,7 +614,7 @@ fn the_last_passkey_of_a_host_cannot_be_removed() {
     }
     assert!(said.contains("nobody can approve"), "{said}");
     let start = std::time::Instant::now();
-    while !screen(&w, "/settings").contains(r#"{"name":"host-a","connected":true,"passkeys":[]}"#) {
+    while !screen(&w, "/settings").contains(r#"{"name":"host-a","connected":true,"passkeys":[],"#) {
         assert!(start.elapsed() < Duration::from_secs(14), "the hub does not know: {}", screen(&w, "/settings"));
         std::thread::sleep(Duration::from_millis(100));
     }
