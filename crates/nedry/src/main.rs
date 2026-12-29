@@ -9,8 +9,8 @@ mod install;
 mod limiter;
 mod notifier;
 mod runner;
-mod view;
 mod skill;
+mod view;
 
 use std::path::Path;
 use std::process::ExitCode;
