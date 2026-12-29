@@ -1,0 +1,266 @@
+/* Nedry project page: tabs, copy buttons and the approval simulation.
+   Every visible string comes from the page (labels in attributes, the JSON in
+   #sim-data), so the same script serves the English and the Spanish page.
+   Without JavaScript the page keeps all its information; only the simulation
+   and the tab switching are missing. */
+(function () {
+  'use strict';
+
+  var root = document.documentElement;
+  root.classList.remove('no-js');
+  root.classList.add('js');
+
+  var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function $(id) { return document.getElementById(id); }
+  function all(selector, context) {
+    return Array.prototype.slice.call((context || document).querySelectorAll(selector));
+  }
+  // Replaces {name} placeholders in a text taken from the page.
+  function fill(text, values) {
+    return text.replace(/\{(\w+)\}/g, function (_, key) {
+      return values[key] !== undefined ? String(values[key]) : '';
+    });
+  }
+
+  // Tabs with roving tabindex, arrow keys, Home and End.
+  // hidePanels: hide the panels of the inactive tabs (each tab's aria-controls).
+  function initTabs(list, options) {
+    var opts = options || {};
+    var tabs = all('[role="tab"]', list);
+
+    function select(tab, moveFocus) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.setAttribute('tabindex', on ? '0' : '-1');
+        if (opts.hidePanels) {
+          var panel = $(t.getAttribute('aria-controls'));
+          if (panel) { panel.hidden = !on; }
+        }
+      });
+      if (moveFocus) { tab.focus(); }
+      if (opts.onSelect) { opts.onSelect(tab); }
+    }
+
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener('click', function () { select(tab, false); });
+      tab.addEventListener('keydown', function (event) {
+        var next = null;
+        if (event.key === 'ArrowRight') { next = (i + 1) % tabs.length; }
+        else if (event.key === 'ArrowLeft') { next = (i - 1 + tabs.length) % tabs.length; }
+        else if (event.key === 'Home') { next = 0; }
+        else if (event.key === 'End') { next = tabs.length - 1; }
+        if (next !== null) {
+          event.preventDefault();
+          select(tabs[next], true);
+        }
+      });
+    });
+
+    var start = tabs.filter(function (t) { return t.getAttribute('aria-selected') === 'true'; })[0] || tabs[0];
+    if (start) { select(start, false); }
+  }
+
+  // Copy buttons: data-copy holds the id of the element with the text.
+  function fallbackCopy(element) {
+    var range = document.createRange();
+    range.selectNodeContents(element);
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    try { return document.execCommand('copy'); } catch (e) { return false; }
+  }
+
+  all('[data-copy]').forEach(function (button) {
+    var label = button.getAttribute('data-label') || button.textContent;
+    var done = button.getAttribute('data-done') || label;
+    var timer = null;
+
+    function showDone() {
+      button.textContent = done;
+      clearTimeout(timer);
+      timer = setTimeout(function () { button.textContent = label; }, 2000);
+    }
+
+    button.addEventListener('click', function () {
+      var source = $(button.getAttribute('data-copy'));
+      if (!source) { return; }
+      var text = source.textContent;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(showDone, function () {
+          if (fallbackCopy(source)) { showDone(); }
+        });
+      } else if (fallbackCopy(source)) {
+        showDone();
+      }
+    });
+  });
+
+  // Hero tabs: "try it" and "install".
+  var heroTabs = $('hero-tabs');
+  if (heroTabs) { initTabs(heroTabs, { hidePanels: true }); }
+
+  // Threat tabs: mark the piece the attacker holds in the diagram.
+  var flow = document.querySelector('.flow');
+  var attackTabs = $('attack-tabs');
+  if (attackTabs && flow) {
+    initTabs(attackTabs, {
+      hidePanels: true,
+      onSelect: function (tab) {
+        var taken = tab.getAttribute('data-taken');
+        all('li', flow).forEach(function (li) {
+          li.classList.toggle('is-taken', li.getAttribute('data-node') === taken);
+        });
+      }
+    });
+  }
+
+  // The approval simulation.
+  function initSimulation(data) {
+    var t = data.texts;
+    var scenarios = data.scenarios;
+    var term = $('term');
+    var statusEl = $('sim-status');
+    var phone = $('phone');
+    var chip = $('ph-state');
+    var btnApprove = $('btn-approve');
+    var btnDeny = $('btn-deny');
+    var btnReplay = $('btn-replay');
+    var fields = {};
+    all('[data-field]', phone).forEach(function (node) {
+      fields[node.getAttribute('data-field')] = node;
+    });
+
+    var TOTAL = 300; // a request lives 5 minutes
+    var current = 0;
+    var state = 'pending';
+    var remaining = TOTAL;
+    var ticker = null;
+    var timers = [];
+
+    function format(seconds) {
+      var m = Math.floor(seconds / 60);
+      var s = seconds % 60;
+      return m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function clearTimers() {
+      timers.forEach(function (id) { clearTimeout(id); });
+      timers = [];
+    }
+
+    function stopTicker() {
+      if (ticker !== null) { clearInterval(ticker); ticker = null; }
+    }
+
+    function addLine(text, kind) {
+      var p = document.createElement('p');
+      p.className = 'term-line' + (kind ? ' ' + kind : '');
+      p.textContent = text;
+      term.appendChild(p);
+      term.scrollTop = term.scrollHeight;
+    }
+
+    // Prints lines one by one (all at once with reduced motion), then calls done.
+    function printLines(lines, done) {
+      var i = 0;
+      function step() {
+        addLine(lines[i].text, lines[i].kind);
+        i += 1;
+        if (i >= lines.length) {
+          if (done) { done(); }
+          return;
+        }
+        if (reduceMotion) { step(); } else { timers.push(setTimeout(step, 400)); }
+      }
+      if (lines.length) { step(); } else if (done) { done(); }
+    }
+
+    function setState(next) {
+      state = next;
+      phone.setAttribute('data-state', next);
+      chip.textContent = t.state[next];
+      btnApprove.disabled = next !== 'pending';
+      btnDeny.disabled = next !== 'pending';
+      fields.countdown.hidden = next !== 'pending';
+    }
+
+    function tick() {
+      if (state !== 'pending') { return; }
+      remaining -= 1;
+      if (remaining <= 0) {
+        remaining = 0;
+        fields.countdown.textContent = fill(t.left, { t: format(remaining) });
+        expire();
+        return;
+      }
+      fields.countdown.textContent = fill(t.left, { t: format(remaining) });
+    }
+
+    function reset(index) {
+      clearTimers();
+      stopTicker();
+      current = index;
+      var s = scenarios[index];
+      term.textContent = '';
+      addLine('$ nedry run --reason "' + s.reason + '" -- ' + s.argv, 'cmd');
+      addLine('nedry: waiting for approval, code ' + s.code, 'dim');
+      addLine('nedry: https://nedry.example.com/r/' + s.code, 'dim');
+      fields.host.textContent = s.host;
+      fields.who.textContent = s.who;
+      fields.runAs.textContent = s.runAs;
+      fields.argv.textContent = s.argv;
+      fields.reason.textContent = s.reason;
+      fields.flags.textContent = s.flags;
+      fields.code.textContent = s.code;
+      remaining = TOTAL;
+      fields.countdown.textContent = fill(t.left, { t: format(remaining) });
+      setState('pending');
+      statusEl.textContent = t.idle;
+      ticker = setInterval(tick, 1000);
+    }
+
+    function approve() {
+      if (state !== 'pending') { return; }
+      stopTicker();
+      setState('approved');
+      var s = scenarios[current];
+      var first = t.approvedMsg + ' ' + fill(t.runs, { u: s.runAs });
+      statusEl.textContent = first;
+      var lines = [];
+      s.output.forEach(function (line) { lines.push({ text: line, kind: '' }); });
+      lines.push({ text: '$ echo $?', kind: 'cmd' }, { text: String(s.exit), kind: 'ok' });
+      printLines(lines);
+    }
+
+    function deny() {
+      if (state !== 'pending') { return; }
+      stopTicker();
+      setState('denied');
+      statusEl.textContent = t.deniedMsg;
+      printLines([{ text: 'nedry: denied', kind: 'no' }]);
+    }
+
+    function expire() {
+      stopTicker();
+      setState('expired');
+      statusEl.textContent = t.expiredMsg;
+      printLines([{ text: 'nedry: expired', kind: 'dim' }]);
+    }
+
+    btnApprove.addEventListener('click', approve);
+    btnDeny.addEventListener('click', deny);
+    btnReplay.addEventListener('click', function () { reset(current); });
+
+    initTabs($('sim-tabs'), {
+      hidePanels: false,
+      onSelect: function (tab) { reset(Number(tab.getAttribute('data-index'))); }
+    });
+  }
+
+  var simData = $('sim-data');
+  if ($('sim') && simData) {
+    initSimulation(JSON.parse(simData.textContent));
+  }
+})();

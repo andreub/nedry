@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark">
+<title>Nedry: approve privileged commands from your phone</title>
+<meta name="description" content="Nedry is a prototype gatekeeper for privileged commands. A program without privileges asks, you read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
+<link rel="canonical" href="https://andreub.github.io/nedry/">
+<link rel="alternate" hreflang="en" href="https://andreub.github.io/nedry/">
+<link rel="alternate" hreflang="es" href="https://andreub.github.io/nedry/es/">
+<link rel="alternate" hreflang="x-default" href="https://andreub.github.io/nedry/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Nedry">
+<meta property="og:title" content="Nedry: approve privileged commands from your phone">
+<meta property="og:description" content="A prototype gatekeeper for privileged commands. You read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
+<meta property="og:url" content="https://andreub.github.io/nedry/">
+<meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="es_ES">
+<link rel="icon" href="assets/nedry-icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="site-head wrap">
+  <nav aria-label="site">
+    <a href="https://github.com/andreub/nedry">source</a>
+    <a href="es/" lang="es" hreflang="es">español</a>
+  </nav>
+</header>
+
+<main>
+
+<section class="hero wrap" aria-labelledby="title">
+  <div class="name">
+    <img class="hero-logo" src="assets/nedry-logo.svg" width="112" height="112" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone">
+    <h1 id="title" class="wordmark">NEDRY</h1>
+  </div>
+  <p class="tagline">approve privileged commands from your phone.</p>
+  <p class="lead">Nedry is a <mark>gatekeeper</mark> for privileged commands. A program without privileges, such as an AI agent, asks to run something that it is not allowed to do alone. You read the <mark>exact command</mark> on your phone and approve it with your <mark>face or finger</mark>. Only then does the host run it, <mark>once</mark>.</p>
+  <p class="warning">prototype. nobody has audited it. do not trust it with anything important yet.</p>
+
+  <div class="tabs-block">
+    <div role="tablist" aria-label="get started" class="tablist" id="hero-tabs">
+      <button type="button" role="tab" id="tab-try" aria-controls="panel-try" aria-selected="true" tabindex="0">try it</button>
+      <button type="button" role="tab" id="tab-install" aria-controls="panel-install" aria-selected="false" tabindex="-1">install</button>
+    </div>
+
+    <div role="tabpanel" id="panel-try" aria-labelledby="tab-try" class="tabpanel">
+      <h3 class="panel-title">try it</h3>
+      <p>You need Docker, a Tailscale account with HTTPS certificates, and Tailscale on the phone. It all runs in containers on your computer.</p>
+      <div class="codebox">
+        <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copy" data-done="copied">copy</button></div>
+        <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guided, about 5 minutes</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># removes everything</span>
+</span></code></pre>
+      </div>
+    </div>
+
+    <div role="tabpanel" id="panel-install" aria-labelledby="tab-install" class="tabpanel">
+      <h3 class="panel-title">install</h3>
+      <p>For a Linux host with systemd, and a hub that is already running. There are no public images yet, so you build the program. Use a folder that no other user can write to, because root runs that file.</p>
+      <div class="codebox">
+        <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copy" data-done="copied">copy</button></div>
+        <pre tabindex="0"><code id="code-install"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
+</span><span class="ln"><span class="c">docker</span> build <span class="o">--target</span> host <span class="o">-t</span> nedry-host .
+</span><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create nedry-host /nedry<span class="s">)</span>
+</span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> rm <span class="s">"$id"</span>
+</span><span class="ln"><span class="c">sudo</span> ./nedry install <span class="o">--name</span> my-host <span class="o">\</span>
+    <span class="o">--hub</span> nedry.example.com <span class="o">--config</span> my-host/
+</span><span class="ln"><span class="c">sudo</span> nedry verify
+</span></code></pre>
+      </div>
+      <p><code>my-host/</code> has <code>policy.yaml</code> and <code>requesters.yaml</code>. Without them the host refuses everything. The <a href="https://github.com/andreub/nedry#readme">README</a> explains the rest.</p>
+    </div>
+  </div>
+
+</section>
+
+<section class="block wrap" id="decide" aria-labelledby="h-decide">
+  <aside>
+    <h2 id="h-decide">you decide</h2>
+    <p>An agent asks for a privileged command. You see exactly what will run, and you decide.</p>
+    <p>This is a simulation. Nothing here runs on your machine.</p>
+  </aside>
+  <div class="main">
+    <div class="nojs">
+      <p>The simulation needs JavaScript. These are the three requests it plays:</p>
+      <ul>
+        <li><code>nedry run --reason "config changed, reload the web service" -- systemctl restart web</code></li>
+        <li><code>nedry run --reason "jq is needed by the backup script" -- apt-get install -y jq</code></li>
+        <li><code>nedry run --reason "old data is not needed any more" -- rm -rf /var/lib/postgresql</code></li>
+      </ul>
+    </div>
+
+    <div class="sim" id="sim">
+      <div role="tablist" aria-label="examples" class="tablist" id="sim-tabs">
+        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">restart a service</button>
+        <button type="button" role="tab" id="sim-tab-1" data-index="1" aria-controls="sim-panel" aria-selected="false" tabindex="-1">install a package</button>
+        <button type="button" role="tab" id="sim-tab-2" data-index="2" aria-controls="sim-panel" aria-selected="false" tabindex="-1">remove data</button>
+      </div>
+
+      <div class="sim-grid" id="sim-panel" role="tabpanel" aria-label="simulation">
+        <div class="side">
+          <div class="term" id="term" tabindex="0" aria-label="terminal of the agent"></div>
+          <p class="sim-status" id="sim-status" aria-live="polite"></p>
+          <button type="button" class="btn small" id="btn-replay">replay</button>
+        </div>
+
+        <div class="phone" id="phone" data-state="pending">
+          <div class="ph-top">
+            <span class="ph-title" data-field="host"></span>
+            <span class="state" id="ph-state">pending</span>
+          </div>
+          <code class="ph-cmd" data-field="argv"></code>
+          <dl class="ph-fields">
+            <div><dt>asks</dt><dd data-field="who"></dd></div>
+            <div><dt>runs as</dt><dd data-field="runAs"></dd></div>
+            <div><dt>reason it gives</dt><dd data-field="reason"></dd></div>
+            <div><dt>warnings</dt><dd data-field="flags"></dd></div>
+            <div><dt>code</dt><dd data-field="code"></dd></div>
+          </dl>
+          <p class="ph-count" data-field="countdown"></p>
+          <div class="ph-actions">
+            <button type="button" class="btn primary" id="btn-approve">approve</button>
+            <button type="button" class="btn" id="btn-deny">deny</button>
+          </div>
+          <p class="ph-note">In the real one, this asks for your face or finger.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block wrap" id="attack" aria-labelledby="h-attack">
+  <aside>
+    <h2 id="h-attack">what if they get in?</h2>
+    <p>Pick who got in. The diagram marks the piece they hold.</p>
+    <p>Each row comes from the threat table of the design document. The weak points are listed too.</p>
+  </aside>
+  <div class="main">
+    <ol class="flow" aria-label="the path of a request">
+      <li data-node="agent">agent<span class="node-mark">taken</span></li>
+      <li data-node="host">host<span class="node-mark">taken</span></li>
+      <li data-node="hub">hub<span class="node-mark">taken</span></li>
+      <li data-node="phone">phone<span class="node-mark">taken</span></li>
+    </ol>
+
+    <div role="tablist" aria-label="who got in" class="tablist" id="attack-tabs">
+      <button type="button" role="tab" id="t-agent" data-taken="agent" aria-controls="p-agent" aria-selected="true" tabindex="0">the agent</button>
+      <button type="button" role="tab" id="t-hub" data-taken="hub" aria-controls="p-hub" aria-selected="false" tabindex="-1">the hub</button>
+      <button type="button" role="tab" id="t-phone" data-taken="phone" aria-controls="p-phone" aria-selected="false" tabindex="-1">your unlocked phone</button>
+    </div>
+
+    <div role="tabpanel" id="p-agent" aria-labelledby="t-agent" class="tabpanel">
+      <h3 class="panel-title">the agent</h3>
+      <p>The taken piece is the requester: an AI assistant under prompt injection, or any program that asks for commands.</p>
+      <dl class="facts">
+        <dt>it can</dt>
+        <dd>send misleading or repeated requests. Its reason is only its claim, shown apart from the facts.</dd>
+        <dt>it cannot</dt>
+        <dd>run anything without an approval. It has no sudo, and gets none.</dd>
+        <dt>limits</dt>
+        <dd>20 requests per hour, and 5 minutes of pause after 2 denials in a row, so that it cannot wear you out.</dd>
+        <dt>still possible</dt>
+        <dd>warning flags are pattern matches, and they can be evaded. No flag means nothing detected, never safe. A requester that still has its own credentials can use that service without asking, so remove them first.</dd>
+      </dl>
+    </div>
+
+    <div role="tabpanel" id="p-hub" aria-labelledby="t-hub" class="tabpanel">
+      <h3 class="panel-title">the hub</h3>
+      <p>The taken piece is the hub: one web service that shows requests and relays the answers. It has no key that can approve.</p>
+      <dl class="facts">
+        <dt>it can</dt>
+        <dd>refuse, delay, spy on requests, and show a false page.</dd>
+        <dt>it cannot</dt>
+        <dd>forge an approval. The host checks both signatures against its own copy of the request and against the keys it has pinned. A hub that steals the ML-DSA key still cannot forge one, because the ES256 signature holds.</dd>
+        <dt>still possible</dt>
+        <dd>a requester and the hub together can show a harmless page for a harmful request. This is a residual risk. The second view is meant to catch it, and it is not in the prototype yet.</dd>
+      </dl>
+    </div>
+
+    <div role="tabpanel" id="p-phone" aria-labelledby="t-phone" class="tabpanel">
+      <h3 class="panel-title">your unlocked phone</h3>
+      <p>The taken piece is the phone, with the screen open.</p>
+      <dl class="facts">
+        <dt>it can</dt>
+        <dd>open the approval page.</dd>
+        <dt>it cannot</dt>
+        <dd>approve without your face, your finger or the device passcode. User verification is mandatory.</dd>
+        <dt>still possible</dt>
+        <dd>whoever knows the passcode, or controls the account that syncs the passkey, can approve. The answer is to remove the key from the hosts that trust it, or to pin a hardware key instead.</dd>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<section class="block wrap" id="pq" aria-labelledby="h-pq">
+  <aside>
+    <h2 id="h-pq">post-quantum</h2>
+    <p>Nedry's own connections require X25519MLKEM768 and refuse anything classical. Each approval needs two signatures, one of them post-quantum.</p>
+    <p>What is still classical is here too.</p>
+  </aside>
+  <div class="main">
+    <div class="table-wrap" tabindex="0">
+      <table>
+        <caption class="sr-only">Legs of the connection and what protects each one</caption>
+        <thead>
+          <tr><th scope="col">part</th><th scope="col">what protects it</th><th scope="col">post-quantum</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">your approval</th><td data-label="what protects it">ES256 and ML-DSA-65. Both are required: if one is missing, it is refused.</td><td data-label="post-quantum">yes</td></tr>
+          <tr><th scope="row">host to hub</th><td data-label="what protects it">TLS 1.3 with X25519MLKEM768, required at both ends.</td><td data-label="post-quantum">yes</td></tr>
+          <tr><th scope="row">phone to hub</th><td data-label="what protects it">TLS 1.3 with X25519MLKEM768, required by the hub.</td><td data-label="post-quantum">yes</td></tr>
+          <tr><th scope="row">push to your phone</th><td data-label="what protects it">X25519MLKEM768 up to the push service. From there, whatever the provider uses. The message is empty.</td><td data-label="post-quantum">in part</td></tr>
+          <tr><th scope="row">TLS certificates</th><td data-label="what protects it">RSA or ECDSA. Public authorities do not issue post-quantum ones yet.</td><td data-label="post-quantum">no</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The certificates do not weaken an approval: it does not rely on TLS. One case does: a quantum computer, together with a hub that has stolen the ML-DSA key. The <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> has every connection and its limits.</p>
+  </div>
+</section>
+
+<section class="block wrap" id="policy" aria-labelledby="h-policy">
+  <aside>
+    <h2 id="h-policy">the policy</h2>
+    <p>The policy says what each requester may ask for. Without a matching rule, the request is refused and nobody is asked.</p>
+  </aside>
+  <div class="main">
+    <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
+<span class="c">version</span><span class="o">:</span> 1
+<span class="c">rules</span><span class="o">:</span>
+  <span class="k"># "bot": full use, always asking for what matters</span>
+  - <span class="c">id</span><span class="o">:</span> bot-any
+    <span class="c">who</span><span class="o">:</span> bot
+    <span class="c">can</span><span class="o">:</span> any                  <span class="k"># any command</span>
+    <span class="c">run_as</span><span class="o">:</span> [root]
+    <span class="c">approval</span><span class="o">:</span> required
+    <span class="c">approvers</span><span class="o">:</span> [admin]</code></pre>
+    <p>What it means:</p>
+    <ul class="list">
+      <li>The requester <code>bot</code> may ask for any command, but only to run as <code>root</code>.</li>
+      <li>Every such request waits for an approval from <code>admin</code>, one of the approvers pinned on this host.</li>
+      <li>The first matching rule applies. Anything without a rule is refused at once.</li>
+      <li>The policy comes before the person: an approver cannot approve something outside it.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="block wrap" id="status" aria-labelledby="h-status">
+  <aside>
+    <h2 id="h-status">status</h2>
+    <p>What works in the prototype, and what does not.</p>
+  </aside>
+  <div class="main">
+    <h3 class="subhead">works</h3>
+    <ul class="list">
+      <li>Each command runs in its own systemd unit, as root or as the user given with <code>--as</code>.</li>
+      <li>The host checks both signatures against its own copy of the request.</li>
+      <li>A script runs as the copy that you approved, even if somebody changes the file later.</li>
+      <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
+    </ul>
+    <h3 class="subhead">not yet</h3>
+    <ul class="list">
+      <li>A security audit by somebody else.</li>
+      <li>The second view: a page served by the host itself, to compare what the hub shows you.</li>
+      <li>Reading and pushing to git with credentials that only Nedry has.</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="site-foot wrap">
+  <p>Free software, AGPL-3.0-or-later. Copyright (C) 2026 <a href="https://github.com/andreub">andreub</a>.</p>
+  <p class="foot-links"><a href="https://github.com/andreub/nedry">source code</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licence</a></p>
+</footer>
+
+<script type="application/json" id="sim-data">
+{
+ "texts": {
+  "state": {
+   "pending": "pending",
+   "approved": "approved",
+   "denied": "denied",
+   "expired": "expired"
+  },
+  "left": "{t} left",
+  "approvedMsg": "approved on the phone.",
+  "runs": "running as {u}, once.",
+  "exit": "exit code {c}.",
+  "deniedMsg": "denied on the phone. nothing ran.",
+  "expiredMsg": "expired after 5 minutes. nothing ran.",
+  "idle": "waiting for your answer on the phone."
+ },
+ "scenarios": [
+  {
+   "reason": "config changed, reload the web service",
+   "host": "web-1",
+   "who": "bot",
+   "runAs": "root",
+   "argv": "systemctl restart web",
+   "flags": "none",
+   "code": "7c1e04a9",
+   "output": [],
+   "exit": 0
+  },
+  {
+   "reason": "jq is needed by the backup script",
+   "host": "host-a",
+   "who": "bot",
+   "runAs": "root",
+   "argv": "apt-get install -y jq",
+   "flags": "package-install",
+   "code": "a02f58d3",
+   "output": [
+    "Setting up jq ..."
+   ],
+   "exit": 0
+  },
+  {
+   "reason": "old data is not needed any more",
+   "host": "host-a",
+   "who": "bot",
+   "runAs": "root",
+   "argv": "rm -rf /var/lib/postgresql",
+   "flags": "none. that does not mean it is safe.",
+   "code": "e5b9d210",
+   "output": [],
+   "exit": 0
+  }
+ ]
+}
+</script>
+
+</body>
+</html>

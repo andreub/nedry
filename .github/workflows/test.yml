@@ -27,6 +27,7 @@ jobs:
             run: |
               (cd web && npm ci --silent --ignore-scripts --no-audit --no-fund)
               ./dev.sh --browser sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test browser -- --ignored --test-threads 3'
+              ./dev.sh --browser node web/test/site.mjs
           - name: systemd
             image: systemd
             run: ./dev.sh --systemd sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'

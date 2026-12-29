@@ -4,7 +4,7 @@
 
 <img src="docs/assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="140">
 
-**Approve root commands from your phone.** A program without privileges, such as an AI assistant, asks to run something as root. You see exactly what will run, approve it with Face ID, and
+**Approve privileged commands from your phone.** A program without privileges, such as an AI assistant, asks to run something that it is not allowed to do alone, such as a command as root. You see exactly what will run, approve it with Face ID, and
 only then does the machine run it.
 
 > Status: prototype. You can approve commands on throwaway containers from a phone (see the demo). Installing it on real machines is starting, with the images of each release.
@@ -78,6 +78,7 @@ NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
 | `crates/nedry-notify` | Optional notifications (Telegram, webhook), in a process without privileges |
 | `systemd` | Service files for a host, with their sandbox |
+| `site` | The [project page](https://andreub.github.io/nedry/), in English and Spanish |
 | `web` | The approval page. `web/dist` is committed: run `web/build.sh` after changing `web/src` |
 | `crates/nedry-testkey`, `nedry-e2e` | Software passkey and end-to-end tests |
 
