@@ -97,7 +97,7 @@
     <div class="nojs">
       <p>The simulation needs JavaScript. These are the three requests it plays:</p>
       <ul>
-        <li><code>nedry run --reason "config changed, reload the web service" -- systemctl restart web</code></li>
+        <li><code>nedry run --as www-data --reason "the new prices do not show yet" -- wp cache flush</code></li>
         <li><code>nedry run --reason "jq is needed by the backup script" -- apt-get install -y jq</code></li>
         <li><code>nedry run --reason "old data is not needed any more" -- rm -rf /var/lib/postgresql</code></li>
       </ul>
@@ -105,7 +105,7 @@
 
     <div class="sim" id="sim">
       <div role="tablist" aria-label="examples" class="tablist" id="sim-tabs">
-        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">restart a service</button>
+        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">clear a cache</button>
         <button type="button" role="tab" id="sim-tab-1" data-index="1" aria-controls="sim-panel" aria-selected="false" tabindex="-1">install a package</button>
         <button type="button" role="tab" id="sim-tab-2" data-index="2" aria-controls="sim-panel" aria-selected="false" tabindex="-1">remove data</button>
       </div>
@@ -135,7 +135,7 @@
             <button type="button" class="btn primary" id="btn-approve">approve</button>
             <button type="button" class="btn" id="btn-deny">deny</button>
           </div>
-          <p class="ph-note">In the real one, this asks for your face or finger.</p>
+          <p class="ph-note" id="ph-note"></p>
         </div>
       </div>
     </div>
@@ -443,18 +443,18 @@
   "exit": "exit code {c}.",
   "deniedMsg": "denied on the phone. nothing ran.",
   "expiredMsg": "expired after 5 minutes. nothing ran.",
-  "idle": "waiting for your answer on the phone."
+  "approve": "approve", "holdIt": "press and hold", "holdMore": "it runs as root: keep the button pressed for a second.", "letGo": "let go", "sure": "yes, approve", "again": "press again to approve it.", "noteRoot": "It runs as root, so a tap is not enough: hold the button for a second. In the real one, then it asks for your face or finger.", "noteOther": "It does not run as root, so a tap is enough. In the real one, then it asks for your face or finger.", "idle": "waiting for your answer on the phone."
  },
  "scenarios": [
   {
-   "reason": "config changed, reload the web service",
+   "reason": "the new prices do not show yet",
    "host": "web-1",
    "who": "bot",
-   "runAs": "root",
-   "argv": "systemctl restart web",
+   "runAs": "www-data",
+   "argv": "wp cache flush",
    "flags": "none",
    "code": "7c1e04a9",
-   "output": [],
+   "output": ["Success: The cache was flushed."],
    "exit": 0
   },
   {

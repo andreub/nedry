@@ -8,7 +8,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - [`llms.txt`](https://andreub.github.io/nedry/llms.txt) on the project page: give that address to your assistant, and it finds how to set up a hub and a host, and which steps are only for you.
 - **Public images**, so you do not have to build anything: `ghcr.io/andreub/nedry-hub` and `ghcr.io/andreub/nedry-host`, for amd64 and arm64. GitHub signs that this repository made them, and they carry the licences of the libraries inside. The host image has the example policy too, in `/my-host`.
-- The project page has a demonstration of changing the policy from the phone.
+- The project page has a demonstration of changing the policy from the phone. In the one of approving, you hold the button for what runs as root, as in the real page.
 
 ### Better
 

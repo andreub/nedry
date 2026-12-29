@@ -179,6 +179,7 @@
 
     function setState(next) {
       state = next;
+      calm();
       phone.setAttribute('data-state', next);
       chip.textContent = t.state[next];
       btnApprove.disabled = next !== 'pending';
@@ -204,7 +205,7 @@
       current = index;
       var s = scenarios[index];
       term.textContent = '';
-      addLine('$ nedry run --reason "' + s.reason + '" -- ' + s.argv, 'cmd');
+      addLine('$ nedry run ' + (s.runAs === 'root' ? '' : '--as ' + s.runAs + ' ') + '--reason "' + s.reason + '" -- ' + s.argv, 'cmd');
       addLine('nedry: waiting for approval, code ' + s.code, 'dim');
       addLine('nedry: https://nedry.example.com/r/' + s.code, 'dim');
       fields.host.textContent = s.host;
@@ -214,6 +215,7 @@
       fields.reason.textContent = s.reason;
       fields.flags.textContent = s.flags;
       fields.code.textContent = s.code;
+      $('ph-note').textContent = held() ? t.noteRoot : t.noteOther;
       remaining = TOTAL;
       fields.countdown.textContent = fill(t.left, { t: format(remaining) });
       setState('pending');
@@ -249,7 +251,61 @@
       printLines([{ text: 'nedry: expired', kind: 'dim' }]);
     }
 
-    btnApprove.addEventListener('click', approve);
+    // As in the real page: what runs as root is approved by holding the button for a second.
+    var HOLD = 1000;
+    var since = 0;
+    var full = null;
+    var asked = 0;
+
+    function label(name, hint) {
+      btnApprove.textContent = name;
+      if (hint) {
+        var small = document.createElement('small');
+        small.textContent = hint;
+        btnApprove.appendChild(small);
+      }
+    }
+
+    function held() { return scenarios[current].runAs === 'root'; }
+
+    function calm() {
+      since = 0;
+      asked = 0;
+      clearTimeout(full);
+      btnApprove.classList.remove('holding');
+      btnApprove.classList.toggle('hold', held());
+      label(t.approve, held() ? t.holdIt : '');
+    }
+
+    btnApprove.addEventListener('pointerdown', function (event) {
+      if (!held() || state !== 'pending' || !event.isPrimary || event.button) { return; }
+      calm();
+      btnApprove.setPointerCapture(event.pointerId);
+      since = performance.now();
+      btnApprove.classList.add('holding');
+      full = setTimeout(function () { label(t.letGo, ''); }, HOLD);
+    });
+    btnApprove.addEventListener('pointerup', function (event) {
+      if (!since) { return; }
+      var long = performance.now() - since >= HOLD;
+      var box = btnApprove.getBoundingClientRect();
+      var inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+      calm();
+      if (long && inside) { approve(); } else { statusEl.textContent = long ? t.idle : t.holdMore; }
+    });
+    btnApprove.addEventListener('pointercancel', calm);
+    btnApprove.addEventListener('contextmenu', function (event) { if (held()) { event.preventDefault(); } });
+    // Enter that is kept down is not a second press.
+    btnApprove.addEventListener('keydown', function (event) { if (event.repeat) { event.preventDefault(); } });
+    // A keyboard only sends a click, so there it is twice.
+    btnApprove.addEventListener('click', function (event) {
+      if (!held()) { approve(); return; }
+      if (event.detail !== 0 || state !== 'pending') { return; }
+      if (asked) { approve(); return; }
+      asked = 1;
+      label(t.sure, '');
+      statusEl.textContent = t.again;
+    });
     btnDeny.addEventListener('click', deny);
     btnReplay.addEventListener('click', function () { reset(current); });
 

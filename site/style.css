@@ -182,6 +182,10 @@ html.no-js .panel-title { display: block; margin-top: 40px; }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .btn:disabled:hover { border-color: var(--soft); }
 .btn.primary:disabled:hover { background: var(--amber); border-color: var(--amber); }
+/* Approving what runs as root: held for a second, while it fills. */
+.btn small { display: block; font-size: 14px; font-weight: 400; }
+.btn.hold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; background: linear-gradient(var(--approved), var(--approved)) no-repeat left / 0 100% var(--amber); }
+.btn.hold.holding { background-size: 100% 100%; transition: background-size 1s linear; }
 .btn.small { min-height: 36px; padding: 6px 12px; font-size: 14px; }
 
 /* Sections: narrow left column, wide right column */

@@ -97,7 +97,7 @@
     <div class="nojs">
       <p>La simulación necesita JavaScript. Estas son las tres peticiones que reproduce:</p>
       <ul>
-        <li><code>nedry run --reason "la configuración ha cambiado, recarga el servicio web" -- systemctl restart web</code></li>
+        <li><code>nedry run --as www-data --reason "los precios nuevos aún no se ven" -- wp cache flush</code></li>
         <li><code>nedry run --reason "jq lo necesita el script de copias" -- apt-get install -y jq</code></li>
         <li><code>nedry run --reason "los datos antiguos ya no hacen falta" -- rm -rf /var/lib/postgresql</code></li>
       </ul>
@@ -105,7 +105,7 @@
 
     <div class="sim" id="sim">
       <div role="tablist" aria-label="ejemplos" class="tablist" id="sim-tabs">
-        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">reiniciar un servicio</button>
+        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">vaciar una caché</button>
         <button type="button" role="tab" id="sim-tab-1" data-index="1" aria-controls="sim-panel" aria-selected="false" tabindex="-1">instalar un paquete</button>
         <button type="button" role="tab" id="sim-tab-2" data-index="2" aria-controls="sim-panel" aria-selected="false" tabindex="-1">borrar datos</button>
       </div>
@@ -135,7 +135,7 @@
             <button type="button" class="btn primary" id="btn-approve">aprobar</button>
             <button type="button" class="btn" id="btn-deny">rechazar</button>
           </div>
-          <p class="ph-note">En el de verdad, aquí te pide la cara o el dedo.</p>
+          <p class="ph-note" id="ph-note"></p>
         </div>
       </div>
     </div>
@@ -443,18 +443,18 @@
   "exit": "código de salida {c}.",
   "deniedMsg": "rechazada en el móvil. no se ha ejecutado nada.",
   "expiredMsg": "caducada tras 5 minutos. no se ha ejecutado nada.",
-  "idle": "esperando tu respuesta en el móvil."
+  "approve": "aprobar", "holdIt": "mantén pulsado", "holdMore": "se ejecuta como root: mantén el botón pulsado un segundo.", "letGo": "suelta", "sure": "sí, aprobar", "again": "pulsa otra vez para aprobarla.", "noteRoot": "Se ejecuta como root, así que un toque no basta: mantén el botón un segundo. En el de verdad, después te pide la cara o el dedo.", "noteOther": "No se ejecuta como root, así que basta un toque. En el de verdad, después te pide la cara o el dedo.", "idle": "esperando tu respuesta en el móvil."
  },
  "scenarios": [
   {
-   "reason": "la configuración ha cambiado, recarga el servicio web",
+   "reason": "los precios nuevos aún no se ven",
    "host": "web-1",
    "who": "bot",
-   "runAs": "root",
-   "argv": "systemctl restart web",
+   "runAs": "www-data",
+   "argv": "wp cache flush",
    "flags": "ninguno",
    "code": "7c1e04a9",
-   "output": [],
+   "output": ["Success: The cache was flushed."],
    "exit": 0
   },
   {
