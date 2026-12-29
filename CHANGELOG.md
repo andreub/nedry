@@ -2,6 +2,12 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.3.1 (not published yet)
+
+### New
+
+- [`llms.txt`](https://andreub.github.io/nedry/llms.txt) on the project page: give that address to your assistant, and it finds how to set up a hub and a host, and which steps are only for you.
+
 ## 0.3.0 (2026-12-29)
 
 To explore it: `demo/demo.sh tour 0.3`.

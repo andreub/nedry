@@ -30,8 +30,9 @@ What makes it different from an "Approve" button in a chat:
 
 - [Roadmap](ROADMAP.md): what is done and what comes next.
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
+- For your assistant: [llms.txt](https://andreub.github.io/nedry/llms.txt) says where everything is, and which steps are only for you.
 
-To see which version is installed: `nedry version` on a host, and `docker exec nedry-hub nedry-hub version` for the hub. `nedry status` says if the two work together, and `nedry --help` lists every command.
+To see which version is installed: `nedry version` on a host, and `docker compose exec hub nedry-hub version` in the folder of its `compose.yaml`. `nedry status` says if the two work together, and `nedry --help` lists every command.
 
 ## Try it with your phone
 

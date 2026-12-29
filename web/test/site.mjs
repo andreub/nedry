@@ -1,6 +1,6 @@
 // Tries the project page (site/) in a browser: the simulation, tabs, keyboard, narrow screens, no errors and nothing from outside.
 //   ./dev.sh --browser node web/test/site.mjs
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import puppeteer from 'puppeteer-core';
@@ -51,5 +51,14 @@ for (const [lang, path] of [['en', ''], ['es', 'es/']]) for (const width of [128
 const p = await b.newPage(); await p.setJavaScriptEnabled(false); await p.goto(`${base}es/`);
 ok(await p.$eval('#p-hub', (e) => e.checkVisibility()) && await p.$eval('.nojs', (e) => e.checkVisibility()), 'unreadable without JavaScript');
 await b.close(); server.close();
+
+// llms.txt, for assistants: each file and each section of the README that it names exists.
+const llms = await readFile(join(root, 'llms.txt'), 'utf8'), repo = new URL('../../', import.meta.url).pathname;
+ok(/^# Nedry\n\n> \S/.test(llms), 'llms.txt has to start with the name and a summary');
+const files = [...llms.matchAll(/raw\.githubusercontent\.com\/andreub\/nedry\/main\/([^)\s]+)/g)].map((m) => m[1]);
+ok(files.length > 5, 'llms.txt links nothing');
+for (const f of files) await access(join(repo, f)).catch(() => ok(false, 'llms.txt names a file that is not there: ' + f));
+const readme = await readFile(join(repo, 'README.md'), 'utf8');
+for (const [, title] of llms.match(/- \[README\].*/)[0].matchAll(/"([^"]+)"/g)) ok(readme.includes(`\n## ${title}\n`), 'llms.txt names a section that is not in the README: ' + title);
 console.log(bad ? `${bad} problems` : 'site: all good');
 process.exitCode = bad ? 1 : 0;
