@@ -133,7 +133,7 @@ Then anybody who may ask on that host asks for the version, and you approve it: 
 It needs systemd, a C library as new as the one of Debian 13, and the hub running. Use a folder that no other user can write to, because root is going to run that file:
 
 ```bash
-id=$(docker create ghcr.io/andreub/nedry-host:0.3.1 x)
+id=$(docker create ghcr.io/andreub/nedry-host:0.4.0 x)
 docker cp "$id":/nedry . && docker cp "$id":/my-host . && docker rm "$id"
 nano my-host/*.yaml           # what may be asked, and by whom: read the policy and change it
 id bot                        # the user of the requesters must exist already
@@ -146,12 +146,12 @@ The installer shows a QR code: scan it with your phone and add the host with you
 **To check that an image is the one that this repository made**, before you use it, with the [GitHub CLI](https://cli.github.com) signed in. It works for `nedry-hub` too:
 
 ```bash
-image=ghcr.io/andreub/nedry-host:0.3.1
+image=ghcr.io/andreub/nedry-host:0.4.0
 docker pull $image
 gh attestation verify "oci://$(docker inspect --format '{{index .RepoDigests 0}}' $image)" -R andreub/nedry
 ```
 
-To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.3.1 .` in a clone of the version (`git clone -b v0.3.1 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
+To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.4.0 .` in a clone of the version (`git clone -b v0.4.0 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
 
 **Changing the policy from the phone** is off until you turn it on, on the host:
 
