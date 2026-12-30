@@ -13,6 +13,7 @@ mod install;
 mod keys;
 mod limiter;
 mod notifier;
+mod push;
 mod runner;
 mod signed;
 mod skill;

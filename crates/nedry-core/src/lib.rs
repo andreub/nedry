@@ -217,6 +217,33 @@ impl std::fmt::Display for Branch {
     }
 }
 
+/// The name that Git gives to a commit: 40 or 64 hexadecimal digits, and never the one that means "none".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Commit(String);
+
+impl Commit {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl TryFrom<String> for Commit {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        let digits = text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if digits && matches!(text.len(), 40 | 64) && text.bytes().any(|b| b != b'0') {
+            Ok(Commit(text))
+        } else {
+            Err("not a commit".into())
+        }
+    }
+}
+impl From<Commit> for String {
+    fn from(commit: Commit) -> String {
+        commit.0
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskFile {
