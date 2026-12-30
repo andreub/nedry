@@ -1,0 +1,103 @@
+#!/bin/sh
+# Changes the version of Nedry on this host, and goes back to the one before if the new one does not work:
+#
+#   nedry run --reason "Update Nedry" -- nedry-update 0.4.1@sha256:...
+#
+# nedryd cannot restart while an approved command runs, and this is one. So this one gets the new version, checks it, and
+# ends; another unit waits for that, installs it and looks if it works. `nedry status` says the version afterwards, and
+# `journalctl -u nedryd-update` what happened. It needs Docker, to get the image.
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+IMAGE=ghcr.io/andreub/nedry-host
+WORK=/var/lib/nedry-update
+# Not `nedry-...`: those are the approved commands.
+UNIT=nedryd-update
+FILES='/usr/local/bin/nedry /usr/local/bin/nedry-notify /usr/local/sbin/nedry-update /etc/systemd/system/nedryd.service /etc/systemd/system/nedry-notify.service'
+
+say() { echo "nedry-update: $*"; }
+no() { say "$*. Nothing was changed" >&2; exit 2; }
+says() { timeout 20 "$1" version 2> /dev/null | awk 'NR == 1 { print $2 }'; }
+
+# Everything that an approval needs: it runs, reads its policy, and reaches the hub. Several times, without falling over.
+works() {
+  good=0 tries=0
+  while [ "$tries" -lt 20 ]; do
+    sleep 2
+    tries=$((tries + 1))
+    [ "$(systemctl show -p NRestarts --value nedryd)" = 0 ] || return 1
+    if nedry status > /dev/null 2>&1 && [ "$(says nedry)" = "$1" ]; then good=$((good + 1)); else good=0; fi
+    [ "$good" -lt 3 ] || return 0
+  done
+  return 1
+}
+
+undo() {
+  trap '' INT TERM HUP
+  trap - EXIT
+  say "$1. Going back to $old"
+  for file in $FILES; do
+    saved=$WORK/before/$(basename "$file")
+    if [ -f "$saved" ]; then cp -p "$saved" "$file.new" && mv "$file.new" "$file"; else rm -f "$file"; fi
+  done
+  systemctl daemon-reload
+  systemctl restart nedryd || true
+  if [ -n "$notify" ]; then systemctl restart nedry-notify || true; fi
+  if works "$old"; then say "$old works again"; exit 1; fi
+  say "$old does not work either: journalctl -u nedryd" >&2
+  exit 3
+}
+
+finish() {
+  version=$1 old=$(says /usr/local/bin/nedry) waited=0 notify=
+  ! systemctl -q is-active nedry-notify || notify=yes
+  while systemctl list-units --plain --no-legend --state=active,activating,deactivating 'nedry-*.service' | grep -qv '^nedry-notify\.service'; do
+    [ "$waited" -lt 1000 ] || no "an approved command did not end"
+    sleep 1
+    waited=$((waited + 1))
+  done
+  # The answer to whoever asked goes out before the restart, also to another host.
+  sleep 2
+  rm -rf "$WORK/before"
+  mkdir "$WORK/before"
+  for file in $FILES; do [ ! -f "$file" ] || cp -p "$file" "$WORK/before/"; done
+  trap 'undo "it was interrupted"' INT TERM HUP
+  trap 'undo "something failed"' EXIT
+  "$WORK/new/nedry" install || undo "$version could not be installed"
+  works "$version" || undo "nedryd $version does not work"
+  trap - EXIT INT TERM HUP
+  say "this host has Nedry $version"
+}
+
+[ "$(id -u)" = 0 ] || no "only root can do this"
+if [ "$#" = 2 ] && [ "$1" = --finish ]; then finish "$2"; exit; fi
+[ "$#" = 1 ] || no "it needs one version, such as 0.4.1 or 0.4.1@sha256:..."
+# Only a version: which image it is, is not for whoever asks to choose.
+echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.4.1 or 0.4.1@sha256:..."
+version=${1%%@*}
+command -v docker > /dev/null || no "it needs Docker to get the image. Without it, get the program by hand and run: sudo ./nedry install"
+! systemctl -q is-active "$UNIT" || no "another update is running"
+# Otherwise it would look as if the new one were the broken one.
+nedry status > /dev/null 2>&1 || no "nedry status shows a problem: solve it first"
+
+image=$IMAGE:$1
+timeout 300 docker pull -q "$image" > /dev/null || docker image inspect "$image" > /dev/null 2>&1 || no "$image cannot be downloaded"
+mkdir -p "$WORK"
+chmod 700 "$WORK"
+rm -rf "$WORK/new"
+mkdir "$WORK/new"
+# Nothing of the image runs here in a container: it only carries the files.
+id=$(docker create "$image" x) || no "$image cannot be opened"
+docker cp -q "$id:/nedry" "$WORK/new/nedry" || { docker rm "$id" > /dev/null; no "there is no program in $image"; }
+[ ! -f /usr/local/bin/nedry-notify ] || docker cp -q "$id:/nedry-notify" "$WORK/new/nedry-notify" || { docker rm "$id" > /dev/null; no "there is no nedry-notify in $image"; }
+docker rm "$id" > /dev/null
+chown -R 0:0 "$WORK/new"
+said=$(says "$WORK/new/nedry") || said=
+[ "$said" = "$version" ] || no "that program does not start, or says that it is '$said'"
+"$WORK/new/nedry" install --dry-run > "$WORK/plan" 2>&1 || { cat "$WORK/plan"; no "$version cannot be installed here"; }
+grep -E '^(new|changed|removed):' "$WORK/plan" || { say "this host has it already"; exit 0; }
+
+# This file is one of those that change, so the other unit runs a copy.
+cp "$0" "$WORK/finish"
+systemd-run --quiet --collect --unit="$UNIT" --description="Nedry: update to $version" --property=RuntimeMaxSec=1500 \
+  --property=TimeoutStopSec=90 /bin/sh "$WORK/finish" --finish "$version" || no "the update could not start"
+say "$version is checked, and is installed when this command ends. In a minute: nedry status. If it does not work, the one before comes back"

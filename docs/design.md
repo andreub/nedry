@@ -477,6 +477,17 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 - **If not, it goes back by itself**, to the image and the data from before. The new hub may have written what the old one cannot read. An interruption goes back too. What the failed hub wrote stays in `data.failed`.
 - The version stays in the `.env` of the compose file, so a later `docker compose up` does not undo the update.
 - The result says if it was updated (0), went back (1), changed nothing (2), or neither version works (3).
+
+### Updating a host
+
+`nedry-update 0.4.1@sha256:…` is installed with `nedry`, and asked for like any other command.
+
+- **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart, also from another host.
+- **Another unit does the rest**, `nedryd-update`: it waits until no approved command runs, keeps the programs and services of now, installs the new ones and looks if they work.
+- **It works if `nedry status` finds no problem** with the new version, several times and without a restart of the service: it runs, it reads its policy, and it reaches the hub. Otherwise the ones from before come back. It does not start if `nedry status` shows a problem already, because the new version would take the blame.
+- **Only the version is chosen by whoever asks.** The image is fixed in the script, and only root may change the script (`nedry verify` looks at it).
+- It never touches the policy, the passkeys or the key of the host.
+- It needs Docker, to get the image. A host without it is updated by hand.
 - **`nedryd` can update itself too**, in two parts, because a restart loses whatever it is running. The approved command only checks and prepares the new program: a version of the official image, named in the request and pinned by its digest. When it has ended and its result is saved, a separate systemd unit changes the program, restarts `nedryd` and waits for it to answer `nedry verify`. If it does not, the unit puts the last program back. The request never names a file that the requester can write, and an older version than the installed one is refused, unless the approver sees that it is a step back.
   A hub that does not start could not approve its own repair, so what is approved there is a fixed script that goes back to the last version if the new one does not answer. SSH stays for emergencies.
 - **Secrets never go in the request**, nor in the output that comes back: both pass through the hub, and the requester reads the output. A script uses the ones that its host already has, and does not print them.

@@ -75,7 +75,7 @@ docker build -t nedry-browser -f browser.Dockerfile .
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test update -- --ignored --test-threads 1'
 
 # The two images of a release, and updating a hub. They use the Docker of this machine, with names of their own
 ./images-test.sh
@@ -193,6 +193,8 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 ```
 
 Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. The phone shows both names, and the output comes back. The hub and both hosts need 0.4.0.
+
+**To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update 0.4.1`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). The first time, from 0.3.1 or older, install 0.4.0 by hand.
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 

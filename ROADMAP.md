@@ -20,7 +20,7 @@ In this order:
 
 1. ✅ **Ask from one host for another** (`nedry run --on`), so that nobody needs a laptop with SSH keys to update a server. [Design](docs/design.md#asking-for-another-host).
 2. ✅ **Update the hub that way**, with a fixed script on its host that goes back to the last version if the new hub does not answer.
-3. **`nedryd` updates itself** with an approved request. Today `nedry install` refuses while an approved command runs, and here that command is the update. [Design](docs/design.md#asking-for-another-host).
+3. ✅ **`nedryd` updates itself** with an approved request, and goes back if the new version does not work. [Design](docs/design.md#updating-a-host).
 4. **Read private GitHub repositories without asking**, only the ones in the policy (phase 4). It is written, in its own branch: it needs a trial with a real private repository.
 5. **`git push` with approval** (phase 4).
 6. **One file for the policy**: `requesters.yaml`, which only says which Unix user is behind each name, becomes a `requesters:` section of `policy.yaml`. Hosts with the two files keep working, `nedry policy set` accepts either form, and a host with both the section and the file refuses to load them instead of choosing one. It goes before the skill, which teaches how to write it.
