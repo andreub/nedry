@@ -61,7 +61,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copy" data-done="copied">copy</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guided, about 5 minutes</span>
-</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.3  <span class="k"># what is new</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.4  <span class="k"># what is new</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># removes everything</span>
 </span></code></pre>
       </div>
@@ -305,6 +305,8 @@
       <li>A script runs as the copy that you approved, even if somebody changes the file later.</li>
       <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
       <li>The policy is changed from the phone, and signed. The hub cannot change it alone.</li>
+      <li>A request on one host can run on another one, with <code>--on</code>. Nobody needs SSH keys between them, and the other host decides with its own policy.</li>
+      <li>Hosts and the hub are updated with an approved request. If the new version does not work, the one before comes back.</li>
       <li><code>nedry lock</code> refuses everything at once.</li>
       <li><code>nedry skill</code> teaches Claude Code and other agents how to ask.</li>
     </ul>
