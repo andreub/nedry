@@ -176,6 +176,47 @@ impl std::fmt::Display for Repo {
     }
 }
 
+/// The name of a branch. Fewer names than Git allows: only plain letters, so that none looks like another one on the phone, and
+/// nothing that Git or a shell could take for something else.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Branch(String);
+
+impl Branch {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl TryFrom<String> for Branch {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        let part = |t: &str| {
+            t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && t.chars().all(plain)
+                && !t.contains("..")
+                && !t.ends_with('.')
+                && !t.ends_with(".lock")
+        };
+        // `refs/heads/x` would be another branch, `refs/heads/refs/heads/x`, that looks like `x`.
+        if text.len() <= 200 && text.split('/').all(part) && !text.starts_with("refs/") && text != "HEAD" {
+            Ok(Branch(text))
+        } else {
+            Err(format!("not a branch that Nedry can push: {:?}", text.chars().take(120).collect::<String>()))
+        }
+    }
+}
+impl From<Branch> for String {
+    fn from(branch: Branch) -> String {
+        branch.0
+    }
+}
+impl std::fmt::Display for Branch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskFile {
@@ -775,10 +816,13 @@ pub struct WaitingReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
     pub rule: String,
-    /// `any` (a command) or `git-read`, as in the policy.
+    /// `any` (a command), `git-read` or `git-push`, as in the policy.
     pub can: String,
     pub run_as: Vec<String>,
     pub repos: Vec<Repo>,
+    /// Only for `git-push`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
     pub approvers: Vec<String>,
 }
 

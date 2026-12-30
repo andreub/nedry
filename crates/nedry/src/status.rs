@@ -128,5 +128,33 @@ fn line(p: &Permission) -> String {
         return format!("any command as {}, if {} approves it", p.run_as.join(" or "), p.approvers.join(" or "));
     }
     let repos: Vec<_> = p.repos.iter().map(ToString::to_string).collect();
-    format!("read without asking: {}", repos.join(", "))
+    match p.can.as_str() {
+        "git-read" => format!("read without asking: {}", repos.join(", ")),
+        "git-push" => {
+            format!("push to {} of {}, if {} approves it", p.branches.join(" or "), repos.join(" or "), p.approvers.join(" or "))
+        }
+        // Of a newer nedryd: never as something that is allowed without asking.
+        other => format!("{other}, which this version of the program does not know"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_permission_in_words() {
+        let p = |can: &str| Permission {
+            rule: "r".into(),
+            can: can.into(),
+            run_as: vec!["root".into()],
+            repos: vec!["github:a/b".parse().unwrap()],
+            branches: vec!["bot/*".into()],
+            approvers: vec!["admin".into()],
+        };
+        assert_eq!(line(&p("any")), "any command as root, if admin approves it");
+        assert_eq!(line(&p("git-read")), "read without asking: github:a/b");
+        assert_eq!(line(&p("git-push")), "push to bot/* of github:a/b, if admin approves it");
+        assert!(line(&p("new")).contains("does not know"));
+    }
 }

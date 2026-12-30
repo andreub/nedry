@@ -10,6 +10,7 @@ const name = (text) => el('strong', {}, ...safe(text));
 function change({ gain, serious, what }) {
   const say = { requester: () => [name(what.name), ` ${T.hasRules}`], 'run-as': () => [name(what.requester), ` ${T.runsAs} `, name(what.user)],
     read: () => [name(what.requester), ` ${T.reads} `, name(what.repo)],
+    push: () => [name(what.requester), ` ${T.pushes} `, name(what.branches), ` ${T.pushIn} `, name(what.repo), `. ${T.pushBy} `, name(what.approver)],
     account: () => [name(what.requester), ` ${T.isAccount} `, name(what.account)],
     output: () => [name(what.requester), ` ${T.getsOutput} `, name(what.user)],
     approver: () => [name(what.approver), ` ${T.approvesFor} `, name(what.requester), ` ${T.asksAs} `, name(what.user)] }[what.kind];

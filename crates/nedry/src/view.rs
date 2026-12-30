@@ -167,6 +167,13 @@ fn what(what: &What) -> String {
         What::Account { requester, account } => {
             format!("{}: used by the account / lo usa la cuenta {}", b(requester), b(account))
         }
+        What::Push { requester, repo, branches, approver } => format!(
+            "{}: ask to push to / pedir hacer push a {} ({}). {} approves / aprueba",
+            b(requester),
+            b(branches),
+            b(repo),
+            b(approver)
+        ),
         What::Read { requester, repo } => {
             format!("{}: read without asking / leer sin preguntar {}", b(requester), b(repo))
         }

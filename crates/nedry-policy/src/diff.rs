@@ -27,6 +27,8 @@ pub enum What {
     Account { requester: String, account: String },
     /// May read that repository without asking.
     Read { requester: String, repo: String },
+    /// May ask to push to those branches, and who may approve it.
+    Push { requester: String, repo: String, branches: String, approver: String },
     /// Who may approve it.
     Approver { requester: String, user: String, approver: String },
     /// What the command prints leaves this host, through the hub. Only for who asks from another one.
@@ -63,6 +65,23 @@ fn requesters(policy: &Policy) -> BTreeSet<String> {
 fn reads(policy: &Policy) -> BTreeSet<(String, String)> {
     let rules = policy.rules.iter().filter(|r| r.can == Can::GitRead);
     rules.flat_map(|r| r.repos.iter().map(|repo| (r.who.clone(), repo.to_string()))).collect()
+}
+
+/// No two rules share a branch, so each pattern has only one rule.
+fn pushes(policy: &Policy) -> BTreeSet<(String, String, String, String)> {
+    let rules = policy.rules.iter().filter(|r| r.can == Can::GitPush);
+    let one = |r: &crate::Rule| {
+        let mut found = Vec::new();
+        for repo in &r.repos {
+            for branches in &r.branches {
+                for approver in &r.approvers {
+                    found.push((r.who.clone(), repo.to_string(), branches.text.clone(), approver.clone()));
+                }
+            }
+        }
+        found
+    };
+    rules.flat_map(one).collect()
 }
 
 fn change(gain: bool, what: What) -> Change {
@@ -111,6 +130,13 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
     };
     found.extend(after.difference(&before).map(|r| read(true, r)));
     found.extend(before.difference(&after).map(|r| read(false, r)));
+    let (before, after) = (pushes(old), pushes(new));
+    let push = |gain, (requester, repo, branches, approver): &(String, String, String, String)| {
+        let (requester, repo) = (requester.clone(), repo.clone());
+        change(gain, What::Push { requester, repo, branches: branches.clone(), approver: approver.clone() })
+    };
+    found.extend(after.difference(&before).map(|p| push(true, p)));
+    found.extend(before.difference(&after).map(|p| push(false, p)));
     found.sort_by(|a, b| order(a).cmp(&order(b)));
     found
 }
@@ -144,6 +170,7 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
     let (requester, user, approver) = match &c.what {
         What::Requester { name } => (name.as_str(), "", ""),
         What::Read { requester, repo } => (requester.as_str(), "", repo.as_str()),
+        What::Push { requester, repo, branches, .. } => (requester.as_str(), repo.as_str(), branches.as_str()),
         What::RunAs { requester, user } | What::Output { requester, user } => (requester.as_str(), user.as_str(), ""),
         What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
@@ -183,6 +210,30 @@ mod tests {
                 assert_eq!(serde_json::Value::from(real), one["changes"]);
             }
         }
+    }
+
+    #[test]
+    fn branches_that_can_be_pushed() {
+        let policy = |branches: &str, approvers: &str| {
+            let read = "  - id: r\n    who: bot\n    can: git-read\n    repos: [\"github:a/b\"]\n    approval: never\n";
+            let push = "  - id: p\n    who: bot\n    can: git-push\n    repos: [\"github:a/b\"]\n    approval: required\n";
+            let rest = format!("    branches: [{branches}]\n    approvers: [{approvers}]\n");
+            Policy::parse(&format!("version: 1\nrules:\n{read}{push}{rest}")).unwrap()
+        };
+        let push = |gain, branches: &str, approver: &str| Change {
+            gain,
+            serious: gain,
+            what: What::Push {
+                requester: "bot".into(),
+                repo: "github:a/b".into(),
+                branches: branches.into(),
+                approver: approver.into(),
+            },
+        };
+        let old = policy("\"bot/*\"", "admin");
+        assert_eq!(changes(&old, &policy("\"*\"", "admin")), [push(true, "*", "admin"), push(false, "bot/*", "admin")]);
+        assert_eq!(changes(&old, &policy("\"bot/*\"", "admin, other")), [push(true, "bot/*", "other")]);
+        assert_eq!(changes(&old, &old), []);
     }
 
     #[test]
