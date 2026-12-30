@@ -29,13 +29,29 @@ const operations = {
     await page.click(at, { delay: (await page.$eval(at, (e) => e.classList.contains('hold'))) ? 1150 : 0 }); },
   tap: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); await page.click(at); },
   // With a finger: `away` lifts it outside of the button.
-  finger: async ({ at, ms, away }) => {
-    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+  finger: async ({ at, ms, away, large }) => {
+    if (large) await page.evaluate(() => { document.documentElement.style.fontSize = '24px'; });
+    await page.$eval(at, (e) => e.scrollIntoView({ block: 'center' }));
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height - 4;
+    // With large letters the hint needs more lines, and it goes away while the button is held.
+    if (await page.evaluate(() => innerWidth) > 393) throw new Error('the page is wider than the screen');
     await page.touchscreen.touchStart(x, y);
     await new Promise((r) => setTimeout(r, ms));
+    const now = await page.$eval(at, (e) => e.getBoundingClientRect().height); if (now < box.height - 1) throw new Error(`the button went from ${box.height} to ${now}`);
     if (away) await page.touchscreen.touchMove(x, y - 200);
     await page.touchscreen.touchEnd();
   },
+  // With a mouse: lifted above the button, and then pressed there and lifted on the button.
+  drag: async ({ at }) => {
+    const box = await (await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 })).boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+    for (const [from, to] of [[y, y - 200], [y - 200, y]]) {
+      await page.mouse.move(x, from); await page.mouse.down();
+      await new Promise((r) => setTimeout(r, 600));
+      await page.mouse.move(x, to); await page.mouse.up();
+    }
+  },
+  // Enter kept down: the keyboard repeats it.
+  held: async ({ at }) => { await page.focus(at); for (let i = 0; i < 8; i++) { await page.keyboard.down('Enter'); await new Promise((r) => setTimeout(r, 100)); } await page.keyboard.up('Enter'); },
   key: async ({ at, key }) => { await page.focus(at); await page.keyboard.press(key); },
   wait: async ({ ms }) => { await new Promise((r) => setTimeout(r, ms)); },
   phaseNow: async () => page.evaluate(() => document.body.dataset.phase),
@@ -70,12 +86,14 @@ const operations = {
   // No real push service here: only what the page does with the answer of the browser.
   pretendPush: async ({ endpoint }) => page.evaluateOnNewDocument((e) => {
     Notification.requestPermission = async () => 'granted';
-    let on = null;
-    PushManager.prototype.subscribe = async () => (on = { endpoint: e, unsubscribe: async () => { on = null; } });
-    PushManager.prototype.getSubscription = async () => on;
+    // Every page of the site sees the same one, like in a real browser.
+    const on = { endpoint: e, unsubscribe: async () => { localStorage.removeItem('pretend-push'); } };
+    PushManager.prototype.subscribe = async () => { localStorage.setItem('pretend-push', 'on'); return on; };
+    PushManager.prototype.getSubscription = async () => (localStorage.getItem('pretend-push') ? on : null);
   }, endpoint),
-  // Delivers a push to the worker, like the browser does, and says which notifications it shows.
-  ring: async () => {
+  // Delivers a push to the worker, like the browser does, and says which notifications it shows. With `keep`, the ones from
+  // before stay, and it waits until something changes.
+  ring: async ({ keep }) => {
     await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
     const worker = await page.createCDPSession();
     const found = new Promise((done) => worker.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: [r] }) => r && done(r.registrationId)));
@@ -84,12 +102,13 @@ const operations = {
       const list = await (await navigator.serviceWorker.ready).getNotifications();
       return list.map((n) => `${n.tag}: ${n.title} | ${n.body.replace(/\d+:\d+\s[AP]M/, "TIME")}`).sort();
     });
-    await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
+    if (!keep) await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
     // A busy browser loses one now and then, so it is delivered again if nothing at all appears. A notification that the worker
     // lost would still be noticed: the second time it would say something else.
     const registrationId = await found;
+    const before = String(await all());
     let shown = [];
-    for (let i = 0; i < 80 && !shown.length; i++) {
+    for (let i = 0; i < 80 && (!shown.length || String(shown) === before); i++) {
       if (i % 40 === 0) await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId, data: '' });
       await new Promise((r) => setTimeout(r, 100));
       shown = await all();
@@ -97,6 +116,9 @@ const operations = {
     await new Promise((r) => setTimeout(r, 300));
     await worker.detach();
     return all();
+  },
+  notifications: async ({ are }) => {
+    await page.waitForFunction(async (n) => (await (await navigator.serviceWorker.ready).getNotifications()).length === n, { timeout: 6000, polling: 100 }, are);
   },
   forgetNews: async () => page.evaluate(() => caches.delete('news')),
   waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },

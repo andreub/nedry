@@ -133,8 +133,10 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
     still(&mut b);
     b.act(json!({ "op": "finger", "at": go, "ms": 1200, "away": true }));
     still(&mut b);
+    b.act(json!({ "op": "drag", "at": go }));
+    still(&mut b);
     b.shot("C-hold");
-    b.act(json!({ "op": "finger", "at": go, "ms": 1200 }));
+    b.act(json!({ "op": "finger", "at": go, "ms": 1200, "large": true }));
     b.phase("succeeded");
     assert_eq!(asked.end().code, 0);
     // Whoever uses the keyboard presses twice.
@@ -168,10 +170,22 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
     still(&mut b);
     b.act(json!({ "op": "status", "has": "Pulsa otra vez" }));
     b.shot("C-twice");
+    b.act(json!({ "op": "wait", "ms": 6100 }));
+    b.act(json!({ "op": "held", "at": go }));
+    still(&mut b);
     b.act(json!({ "op": "wait", "ms": 400 }));
     b.act(json!({ "op": "tap", "at": go }));
     b.phase("succeeded");
     assert_eq!(asked.end().code, 0);
+
+    b.open("/settings");
+    let asked = open(&mut b, &["--", "true"]);
+    b.act(json!({ "op": "tap", "at": go }));
+    b.click("button.no");
+    b.phase("denied");
+    b.act(json!({ "op": "wait", "ms": 6300 }));
+    b.act(json!({ "op": "status", "has": "Rechazada" }));
+    asked.end();
 
     b.open("/settings");
     b.act(json!({ "op": "tap", "at": "input[value=once]" }));
@@ -312,11 +326,14 @@ fn the_list_is_live() {
     b.click("button.no:not([hidden])[type=button]");
     b.phase("denied");
     one.end();
+    // The page said its address with the answer, so the hub does not send it a push about it.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(push.calls.lock().unwrap().len(), 2);
     let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
     b.open("/");
     let two = w.ask("host-b", &["--step", "echo dos \u{202e}", "--step", "true"]);
     b.act(json!({ "op": "waiting", "is": 2 }));
-    push.wait(2);
+    push.wait(3);
     b.open("/?next");
     b.act(json!({ "op": "waiting", "is": 2 }));
     let seen = b.text("main");
@@ -405,6 +422,58 @@ fn a_passkey_without_the_second_signature_cannot_be_added() {
     assert!(!w.dir.join("data/passkeys.json").exists());
 }
 
+const HANDLED: &str = "pending: Already handled | Nothing is waiting any more.";
+
+/// A request that was answered on another device does not stay in the notifications of this one.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_notification_goes_when_another_device_answers() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    let push = w.push.as_ref().unwrap();
+    b.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{}/sub", push.port) }));
+    b.open("/settings");
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    let ring = |b: &mut Browser| b.act(json!({ "op": "ring", "keep": true }));
+    let gone = |b: &mut Browser| b.act(json!({ "op": "notifications", "are": 0 }));
+    let one_waits = "pending: host-a asks for permission | It is waiting for your answer.";
+
+    let one = w.ask("host-a", &["--", "true"]);
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    let two = w.ask("host-b", &["--", "true"]);
+    assert_eq!(ring(&mut b), json!(["pending: 2 requests | They are waiting for your answer."]));
+    // One is left, and then none.
+    w.deny(&two.id);
+    two.end();
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    w.deny(&one.id);
+    one.end();
+    assert_eq!(ring(&mut b), json!([HANDLED]));
+    gone(&mut b);
+
+    // With the list open, the page does it, and no push has to arrive.
+    let one = w.ask("host-a", &["--", "true"]);
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    b.open("/");
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    b.act(json!({ "op": "notifications", "are": 1 }));
+    w.deny(&one.id);
+    one.end();
+    gone(&mut b);
+
+    // The page that answers removes its own.
+    let one = w.ask("host-a", &["--", "true"]);
+    b.open("/settings");
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    b.open(&format!("/r/{}", one.id));
+    b.click("button.no:not([hidden])[type=button]");
+    b.phase("denied");
+    one.end();
+    gone(&mut b);
+    b.no_problems();
+}
+
 /// The push is empty: what it says comes from the hub.
 #[test]
 #[ignore = "needs the browser image"]
@@ -418,11 +487,15 @@ fn a_notification_says_who_came_in() {
     b.open("/settings");
     b.click("#push");
     b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
-    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]), "before turning them on");
+    assert_eq!(ring(&mut b), json!([HANDLED]), "before turning them on");
+    b.click("#test");
+    push.wait(1);
+    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
+    assert_eq!(ring(&mut b), json!([HANDLED]), "the test is told once");
 
     std::fs::write(w.dir.join("host-a/approvers.yaml"), "{}\n").unwrap();
     let terminal = Terminal::add(&w, "host-a");
-    push.wait(1);
+    push.wait(2);
     assert_eq!(ring(&mut b), json!(["join: Add host-a? | Scan the QR code in its terminal. It is not added until then."]));
     b.open("/");
     b.act(json!({ "op": "waiting", "is": 1 }));
@@ -431,7 +504,7 @@ fn a_notification_says_who_came_in() {
     assert_eq!(w.pair(&terminal.secret, &w.key), 200);
     b.act(json!({ "op": "waiting", "is": 0 }));
     assert!(terminal.end().0);
-    push.wait(2);
+    push.wait(3);
     let asked = w.ask("host-b", &["--", "true"]);
     let waiting = "pending: host-b asks for permission | It is waiting for your answer.";
     let mut told = ring(&mut b);
@@ -451,7 +524,7 @@ fn a_notification_says_who_came_in() {
 
     // A device that turned them on with an older version has no mark: what is old is not told as new.
     b.act(json!({ "op": "forgetNews" }));
-    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
+    assert_eq!(ring(&mut b), json!([HANDLED]));
     assert_eq!(w.register(&SoftKey::new()), 200);
     assert_eq!(ring(&mut b), json!(["news: my-phone: passkey created | From my-phone, TIME. Was it not you? Check it now."]));
 }
@@ -756,6 +829,32 @@ fn the_colour_is_the_state_on_every_page() {
     b.no_problems();
 }
 
+/// The page says where it runs, and where somebody asked for it.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_request_from_another_host_says_so() {
+    let w = with_list();
+    let rule = "  - {id: a, who: bot, from: host-a, can: any, run_as: [root], approval: required, approvers: [admin]}\n";
+    std::fs::write(w.dir.join("host-b/policy.yaml"), format!("{POLICY}{rule}")).unwrap();
+    let here = w.ask("host-b", &["--", "true"]);
+    let mut b = Browser::new(&w, "es-ES", true);
+    b.open(&format!("/r/{}", here.id));
+    assert!(!b.text("header.ask").contains("según el hub"));
+    w.deny(&here.id);
+    here.end();
+    let asked = w.ask("host-a", &["--on", "host-b", "--reason", "Actualizar", "--", "true"]);
+    b.open("/");
+    assert!(b.text(".item.ask").contains("bot@host-a"));
+    b.open(&format!("/r/{}", asked.id));
+    let text = b.text("header.ask");
+    assert!(text.contains("host-b") && text.contains("bot@host-a"), "{text}");
+    assert_eq!(b.text("#from"), "Pedido desde host-a, según el hub.");
+    b.shot("from-another-host");
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+    b.no_problems();
+}
+
 /// The whole way of a policy: written on the phone, compared by the host, signed, and used.
 #[test]
 #[ignore = "needs the browser image"]
@@ -814,6 +913,44 @@ fn a_policy_is_changed_from_the_phone() {
     // The browser writes down the "no" of the host as an error, and nothing else.
     let problems = b.act(json!({ "op": "problems" }));
     assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains("422"), "{problems}");
+}
+
+/// With the requesters in the policy there is no box for `requesters.yaml`, and the phone sends none.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_policy_with_its_requesters_in_it_is_changed_from_the_phone() {
+    let mut w = with_list();
+    // The host starts with one file, so that the hub has this version.
+    w.stop_host("host-a");
+    let etc = w.dir.join("host-a");
+    let one = POLICY.replacen(
+        "rules:\n",
+        "requesters:\n  bot:\n    user: \"1002\"\n  reviewer:\n    user: \"1003\"\n  stranger:\n    user: \"1004\"\nrules:\n",
+        1,
+    );
+    std::fs::write(etc.join("policy.yaml"), &one).unwrap();
+    std::fs::remove_file(etc.join("requesters.yaml")).unwrap();
+    w.start_host("host-a");
+    w.connected();
+
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    w.sign_policies("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(&etc).output().unwrap().status.success());
+    b.open("/policy/host-a");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "section[hidden] #requesters" })), json!(1), "no file, no box");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(one));
+    let wanted = one.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": wanted }));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
+    // Only the policy is on the page that signs it.
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".card.file" })), json!(1));
+    b.click(".actions button.go");
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), wanted);
+    assert!(!etc.join("requesters.yaml").exists());
 }
 
 /// The settings say which version each host has, and what to update when it does not work with the hub.

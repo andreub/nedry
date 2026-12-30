@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, unb64};
+use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, Requester, unb64};
 use nedry_policy::{Change, What};
 
 /// Folder of the pages. Without one, nothing is written.
@@ -147,7 +147,10 @@ fn policy_page(p: &PolicyChange, code: &str) -> String {
         row(&mut html, label, &if lines.is_empty() { "nothing / nada".into() } else { format!("<ul>{lines}</ul>") });
     }
     for (name, content) in [("policy.yaml", &p.policy), ("requesters.yaml", &p.requesters)] {
-        row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
+        // Without it, the requesters are in the policy.
+        if !content.is_empty() {
+            row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
+        }
     }
     row(&mut html, "Expires / Caduca", &utc(p.expires_at));
     html.push_str("</dl>\n</body>\n</html>\n");
@@ -167,9 +170,24 @@ fn what(what: &What) -> String {
         What::Read { requester, repo } => {
             format!("{}: read without asking / leer sin preguntar {}", b(requester), b(repo))
         }
+        What::Output { requester, user } => {
+            let get = "get, through the hub, the output of / recibir, a través del hub, la salida de lo que ejecuta como";
+            format!("{}: {get} {}", b(requester), b(user))
+        }
         What::Approver { requester, user, approver } => {
             format!("{}: approve what / aprobar lo que {} asks as / pide como {}", b(approver), b(requester), b(user))
         }
+    }
+}
+
+fn who(who: &Requester) -> String {
+    let name = text(&who.name, "");
+    match (&who.from, who.uid) {
+        (Some(host), _) => {
+            format!("{name}, from the host / desde el servidor {} (the hub says so / lo dice el hub)", text(host, ""))
+        }
+        (None, Some(uid)) => format!("{name} (uid {uid})"),
+        (None, None) => name,
     }
 }
 
@@ -179,7 +197,7 @@ fn page(r: &Request, code: &str) -> String {
     let mut html = start(&r.host);
     row(&mut html, "Host / Host", &text(&r.host, ""));
     row(&mut html, "Code / Código", &text(code, ""));
-    row(&mut html, "Requester / Solicitante", &format!("{} (uid {})", text(&r.requester.name, ""), r.requester.uid));
+    row(&mut html, "Requester / Solicitante", &who(&r.requester));
     row(&mut html, "Runs as / Se ejecuta como", &text(&r.run_as, ""));
     let steps: String = r
         .steps
@@ -330,7 +348,7 @@ mod tests {
     fn pending(ask: Ask) -> PendingRequest {
         let facts = HostFacts {
             host: "host-a".into(),
-            requester: Requester { uid: 1002, name: "bot".into() },
+            requester: Requester::local(1002, "bot".into()),
             run_as: "root".into(),
             rule: "bot-any".into(),
             flags: BTreeSet::new(),
@@ -362,6 +380,7 @@ mod tests {
             env: BTreeMap::from([("K<".to_string(), "v\"'".to_string())]),
             reason: "<img src=x onerror=alert(1)>\u{200b}".into(),
             run_as: None,
+            on: None,
         }
     }
 

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nedry_approval::{Site, authorize_policy};
 use nedry_core::{ActivePolicy, PendingPolicy, PolicyChange, PolicyRefused, policy_code};
@@ -25,13 +25,14 @@ pub struct Proposal {
 /// What each requester would gain and lose. It fails if one of the files is not valid as a whole.
 pub fn compare(old: (&str, &str), new: (&str, &str)) -> Result<Vec<Change>, String> {
     let policy = |text: &str| Policy::parse(text).map_err(|e| format!("policy.yaml: {e}"));
-    let mut found = account_changes(&config::accounts_in(old.1)?, &config::accounts_in(new.1)?);
+    let mut found = account_changes(&config::accounts_in(old.0, old.1)?, &config::accounts_in(new.0, new.1)?);
     found.extend(changes(&policy(old.0)?, &policy(new.0)?));
     found.sort_by_key(|c| !c.gain);
     Ok(found)
 }
 
 pub fn active(dir: &Path, source: PolicySource) -> Option<ActivePolicy> {
+    let _lock = config::lock_shared(dir).ok()?;
     let (policy, requesters) = config::policy_texts(dir).ok()?;
     Some(ActivePolicy { signed: source == PolicySource::Signed, policy, requesters })
 }
@@ -104,7 +105,17 @@ impl Daemon {
         drop(shown);
         let state = match answer {
             Ok(Answer::Assertion(assertion)) => match self.take_policy(pending, &assertion) {
-                Ok(()) => "succeeded",
+                Ok(()) => {
+                    // Before the page says that it is done. If the hub is away for longer, it hears it when it is back.
+                    let daemon = Arc::clone(self);
+                    at_most(Duration::from_secs(5), move || {
+                        let start = Instant::now();
+                        while !matches!(daemon.hub.tell_policy(&daemon), Ok(true)) && start.elapsed() < Duration::from_secs(5) {
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                    });
+                    "succeeded"
+                }
                 Err(why) => {
                     self.audit_policy("ALERT new policy refused", &serde_json::json!({ "id": id, "why": why }));
                     "rejected"
@@ -129,7 +140,7 @@ impl Daemon {
         let signed = authorize_policy(pending, answer, &site, &pinned, &old, now()).map_err(|e| format!("{e:?}"))?;
         let new = signed.change();
         // The accounts of the host may have changed while it waited.
-        let accounts = config::requesters_in(&new.requesters)?;
+        let accounts = config::requesters_in(&new.policy, &new.requesters)?;
         let now_changes = compare((&policy, &requesters), (&new.policy, &new.requesters))?;
         if serde_json::to_value(now_changes).ok().as_ref() != Some(&new.changes) {
             return Err("the accounts of this host changed while it waited".into());
@@ -148,5 +159,32 @@ impl Daemon {
 
     fn audit_policy(&self, event: &str, detail: &serde_json::Value) {
         eprintln!("{}", serde_json::json!({ "audit": event, "host": self.config.host, "detail": detail }));
+    }
+}
+
+/// Waits for `work`, but no longer than `limit`. After that it goes on alone: a call to a hub that never answers takes
+/// longer than that to give up.
+fn at_most(limit: Duration, work: impl FnOnce() + Send + 'static) {
+    let (done, wait) = channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(limit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_waits_for_the_work_and_never_longer_than_the_limit() {
+        let start = Instant::now();
+        at_most(Duration::from_millis(50), || std::thread::sleep(Duration::from_secs(20)));
+        assert!((Duration::from_millis(50)..Duration::from_secs(10)).contains(&start.elapsed()));
+
+        let (tx, rx) = channel();
+        at_most(Duration::from_secs(20), move || tx.send("told").unwrap());
+        assert_eq!(rx.try_recv(), Ok("told"), "it was waited for");
     }
 }

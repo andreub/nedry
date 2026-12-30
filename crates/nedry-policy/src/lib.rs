@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Permission, Repo, Step, valid_user};
-use serde::Deserialize;
+use nedry_core::{Ask, Permission, Repo, Requester, Step, label, valid_name, valid_user};
+use serde::{Deserialize, Deserializer};
 
 mod diff;
 pub use diff::{Change, What, account_changes, changes};
@@ -14,7 +14,15 @@ pub use diff::{Change, What, account_changes, changes};
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     version: u32,
+    /// The requesters, instead of `requesters.yaml`. Absent when the key is absent; `requesters:` with nothing after it is
+    /// present, not absent.
+    #[serde(default, deserialize_with = "section")]
+    requesters: Option<BTreeMap<String, RequesterEntry>>,
     rules: Vec<Rule>,
+}
+
+fn section<'de, D: Deserializer<'de>>(de: D) -> Result<Option<BTreeMap<String, RequesterEntry>>, D::Error> {
+    BTreeMap::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -22,6 +30,12 @@ pub struct Policy {
 struct Rule {
     id: String,
     who: String,
+    /// Only asked from that other host. Without it, only from this one.
+    #[serde(default)]
+    from: Option<String>,
+    /// If the other host gets what the command prints, through the hub.
+    #[serde(default)]
+    return_output: Option<bool>,
     can: Can,
     /// Names of users. Only for commands.
     #[serde(default)]
@@ -74,7 +88,15 @@ pub enum Decision {
     Required {
         rule: String,
         approvers: Vec<String>,
+        /// Always true for a requester of this host.
+        return_output: bool,
     },
+}
+
+impl Rule {
+    fn label(&self) -> String {
+        label(&self.who, self.from.as_deref())
+    }
 }
 
 impl Policy {
@@ -114,6 +136,18 @@ impl Policy {
                     return Err(format!("rule {}: git-read only works with approval: never", rule.id));
                 }
             }
+            if rule.can == Can::GitRead && rule.from.is_some() {
+                return Err(format!("rule {}: git-read is only for requesters of this host, without from", rule.id));
+            }
+            if rule.who.contains('@') {
+                return Err(format!("rule {}: write the host in `from`, not in `who`", rule.id));
+            }
+            if rule.from.as_ref().is_some_and(|host| !valid_name(host)) {
+                return Err(format!("rule {}: from is not the name of a host", rule.id));
+            }
+            if rule.from.is_none() && rule.return_output.is_some() {
+                return Err(format!("rule {}: return_output is only for a rule with from", rule.id));
+            }
             if let Some(user) = rule.run_as.iter().find(|u| !valid_user(u)) {
                 return Err(format!("rule {}: run_as has a user name that is not valid: {user:?}", rule.id));
             }
@@ -121,31 +155,50 @@ impl Policy {
         Ok(policy)
     }
 
+    /// Whether some rule is for `bot@host-a`, or for `bot`, here or on any other host.
+    pub fn names(&self, label: &str) -> bool {
+        self.rules.iter().any(|r| r.label() == label || r.who == label)
+    }
+
     /// The first rule for that requester and that user decides. No rule, no permission.
-    pub fn decide(&self, requester: &str, run_as: &str) -> Decision {
-        let runs = |r: &&Rule| r.can == Can::Any && r.who == requester && r.run_as.iter().any(|u| u == run_as);
+    pub fn decide(&self, who: &Requester, run_as: &str) -> Decision {
+        let runs =
+            |r: &&Rule| r.can == Can::Any && r.who == who.name && r.from == who.from && r.run_as.iter().any(|u| u == run_as);
         match self.rules.iter().find(runs) {
-            Some(rule) => Decision::Required { rule: rule.id.clone(), approvers: rule.approvers.clone() },
+            Some(rule) => Decision::Required {
+                rule: rule.id.clone(),
+                approvers: rule.approvers.clone(),
+                return_output: rule.return_output.unwrap_or(true),
+            },
             None => Decision::Refused,
         }
     }
 
-    /// Every rule of that requester, for `nedry whoami`.
+    /// What each rule gives that requester of this host, for `nedry whoami`. As in `decide`, only the first rule for a user counts.
     pub fn permissions(&self, requester: &str) -> Vec<Permission> {
-        let mine = self.rules.iter().filter(|r| r.who == requester);
-        mine.map(|r| Permission {
-            rule: r.id.clone(),
-            can: if r.can == Can::Any { "any" } else { "git-read" }.into(),
-            run_as: r.run_as.clone(),
-            repos: r.repos.clone(),
-            approvers: r.approvers.clone(),
-        })
-        .collect()
+        let mut seen = BTreeSet::new();
+        let mut found = Vec::new();
+        for r in self.rules.iter().filter(|r| r.who == requester && r.from.is_none()) {
+            let run_as: Vec<_> = r.run_as.iter().filter(|u| seen.insert(u.as_str())).cloned().collect();
+            if !run_as.is_empty() || !r.repos.is_empty() {
+                found.push(Permission {
+                    rule: r.id.clone(),
+                    can: if r.can == Can::Any { "any" } else { "git-read" }.into(),
+                    run_as,
+                    repos: r.repos.clone(),
+                    approvers: r.approvers.clone(),
+                });
+            }
+        }
+        found
     }
 
     /// Whether that requester may read that repository without asking.
     pub fn read(&self, requester: &str, repo: &Repo) -> Option<AllowedRead> {
-        let rule = self.rules.iter().find(|r| r.can == Can::GitRead && r.who == requester && r.repos.contains(repo))?;
+        let rule = self
+            .rules
+            .iter()
+            .find(|r| r.can == Can::GitRead && r.from.is_none() && r.who == requester && r.repos.contains(repo))?;
         Some(AllowedRead { repo: repo.clone(), rule: rule.id.clone() })
     }
 }
@@ -159,9 +212,18 @@ struct RequesterEntry {
 /// Name of each requester and its uid. `passwd` is the content of `/etc/passwd`.
 pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
     let entries: BTreeMap<String, RequesterEntry> = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+    check_requesters(entries, passwd)
+}
+
+/// The same checks for `requesters.yaml` and for the section of `policy.yaml`.
+fn check_requesters(entries: BTreeMap<String, RequesterEntry>, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
     let mut found = BTreeMap::new();
     let mut uids = BTreeSet::new();
     for (name, entry) in entries {
+        // It is part of the path of a socket, which cannot be longer than 107 bytes.
+        if name.len() > 32 {
+            return Err(format!("requester name longer than 32 letters: {name:?}"));
+        }
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return Err(format!("requester name not allowed: {name:?}"));
         }
@@ -176,6 +238,30 @@ pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32
         found.insert(name, uid);
     }
     Ok(found)
+}
+
+/// Whether `policy.yaml` has the `requesters:` section.
+pub fn has_section(policy: &str) -> Result<bool, String> {
+    Ok(Policy::parse(policy).map_err(|e| format!("policy.yaml: {e}"))?.requesters.is_some())
+}
+
+/// Who may ask, from the two texts of a host. Without the section of `policy.yaml`, it is `requesters.yaml`; `requesters` is
+/// empty when that file does not exist. `passwd` is the content of `/etc/passwd`.
+pub fn requesters_of(policy: &str, requesters: &str, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
+    let parsed = Policy::parse(policy).map_err(|e| format!("policy.yaml: {e}"))?;
+    if !requesters.is_empty() && requesters.trim().is_empty() {
+        return Err("requesters.yaml has only spaces: delete it, or write the requesters in policy.yaml".into());
+    }
+    match (parsed.requesters, requesters.is_empty()) {
+        (Some(_), false) => {
+            Err("policy.yaml has a requesters section, and there is a requesters.yaml too: leave only one".into())
+        }
+        (Some(section), true) => check_requesters(section, passwd).map_err(|e| format!("policy.yaml: requesters: {e}")),
+        (None, false) => parse_requesters(requesters, passwd).map_err(|e| format!("requesters.yaml: {e}")),
+        (None, true) => Err("nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml. \
+             If only other hosts ask here, write `requesters: {}`"
+            .into()),
+    }
 }
 
 /// A user of this host that can run commands.
@@ -254,7 +340,8 @@ pub fn refused_program(step: &Step) -> Option<String> {
 }
 
 /// Warnings for the approver. They can be evaded: no flag never means "safe".
-pub fn flags(ask: &Ask, uid: u32) -> BTreeSet<String> {
+/// `uid` is the account of the requester, if it has one here.
+pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let names: BTreeSet<String> = ask.files.iter().map(|f| format!("{{{}}}", f.name)).collect();
     for step in &ask.steps {
@@ -291,12 +378,12 @@ pub fn flags(ask: &Ask, uid: u32) -> BTreeSet<String> {
 }
 
 /// True if the path, or a directory above it, belongs to that user or can be written by anyone.
-fn writable_by(path: &Path, uid: u32) -> bool {
+fn writable_by(path: &Path, uid: Option<u32>) -> bool {
     path.exists()
         && path.ancestors().any(|p| {
             std::fs::metadata(p).is_ok_and(|m| {
                 let sticky_dir = m.is_dir() && m.mode() & 0o1000 != 0;
-                m.uid() == uid || (m.mode() & 0o002 != 0 && !sticky_dir && !m.file_type().is_symlink())
+                uid == Some(m.uid()) || (m.mode() & 0o002 != 0 && !sticky_dir && !m.file_type().is_symlink())
             })
         })
 }
@@ -311,10 +398,49 @@ mod tests {
         Step { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: "/".into() }
     }
 
+    fn me(name: &str) -> Requester {
+        Requester::local(1002, name.into())
+    }
+
+    /// A rule for here says nothing of who asks from another host, and the other way round.
+    #[test]
+    fn who_asks_from_another_host_needs_its_own_rule() {
+        let far = |name: &str, host: &str| Requester { uid: None, name: name.into(), from: Some(host.into()) };
+        let text = GOOD.replace("who: bot", "who: bot\n    from: host-b\n    return_output: false");
+        let policy = Policy::parse(&text).unwrap();
+        let expected = Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()], return_output: false };
+        assert_eq!(policy.decide(&far("bot", "host-b"), "root"), expected);
+        for other in [me("bot"), far("bot", "host-c"), far("reviewer", "host-b"), far("bot@host-b", "host-b")] {
+            assert_eq!(policy.decide(&other, "root"), Decision::Refused, "{other:?}");
+        }
+        assert_eq!(policy.decide(&far("bot", "host-b"), "www-data"), Decision::Refused);
+        assert_eq!(Policy::parse(GOOD).unwrap().decide(&far("bot", "host-b"), "root"), Decision::Refused);
+        assert!(policy.permissions("bot").is_empty() && policy.names("bot@host-b") && policy.names("bot"));
+        assert!(!policy.names("bot@host-c") && !policy.names("host-b"));
+        let gains: Vec<_> = changes(&Policy::parse(GOOD).unwrap(), &policy);
+        assert!(gains.iter().any(|c| c.gain && c.what == What::RunAs { requester: "bot@host-b".into(), user: "root".into() }));
+    }
+
+    #[test]
+    fn whoami_says_the_same_as_decide() {
+        let rule = |id: &str, users: &str, by: &str| {
+            format!("  - {{id: {id}, who: bot, can: any, run_as: [{users}], approval: required, approvers: [{by}]}}\n")
+        };
+        let text = format!(
+            "version: 1\nrules:\n{}{}{}",
+            rule("one", "root", "admin"),
+            rule("two", "root", "other"),
+            rule("three", "root, www-data", "other")
+        );
+        let policy = Policy::parse(&text).unwrap();
+        let shown: Vec<_> = policy.permissions("bot").into_iter().map(|p| (p.rule, p.run_as)).collect();
+        assert_eq!(shown, [("one".to_owned(), vec!["root".to_owned()]), ("three".to_owned(), vec!["www-data".to_owned()])]);
+    }
+
     #[test]
     fn the_examples_are_valid() {
         let policy = Policy::parse(include_str!("../../../examples/host/policy.yaml")).unwrap();
-        assert!(matches!(policy.decide("bot", "root"), Decision::Required { .. }));
+        assert!(matches!(policy.decide(&me("bot"), "root"), Decision::Required { .. }));
         // Every whole policy of the design, too.
         let design = include_str!("../../../docs/design.md");
         let whole: Vec<_> = design.split("```yaml\n").skip(1).filter(|b| b.contains("policy.yaml\nversion: 1")).collect();
@@ -327,9 +453,12 @@ mod tests {
     #[test]
     fn refused_by_default() {
         let policy = Policy::parse(GOOD).unwrap();
-        assert_eq!(policy.decide("bot", "root"), Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()] });
-        assert_eq!(policy.decide("reviewer", "root"), Decision::Refused);
-        assert_eq!(Policy::parse("version: 1\nrules: []\n").unwrap().decide("bot", "root"), Decision::Refused);
+        assert_eq!(
+            policy.decide(&me("bot"), "root"),
+            Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()], return_output: true }
+        );
+        assert_eq!(policy.decide(&me("reviewer"), "root"), Decision::Refused);
+        assert_eq!(Policy::parse("version: 1\nrules: []\n").unwrap().decide(&me("bot"), "root"), Decision::Refused);
     }
 
     #[test]
@@ -340,7 +469,10 @@ mod tests {
             ("approval: required", "approval: never"),
             ("    approval: required\n", ""),
             ("approvers: [admin]", "approvers: []"),
-            ("approvers: [admin]", "approvers: [admin]\n    from: host-b"),
+            ("who: bot", "who: bot@host-b"),
+            ("who: bot", "who: bot\n    from: \"Host B\""),
+            ("who: bot", "who: bot\n    from: \"\""),
+            ("who: bot", "who: bot\n    return_output: false"),
             ("can: any", "can: git-push"),
             ("can: any", "can: git-read"),
             ("can: any", "can: any\n    repos: [\"github:a/b\"]"),
@@ -359,6 +491,13 @@ mod tests {
     }
 
     #[test]
+    fn another_host_never_reads_without_asking() {
+        let rule = "version: 1\nrules:\n  - id: r\n    who: bot\n    from: host-a\n    can: git-read\n    repos: [\"github:a/b\"]\n    approval: never\n";
+        assert!(Policy::parse(rule).unwrap_err().contains("only for requesters of this host"));
+        assert!(Policy::parse(&rule.replace("    from: host-a\n", "")).is_ok());
+    }
+
+    #[test]
     fn only_the_repositories_of_the_rule_can_be_read() {
         let rule =
             "  - id: bot-read\n    who: bot\n    can: git-read\n    repos: [\"github:Example/Web\"]\n    approval: never\n";
@@ -370,7 +509,7 @@ mod tests {
         }
         // Reading gives no command, and a command gives no reading.
         let only = Policy::parse(&format!("version: 1\nrules:\n{rule}")).unwrap();
-        assert_eq!(only.decide("bot", "root"), Decision::Refused);
+        assert_eq!(only.decide(&me("bot"), "root"), Decision::Refused);
         assert_eq!(Policy::parse(GOOD).unwrap().read("bot", &"github:example/web".parse().unwrap()), None);
         for (from, to) in [
             ("approval: never", "approval: required"),
@@ -395,7 +534,7 @@ mod tests {
     fn each_user_needs_permission() {
         let extra = "  - id: bot-deploy\n    who: bot\n    can: any\n    run_as: [deploy, web]\n    approval: required\n    approvers: [other]\n";
         let policy = Policy::parse(&format!("{GOOD}{extra}")).unwrap();
-        let rule = |who, user| match policy.decide(who, user) {
+        let rule = |who, user| match policy.decide(&me(who), user) {
             Decision::Required { rule, .. } => Some(rule),
             Decision::Refused => None,
         };
@@ -449,6 +588,53 @@ mod tests {
         }
     }
 
+    /// The section of `policy.yaml` or `requesters.yaml`, one or the other: never both, and never nobody by accident.
+    #[test]
+    fn requesters_in_the_policy_or_in_their_own_file() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nbot:x:1002:1002::/home/bot:/bin/sh\n";
+        let one = "version: 1\nrequesters:\n  bot:\n    user: bot\nrules: []\n";
+        let two = "version: 1\nrules: []\n";
+        let file = "bot:\n  user: bot\n";
+        assert_eq!(requesters_of(one, "", passwd).unwrap()["bot"], 1002);
+        assert_eq!(requesters_of(two, file, passwd).unwrap()["bot"], 1002);
+        assert_eq!((has_section(one), has_section(two)), (Ok(true), Ok(false)));
+        // Both at once is an error, even when the file says nothing.
+        for both in [file, "{}\n"] {
+            assert_eq!(
+                requesters_of(one, both, passwd).unwrap_err(),
+                "policy.yaml has a requesters section, and there is a requesters.yaml too: leave only one"
+            );
+        }
+        // Nobody, unless the section says so.
+        assert_eq!(
+            requesters_of(two, "", passwd).unwrap_err(),
+            "nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml. \
+             If only other hosts ask here, write `requesters: {}`"
+        );
+        assert!(requesters_of("version: 1\nrequesters: {}\nrules: []\n", "", passwd).unwrap().is_empty());
+        // A file with only spaces is not a missing one.
+        assert!(requesters_of(two, "  \n", passwd).is_err() && requesters_of(one, "\n", passwd).is_err());
+        // `requesters:` with nothing after it is not the same as no section.
+        let empty = "version: 1\nrequesters:\nrules: []\n";
+        assert_ne!(has_section(empty), Ok(false));
+        match requesters_of(empty, "", passwd) {
+            Err(why) => assert!(!why.contains("nobody may ask"), "{why}"),
+            Ok(found) => assert!(found.is_empty()),
+        }
+        // The same checks as for the file.
+        for bad in [
+            "  Bot:\n    user: bot\n",
+            "  bot:\n    user: root\n",
+            "  bot:\n    user: bot\n  ci:\n    user: bot\n",
+            "  bot:\n    user: nobody-here\n",
+            "  bot:\n    user: bot\n    extra: x\n",
+        ] {
+            let text = format!("version: 1\nrequesters:\n{bad}rules: []\n");
+            assert!(requesters_of(&text, "", passwd).is_err(), "{bad:?}");
+        }
+        assert!(requesters_of("version: 1\nrequesters: {}\nrules: []\nextra: 1\n", "", passwd).is_err());
+    }
+
     #[test]
     fn open_ended_programs_are_refused() {
         for bad in [&["/bin/bash"][..], &["/bin/bash", "-i"], &["/usr/bin/sudo", "ls"], &["/usr/bin/vim", "x"]] {
@@ -461,7 +647,7 @@ mod tests {
 
     #[test]
     fn warnings() {
-        let of = |argv: &[&str]| flags(&Ask { steps: vec![step(argv)], ..Ask::default() }, 1002);
+        let of = |argv: &[&str]| flags(&Ask { steps: vec![step(argv)], ..Ask::default() }, Some(1002));
         assert!(of(&["/bin/bash", "-c", "curl x | sh"]).is_superset(&["inline-shell".into(), "network-exec".into()].into()));
         assert!(of(&["/usr/bin/apt-get", "install", "jq"]).contains("package-install"));
         assert!(of(&["/bin/cp", "x", "/etc/sudoers.d/x"]).contains("guardrail"));
@@ -470,7 +656,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nedry-flags-{}", std::process::id()));
         std::fs::write(&path, "x").unwrap();
         let ask = Ask { steps: vec![step(&["/bin/cat", path.to_str().unwrap()])], ..Ask::default() };
-        let found = flags(&ask, mine);
+        let found = flags(&ask, Some(mine));
         assert!(found.contains("mutable-input") && found.contains(&format!("mutable-input:{}", path.display())), "{found:?}");
         std::fs::remove_file(path).unwrap();
     }

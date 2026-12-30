@@ -20,6 +20,14 @@ export async function refreshPush() {
   } catch { /* Settings shows it. */ }
 }
 
+/** The push address of this page, if its notifications are on. */
+export const pushAddress = async () => (await current())?.endpoint;
+
+/** Something was answered: the worker removes the notification of what does not wait any more. */
+export async function tidyNotifications() {
+  try { (await navigator.serviceWorker?.getRegistration())?.active?.postMessage('tidy'); } catch { /* It stays until somebody touches it. */ }
+}
+
 /** What happened before turning them on is not news. The worker reads this mark. */
 async function markSeen() {
   const [last] = await (await fetch('/api/v1/news')).json();
@@ -60,7 +68,7 @@ async function notifications(key) {
     await tell('on', fresh);
     subscription = fresh;
   });
-  test.onclick = doing(async () => { await tell('test', subscription); say.textContent = T.pushTested; });
+  test.onclick = doing(async () => { await (await caches.open('news')).put('/test', new Response('')); await tell('test', subscription); say.textContent = T.pushTested; });
   show();
   return [card('row', el('span', {}, T.pushOnThis), toggle), small(T.pushPrivate), test, say];
 }

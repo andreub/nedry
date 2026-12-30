@@ -5,6 +5,7 @@ mod approver;
 mod cli;
 mod config;
 mod daemon;
+mod far;
 mod git;
 mod help;
 mod hub;

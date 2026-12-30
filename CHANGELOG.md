@@ -2,6 +2,50 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## Next (not published yet)
+
+- **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
+
+## 0.4.0 (not published yet)
+
+### New
+
+- **Ask on one host for another**: `nedry run --on HOST`. Nobody needs SSH keys between them. The other host decides with its own policy, in a rule with `from`, and the exit code comes back, with the output: up to about 1 MiB, through the hub, which could read it. `return_output: false` in the rule keeps the output on its host. It goes on if the hub starts again in the middle.
+- **Update the hub from the phone**: `nedry-hub-update`, a script for its machine. If the new version does not work, the one before comes back by itself, with its data. The README says how to install it.
+- **Update a host from the phone**: `nedry-update`, which `nedry install` puts on each host. It goes back by itself too.
+- **One file for the policy**: the requesters (which Unix user is behind each name) can be a `requesters:` section of `policy.yaml`, so `requesters.yaml` is not needed. `nedry policy set` accepts either form, and a host with both the section and the file refuses everything until one of them goes.
+
+### Better
+
+- **A notification goes away when the request does not wait any more**: answered on another device, cancelled or expired. The iPhone does not allow a push that shows nothing, so for a moment it may say "Already handled", without a sound.
+
+To explore it: `demo/demo.sh tour 0.4`.
+
+### When you update
+
+- `nedry-update` comes with 0.4.0, so the update to 0.4.0 itself is still by hand.
+- `--on` needs 0.4.0 on the hub and on both hosts. The rest works with 0.2.0 or newer.
+- A policy with `from` is not valid for an older host, which then refuses everything: update the host before you write it.
+- Nothing has to be done for the two files: a host with `policy.yaml` and `requesters.yaml` keeps working, and `install` does not touch them. To change to one file, put the requesters in a `requesters:` section of `policy.yaml`, and remove `requesters.yaml`: `sudo nedry policy set DIR` does both at once, and shows that nobody gains or loses anything. An older `nedryd` does not understand the section, so update the host before you write it.
+- After updating the hub, open Nedry once on each device with notifications. Until then, they may say "There is something new" instead of which host asks.
+
+## 0.3.1 (2026-12-29)
+
+### New
+
+- [`llms.txt`](https://andreub.github.io/nedry/llms.txt) on the project page: give that address to your assistant, and it finds how to set up a hub and a host, and which steps are only for you.
+- **Public images**, so you do not have to build anything: `ghcr.io/andreub/nedry-hub` and `ghcr.io/andreub/nedry-host`, for amd64 and arm64. GitHub signs that this repository made them, and they carry the licences of the libraries inside. The host image has the example policy too, in `/my-host`.
+- The project page has a demonstration of changing the policy from the phone. In the one of approving, you hold the button for what runs as root, as in the real page.
+
+### Better
+
+- The button that you hold to approve does not move or get smaller under the finger. With large letters, or right after a tap that was too short, holding it could do nothing.
+- A hub that accepts a connection and never answers cannot hold a change of the policy for more than a few seconds.
+
+### When you update
+
+- It works with 0.2.0 and 0.3.0, hub or host. If yours is running well, there is no hurry.
+
 ## 0.3.0 (2026-12-29)
 
 To explore it: `demo/demo.sh tour 0.3`.
@@ -29,6 +73,7 @@ To explore it: `demo/demo.sh tour 0.3`.
 
 ### When you update
 
+- The name of a requester can have 32 letters at most.
 - A hub with 0.3.0 works with hosts with 0.2.0, and the other way round.
 - `nedry install` creates one more user without privileges, `nedry-ext`, which is the one that reads repositories.
 

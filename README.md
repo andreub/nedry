@@ -30,8 +30,9 @@ What makes it different from an "Approve" button in a chat:
 
 - [Roadmap](ROADMAP.md): what is done and what comes next.
 - [Technical design](docs/design.md). Short on time: sections 1 (summary), 4 (life of a request) and 10 (security).
+- For your assistant: [llms.txt](https://andreub.github.io/nedry/llms.txt) says where everything is, and which steps are only for you.
 
-To see which version is installed: `nedry version` on a host, and `docker exec nedry-hub nedry-hub version` for the hub. `nedry status` says if the two work together, and `nedry --help` lists every command.
+To see which version is installed: `nedry version` on a host, and `docker compose exec hub nedry-hub version` in the folder of its `compose.yaml`. `nedry status` says if the two work together, and `nedry --help` lists every command.
 
 ## Try it with your phone
 
@@ -39,7 +40,7 @@ Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificat
 
 ```bash
 demo/demo.sh tour      # about 5 minutes: it guides you step by step
-demo/demo.sh tour 0.3  # what is new in 0.3, step by step
+demo/demo.sh tour 0.4  # what is new in 0.4, step by step
 demo/demo.sh up        # update it later, keeping your hosts and passkeys
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
 demo/demo.sh down      # removes everything here, and says what to delete in Tailscale and on your phone
@@ -74,7 +75,11 @@ docker build -t nedry-browser -f browser.Dockerfile .
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test git -- --ignored --test-threads 1'
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test update --test git -- --ignored --test-threads 1'
+
+# The two images of a release, and updating a hub. They use the Docker of this machine, with names of their own
+./images-test.sh
+./update-test.sh
 ```
 
 The builds are kept in the Docker volume `nedry-target`. If you work in several checkouts (Git worktrees, for example), give each one its own volume, so that they do not wait for each other or reuse each other's builds:
@@ -108,27 +113,57 @@ git clone https://github.com/andreub/nedry && cd nedry/examples/hub
 mkdir data && sudo chown 65532 data
 docker compose up -d tailscale
 docker compose exec tailscale tailscale up --hostname=nedry --accept-dns=false   # prints a link: open it and allow the node
-docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # the ID of your phone goes in hub.yaml, in viewers
-docker compose up -d --build
+docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # each device has its ID above its name
+nano hub.yaml                 # the ID of your phone goes in viewers
+docker compose up -d
 ```
 
-The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration. Your tailnet must let the hosts reach it on port 443.
+The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration; after a change in `hub.yaml`, `docker compose restart hub`. Every host has to be in the same tailnet ([install Tailscale](https://tailscale.com/download/linux) on it, also on the machine of the hub if it is a host), and your tailnet must let them reach the hub on port 443.
+
+**To update the hub from the phone** (0.4.0), its machine has to be a host too ([below](#install-on-a-host)). The [script](examples/hub/nedry-hub-update) and its [settings](examples/hub/nedry-hub-update.conf) are in the same folder, `examples/hub`. Install them once:
+
+```bash
+sudo install -m 755 nedry-hub-update /usr/local/sbin/
+sudo install -m 600 nedry-hub-update.conf /etc/ && sudo nano /etc/nedry-hub-update.conf   # the folder of compose.yaml
+```
+
+Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is: the notes of each release have both commands ready to copy. The version stays in `.env`, as `NEDRY_HUB_IMAGE`, which wins over `compose.yaml`. Going back takes up to about four minutes. The output of the command says how it ended; if neither version works, repair it on that machine: `docker compose logs hub`.
 
 ## Install on a host
 
-It needs systemd, a C library as new as the one of Debian 13, and the hub running. There are no public images yet, so you build the program. Do it in a folder that no other user can write to, because root is going to run that file:
+It needs systemd, a C library as new as the one of Debian 13, Tailscale, Docker to get the program (or build it elsewhere and copy it), and the hub running. Use a folder that no other user can write to, because root is going to run that file:
 
 ```bash
-git clone https://github.com/andreub/nedry && cd nedry
-docker build --target host -t nedry-host .
-id=$(docker create nedry-host /nedry) && docker cp "$id":/nedry . && docker rm "$id"
-cp -r examples/host my-host   # what may be asked, and by whom: read both files and change them
-id bot                        # the user of requesters.yaml must exist already
+id=$(docker create ghcr.io/andreub/nedry-host:0.4.0 x)
+docker cp "$id":/nedry . && docker cp "$id":/my-host . && docker rm "$id"
+nano my-host/policy.yaml      # who may ask, and what for: read it and change it
+id bot                        # that user must exist already: sudo useradd --create-home --shell /bin/bash bot
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
 
+`--name` is how the hub and the other hosts will know this one, and `--hub` is the name of the hub, without `https://`.
+
 The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
+
+`sudo nedry verify` changes nothing, and you can run it as often as you want. It ends with an error if a line starts with `FAIL`. The usual ones:
+
+| It says | What to do |
+|---|---|
+| the hub has not accepted this host | `sudo nedry approver add admin`, scan the code and add it from the phone |
+| no passkey yet | The same: that also makes this host trust your passkey |
+| the user of a requester is in `docker`, or has `sudo` without a password | It is root without asking. Take it out (`sudo gpasswd -d bot docker`) and close its sessions |
+| the policy is not valid | It says the line. Until then, this host refuses everything |
+
+**To check that an image is the one that this repository made**, before you use it, with the [GitHub CLI](https://cli.github.com) signed in. It works for `nedry-hub` too:
+
+```bash
+image=ghcr.io/andreub/nedry-host:0.4.0
+docker pull $image
+gh attestation verify "oci://$(docker inspect --format '{{index .RepoDigests 0}}' $image)" -R andreub/nedry
+```
+
+To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.4.0 .` in a clone of the version (`git clone -b v0.4.0 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
 
 **Changing the policy from the phone** is off until you turn it on, on the host:
 
@@ -145,7 +180,7 @@ The installer shows a QR code: scan it with your phone and add the host with you
 
 After that, **Settings → the host → Policy** on the hub's page.
 
-`my-host/` has [`policy.yaml`](examples/host/policy.yaml), what each requester may ask for, and [`requesters.yaml`](examples/host/requesters.yaml), which Unix user is behind each name. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+`my-host/` has [`policy.yaml`](examples/host/policy.yaml): what each requester may ask for, and in its `requesters` section which Unix user is behind each name. An older host with a `requesters.yaml` next to it still works; a policy with the section must not have that file. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
 By hand, on the host:
 
@@ -172,6 +207,24 @@ sudo nedry key add bot github:example/web   # says where to register the key, wi
 nedry git setup                             # as the user of the requester: git pull works as always
 ```
 
+**To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
+
+```yaml
+  - id: bot-from-host-a
+    who: bot
+    from: host-a          # the --name of the other host
+    can: any
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+```
+
+`bot` is a requester of `host-a`: it needs no user here, and it does not go in the `requesters` of this host. If nobody on this host may ask, write `requesters: {}`; without that line the policy is not valid.
+
+Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. The phone shows both names, and the output comes back. The hub and both hosts need 0.4.0.
+
+**To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update 0.4.1`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). The first time, from 0.3.1 or older, install 0.4.0 by hand.
+
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 
 ```bash
@@ -188,7 +241,7 @@ For a second view of each pending request, add `view_dir: /run/nedry/view` to `n
 
 ## Publish a version
 
-Set `version` in `Cargo.toml` and the date in `CHANGELOG.md`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, and the section of the changelog as a release.
+Set `version` in `Cargo.toml` and in every command that names it (the test of the site finds them), and the date in `CHANGELOG.md`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, signed as made by it, and the section of the changelog as a release.
 
 To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
 drop-in, only in that container. A real amd64 host does not need it.

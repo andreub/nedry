@@ -1,5 +1,6 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
+mod asks;
 mod certificate;
 mod held;
 mod history;
@@ -128,6 +129,7 @@ struct Hub {
     pairings: pairings::Pairings,
     history: history::History,
     policies: policies::Policies,
+    asks: asks::Asks,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -151,12 +153,26 @@ impl Hub {
     }
 
     fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
-        entry.status.send_replace(Status { phase, exit });
+        self.set_from(entry, phase, exit, None);
+    }
+
+    /// `from` is the push address of the page that did it, if it said so.
+    fn set_from(&self, entry: &Entry, phase: Phase, exit: Option<i32>, from: Option<String>) {
+        let before = entry.status.send_replace(Status { phase, exit }).phase;
         self.refresh();
+        if let Some(push) = &self.push {
+            match (before, phase) {
+                (Phase::Pending, Phase::Pending) => {}
+                (Phase::Pending, _) => push.settled(from),
+                // The answer was lost on its way to the host, so it waits again, and its notification is gone.
+                (_, Phase::Pending) => push.wake(),
+                _ => {}
+            }
+        }
     }
 
     /// Hands an answer to the host. The request stays pending if the host is not connected.
-    fn answer(&self, id: &str, message: &HubMessage) -> StatusCode {
+    fn answer(&self, id: &str, message: &HubMessage, from: Option<String>) -> StatusCode {
         let mut requests = lock(&self.requests);
         let Some(entry) = requests.get_mut(id) else { return StatusCode::NOT_FOUND };
         if entry.phase() != Phase::Pending {
@@ -168,7 +184,7 @@ impl Hub {
         if !sent {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        self.set(entry, Phase::Answered, None);
+        self.set_from(entry, Phase::Answered, None, from);
         StatusCode::OK
     }
 }
@@ -280,9 +296,6 @@ async fn result(
     };
     match lock(&hub.requests).get_mut(&id) {
         Some(entry) if entry.host == host => {
-            if entry.summary.policy && outcome.state == Phase::Succeeded {
-                hub.policies.signed(&host, &entry.bytes);
-            }
             hub.set(entry, outcome.state, outcome.exit);
             StatusCode::OK
         }
@@ -300,6 +313,7 @@ async fn stream(
     let (host, known) = hub.host(&headers, peer).await?;
     if uri.query() == Some("started=true") {
         hub.host_started(&host);
+        hub.asks_without(&host);
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     lock(&hub.streams).insert(host.clone(), tx.clone());
@@ -358,12 +372,23 @@ async fn follow(State(hub): Shared, Path(id): Path<String>) -> Result<impl IntoR
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT)))
 }
 
-async fn assertion(State(hub): Shared, Path(id): Path<String>, Json(assertion): Json<Assertion>) -> StatusCode {
-    hub.answer(&id, &HubMessage::Assertion { id: id.clone(), assertion })
+/// The page that answers says its push address, to not get a push about it. Only a hint: with a false one, one device keeps
+/// an old notification.
+fn push_address(headers: &HeaderMap) -> Option<String> {
+    headers.get("nedry-push").and_then(|v| v.to_str().ok()).map(str::to_owned)
 }
 
-async fn deny(State(hub): Shared, Path(id): Path<String>) -> StatusCode {
-    hub.answer(&id, &HubMessage::Denied { id: id.clone() })
+async fn assertion(
+    State(hub): Shared,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(assertion): Json<Assertion>,
+) -> StatusCode {
+    hub.answer(&id, &HubMessage::Assertion { id: id.clone(), assertion }, push_address(&headers))
+}
+
+async fn deny(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap) -> StatusCode {
+    hub.answer(&id, &HubMessage::Denied { id: id.clone() }, push_address(&headers))
 }
 
 /// Accepts TLS connections. Each handshake has its own task, so a slow client does not stop the others.
@@ -446,6 +471,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
         policies: policies::Policies::load(config.data.as_deref()),
+        asks: asks::Asks::default(),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -456,6 +482,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(data) = &config.data {
         hosts::admin(hub.clone(), data)?;
     }
+    tokio::spawn(asks::keep_tidy(hub.clone()));
     let app = Router::new()
         .route("/api/v1/hosts/join", post(hosts::join))
         .route("/api/v1/requests", post(publish))
@@ -464,6 +491,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/requests/{id}/assertion", post(assertion))
         .route("/api/v1/requests/{id}/deny", post(deny))
         .route("/api/v1/stream", get(stream))
+        .route("/api/v1/asks", post(asks::ask))
+        .route("/api/v1/asks/{id}", get(asks::asked))
+        .route("/api/v1/asks/{id}/events", post(asks::tell))
+        .route("/api/v1/asks/{id}/events/{after}", get(asks::follow))
+        .route("/api/v1/asks/{id}/close", post(asks::close))
         .route("/api/v1/ping", post(ping))
         .route("/api/v1/passkeys", post(passkeys::add))
         .route("/api/v1/passkeys/remove", post(passkeys::remove))
@@ -487,7 +519,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/", get(list::home))
         .route("/api/v1/list/stream", get(list::follow))
         .route("/api/v1/push/{action}", post(list::push))
-        .route("/api/v1/pending", get(list::pending))
+        .route("/api/v1/waiting", get(list::waiting))
         .route("/api/v1/news", get(list::news))
         .route("/api/v1/joining", get(list::joining))
         .route("/settings", get(list::settings))

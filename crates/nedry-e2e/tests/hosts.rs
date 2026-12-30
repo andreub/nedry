@@ -38,7 +38,12 @@ fn with_new_host() -> World {
     let text = std::fs::read_to_string(to.join("nedryd.yaml")).unwrap().replace("host-a", "host-c");
     std::fs::write(to.join("nedryd.yaml"), text).unwrap();
     w.start_host("host-c");
-    wait_for("the new host asks", || admin(&w, 0, &["list"]).1.contains("waiting   host-c"));
+    let start = Instant::now();
+    while !admin(&w, 0, &["list"]).1.contains("waiting   host-c") {
+        let late = start.elapsed() > Duration::from_secs(8);
+        assert!(!late, "the new host does not ask: {}\n{}\nhub: {}", admin(&w, 0, &["list"]).1, w.log("host-c"), w.hub_log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
     w
 }
 

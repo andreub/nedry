@@ -30,7 +30,7 @@ pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
-pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_HEADER, Speaks, about};
+pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, Speaks, about};
 
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
@@ -108,6 +108,9 @@ pub struct Ask {
     /// Name of the user that runs it. Without it, root.
     #[serde(default)]
     pub run_as: Option<String>,
+    /// Name of another host, which decides and runs it. Without it, this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 /// To read a repository, which nobody has to approve if the policy allows it. After `Started`, everything that the CLI
@@ -183,8 +186,29 @@ pub struct AskFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Requester {
-    pub uid: u32,
+    /// Its account on this host. Nobody, if it asks from another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u32>,
     pub name: String,
+    /// The host where it asks, if it is not this one. Only the hub says so: this host cannot check it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl Requester {
+    pub fn local(uid: u32, name: String) -> Self {
+        Requester { uid: Some(uid), name, from: None }
+    }
+
+    /// `bot`, or `bot@host-a` if it asks from there.
+    pub fn label(&self) -> String {
+        label(&self.name, self.from.as_deref())
+    }
+}
+
+/// No name has an `@`, so a requester of another host is never taken for one of this host.
+pub fn label(name: &str, from: Option<&str>) -> String {
+    from.map_or_else(|| name.to_owned(), |host| format!("{name}@{host}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,6 +269,18 @@ impl PendingRequest {
 
 /// Checks limits and resolves programs. Run it before deciding flags or policy.
 pub fn check(mut ask: Ask) -> Result<Ask, String> {
+    check_shape(&ask)?;
+    for step in &mut ask.steps {
+        let Some(program) = step.argv.first_mut() else {
+            return Err("empty command".into());
+        };
+        *program = resolve(program, &step.cwd)?;
+    }
+    Ok(ask)
+}
+
+/// What can be checked on any host, without looking at its files.
+pub fn check_shape(ask: &Ask) -> Result<(), String> {
     if ask.steps.is_empty() || ask.steps.len() > MAX_STEPS {
         return Err(format!("a request needs between 1 and {MAX_STEPS} steps"));
     }
@@ -262,19 +298,18 @@ pub fn check(mut ask: Ask) -> Result<Ask, String> {
         return Err("environment value not allowed".into());
     }
     check_files(&ask.files)?;
-    for step in &mut ask.steps {
+    for step in &ask.steps {
         if step.argv.iter().any(|a| a.contains('\0')) || step.cwd.contains('\0') {
             return Err("NUL characters are not allowed".into());
         }
         if !clean_absolute(&step.cwd) {
             return Err("the working directory must be an absolute path without '..'".into());
         }
-        let Some(program) = step.argv.first_mut() else {
+        if step.argv.is_empty() {
             return Err("empty command".into());
-        };
-        *program = resolve(program, &step.cwd)?;
+        }
     }
-    Ok(ask)
+    Ok(())
 }
 
 fn clean_absolute(path: &str) -> bool {
@@ -603,6 +638,43 @@ pub enum HubMessage {
         policy: String,
         requesters: String,
     },
+    /// Somebody asks for something here from another host. The host fetches it, because a line of the stream is short.
+    Ask {
+        id: String,
+    },
+    /// Nobody waits for that one any more.
+    HangUp {
+        id: String,
+    },
+}
+
+/// A requester of the host that sends it asks for something on another host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarAsk {
+    /// Random, made by the host that asks.
+    pub id: String,
+    pub on: String,
+    pub who: String,
+    pub ask: Ask,
+}
+
+/// The same, as the other host gets it: the hub says where it comes from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarAsked {
+    pub from: String,
+    pub who: String,
+    pub ask: Ask,
+}
+
+/// What happens with it, on its way back. Sent again if the hub lost it, so `first` says where these go.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarEvents {
+    pub from: String,
+    pub first: usize,
+    pub events: Vec<CliEvent>,
 }
 
 /// The policy of a host, as it tells the hub: only to show it and to start the next one from it.

@@ -18,12 +18,14 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 
 In this order:
 
-1. **Ask from one host for another** (`nedry run --on`), so that nobody needs a laptop with SSH keys to update a server. [Design](docs/design.md#asking-for-another-host).
-2. **Update the hub that way**, with a fixed script on its host that goes back to the last version if the new hub does not answer.
-3. **`nedryd` updates itself** with an approved request. Today `nedry install` refuses while an approved command runs, and here that command is the update. [Design](docs/design.md#asking-for-another-host).
-4. **`git push` with approval** (phase 4).
+1. ✅ **Ask from one host for another** (`nedry run --on`), so that nobody needs a laptop with SSH keys to update a server. [Design](docs/design.md#asking-for-another-host).
+2. ✅ **Update the hub that way**, with a fixed script on its host that goes back to the last version if the new hub does not answer.
+3. ✅ **`nedryd` updates itself** with an approved request, and goes back if the new version does not work. [Design](docs/design.md#updating-a-host).
+4. **Read private GitHub repositories without asking**, only the ones in the policy (phase 4). It is written, in its own branch: it needs a trial with a real private repository.
+5. **`git push` with approval** (phase 4).
+6. ✅ **One file for the policy**: `requesters.yaml`, which only says which Unix user is behind each name, becomes a `requesters:` section of `policy.yaml`. Hosts with the two files keep working, `nedry policy set` accepts either form, and a host with both the section and the file refuses to load them instead of choosing one. `llms.txt` and the examples teach the new form.
 
-**Done when** the hub and a `nedryd` are updated with an approval from the phone, asked from another host, and a version that does not start is undone without anybody.
+**Done when** the hub and a `nedryd` are updated with an approval from the phone, asked from another host, a version that does not start is undone without anybody, a host with the two old files updates without touching them, and an assistant that only gets the address of `llms.txt` sets up a hub and a host, updates them, and explains what `nedry verify` says.
 
 ## 1. First version
 
@@ -81,7 +83,7 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 
 - [x] Several hosts with one hub and one list
 - [x] A second real host
-- [ ] A request from one host to another (`--on`). First in 0.4.0
+- [x] A request from one host to another (`--on`)
 - [ ] Named actions with checked parameters, such as `restart-service`
 - [x] The hub and the hosts know if their versions work together
 - [x] `nedry status`, and `nedry whoami` for a requester to see its own permissions

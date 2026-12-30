@@ -332,6 +332,10 @@ impl World {
         self.hosts[host].1.lock().unwrap().clone()
     }
 
+    pub fn hub_log(&self) -> String {
+        self.hub.as_ref().map_or_else(String::new, |hub| hub.1.lock().unwrap().clone())
+    }
+
     pub fn socket(&self, host: &str, who: &str) -> PathBuf {
         self.dir.join(format!("run-{host}/r/{who}.sock"))
     }
@@ -760,5 +764,13 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
+    }
+}
+
+pub fn soon(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }

@@ -8,6 +8,7 @@
 <title>Nedry: approve privileged commands from your phone</title>
 <meta name="description" content="Nedry is a prototype gatekeeper for privileged commands. A program without privileges asks, you read the exact command on your phone and approve it with your face or finger. Only then does the host run it, once.">
 <link rel="canonical" href="https://andreub.github.io/nedry/">
+<link rel="describedby" type="text/markdown" href="https://andreub.github.io/nedry/llms.txt">
 <link rel="alternate" hreflang="en" href="https://andreub.github.io/nedry/">
 <link rel="alternate" hreflang="es" href="https://andreub.github.io/nedry/es/">
 <link rel="alternate" hreflang="x-default" href="https://andreub.github.io/nedry/">
@@ -60,7 +61,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copy" data-done="copied">copy</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guided, about 5 minutes</span>
-</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.3  <span class="k"># what is new</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.4  <span class="k"># what is new</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># removes everything</span>
 </span></code></pre>
       </div>
@@ -68,20 +69,19 @@
 
     <div role="tabpanel" id="panel-install" aria-labelledby="tab-install" class="tabpanel">
       <h3 class="panel-title">install</h3>
-      <p>For a Linux host with systemd, and <a href="https://github.com/andreub/nedry#run-a-hub">a hub that is already running</a>. There are no public images yet, so you build the program. Use a folder that no other user can write to, because root runs that file.</p>
+      <p>For a Linux host with systemd, and <a href="https://github.com/andreub/nedry#run-a-hub">a hub that is already running</a>. Use a folder that no other user can write to, because root runs that file.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copy" data-done="copied">copy</button></div>
-        <pre tabindex="0"><code id="code-install"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
-</span><span class="ln"><span class="c">docker</span> build <span class="o">--target</span> host <span class="o">-t</span> nedry-host .
-</span><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create nedry-host /nedry<span class="s">)</span>
-</span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> rm <span class="s">"$id"</span>
-</span><span class="ln"><span class="c">cp</span> <span class="o">-r</span> examples/host my-host  <span class="k"># edit both files</span>
+        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.4.0 x<span class="s">)</span>
+</span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> cp <span class="s">"$id"</span>:/my-host .
+</span><span class="ln"><span class="c">docker</span> rm <span class="s">"$id"</span>
+</span><span class="ln"><span class="c">nano</span> my-host/policy.yaml  <span class="k"># who may ask, and what for</span>
 </span><span class="ln"><span class="c">sudo</span> ./nedry install <span class="o">--name</span> my-host <span class="o">\</span>
     <span class="o">--hub</span> nedry.example.com <span class="o">--config</span> my-host/
 </span><span class="ln"><span class="c">sudo</span> nedry verify
 </span></code></pre>
       </div>
-      <p><code>my-host/</code> has <code>policy.yaml</code>, what may be asked, and <code>requesters.yaml</code>, which Unix user asks. That user must exist already. Without them the host refuses everything. The <a href="https://github.com/andreub/nedry#readme">README</a> explains the rest.</p>
+      <p><code>my-host/</code> has <code>policy.yaml</code>: which Unix users may ask, and what for. Those users must exist already. Without it the host refuses everything. The <a href="https://github.com/andreub/nedry#install-on-a-host">README</a> explains how to check who made the image, how to build it yourself, and the rest.</p>
     </div>
   </div>
 
@@ -97,7 +97,7 @@
     <div class="nojs">
       <p>The simulation needs JavaScript. These are the three requests it plays:</p>
       <ul>
-        <li><code>nedry run --reason "config changed, reload the web service" -- systemctl restart web</code></li>
+        <li><code>nedry run --as www-data --reason "the new prices do not show yet" -- wp cache flush</code></li>
         <li><code>nedry run --reason "jq is needed by the backup script" -- apt-get install -y jq</code></li>
         <li><code>nedry run --reason "old data is not needed any more" -- rm -rf /var/lib/postgresql</code></li>
       </ul>
@@ -105,7 +105,7 @@
 
     <div class="sim" id="sim">
       <div role="tablist" aria-label="examples" class="tablist" id="sim-tabs">
-        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">restart a service</button>
+        <button type="button" role="tab" id="sim-tab-0" data-index="0" aria-controls="sim-panel" aria-selected="true" tabindex="0">clear a cache</button>
         <button type="button" role="tab" id="sim-tab-1" data-index="1" aria-controls="sim-panel" aria-selected="false" tabindex="-1">install a package</button>
         <button type="button" role="tab" id="sim-tab-2" data-index="2" aria-controls="sim-panel" aria-selected="false" tabindex="-1">remove data</button>
       </div>
@@ -135,7 +135,7 @@
             <button type="button" class="btn primary" id="btn-approve">approve</button>
             <button type="button" class="btn" id="btn-deny">deny</button>
           </div>
-          <p class="ph-note">In the real one, this asks for your face or finger.</p>
+          <p class="ph-note" id="ph-note"></p>
         </div>
       </div>
     </div>
@@ -240,6 +240,9 @@
   <div class="main">
     <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
 <span class="c">version</span><span class="o">:</span> 1
+<span class="c">requesters</span><span class="o">:</span>
+  <span class="c">bot</span><span class="o">:</span>
+    <span class="c">user</span><span class="o">:</span> bot
 <span class="c">rules</span><span class="o">:</span>
   <span class="k"># "bot": full use, always asking for what matters</span>
   - <span class="c">id</span><span class="o">:</span> bot-any
@@ -252,9 +255,43 @@
     <ul class="list">
       <li>The requester <code>bot</code> may ask for any command, but only to run as <code>root</code>.</li>
       <li>Every such request waits for an approval from <code>admin</code>, one of the approvers pinned on this host.</li>
+      <li><code>requesters</code> says which Unix user <code>bot</code> is.</li>
       <li>The first matching rule applies. Anything without a rule is refused at once.</li>
       <li>The policy comes before the person: an approver cannot approve something outside it.</li>
     </ul>
+    <h3 class="subhead" id="h-change">change it from the phone</h3>
+    <p>Pick a change. The host compares both policies and says what it means. The hub only carries it.</p>
+    <p class="nojs">With JavaScript, here you can try three changes and see what the host answers.</p>
+    <div class="sim" id="pol">
+      <div role="tablist" aria-label="changes" class="tablist" id="pol-tabs">
+        <button type="button" role="tab" id="pol-tab-0" data-index="0" aria-controls="pol-panel" aria-selected="true" tabindex="0">www-data instead of root</button>
+        <button type="button" role="tab" id="pol-tab-1" data-index="1" aria-controls="pol-panel" aria-selected="false" tabindex="-1">allow one more user</button>
+        <button type="button" role="tab" id="pol-tab-2" data-index="2" aria-controls="pol-panel" aria-selected="false" tabindex="-1">add another agent</button>
+      </div>
+      <div class="sim-grid" id="pol-panel" role="tabpanel" aria-label="change it from the phone">
+        <div class="side">
+          <div class="term" id="pol-term" tabindex="0" aria-label="the change, and what the agent may do"></div>
+          <p class="sim-status" id="pol-status" aria-live="polite"></p>
+          <button type="button" class="btn small" id="pol-replay">replay</button>
+        </div>
+        <div class="phone" id="pol-phone" data-state="pending">
+          <div class="ph-top">
+            <span class="ph-title">host-a</span>
+            <span class="state" id="pol-state">pending</span>
+          </div>
+          <p class="ph-head">it would allow</p>
+          <ul class="ph-list gain" id="pol-gains"></ul>
+          <p class="ph-head">it would take away</p>
+          <ul class="ph-list loss" id="pol-losses"></ul>
+          <div class="ph-actions">
+            <button type="button" class="btn primary" id="pol-approve">approve</button>
+            <button type="button" class="btn" id="pol-deny">deny</button>
+          </div>
+          <p class="ph-note">In the real one, you type the change in the settings, and this asks for your face or finger.</p>
+        </div>
+      </div>
+    </div>
+    <p>It is off until you turn it on, on each host. The host also shows the change on its own page, so that you can catch a hub that lies.</p>
   </div>
 </section>
 
@@ -272,12 +309,15 @@
       <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
       <li>The policy is changed from the phone, and signed. The hub cannot change it alone.</li>
       <li>An agent reads the private GitHub repositories that you choose without asking, and never has the key.</li>
+      <li>A request on one host can run on another one, with <code>--on</code>. Nobody needs SSH keys between them, and the other host decides with its own policy.</li>
+      <li>Hosts and the hub are updated with an approved request. If the new version does not work, the one before comes back.</li>
       <li><code>nedry lock</code> refuses everything at once.</li>
       <li><code>nedry skill</code> teaches Claude Code and other agents how to ask.</li>
     </ul>
     <h3 class="subhead">not yet</h3>
     <ul class="list">
       <li>A security audit by somebody else.</li>
+      <li>Reading private repositories without asking you.</li>
       <li>Pushing to git with your approval, with a key that only Nedry has.</li>
     </ul>
   </div>
@@ -287,9 +327,109 @@
 
 <footer class="site-foot wrap">
   <p>Free software, AGPL-3.0-or-later. Copyright (C) 2026 <a href="https://github.com/andreub">andreub</a>.</p>
-  <p class="foot-links"><a href="https://github.com/andreub/nedry">source code</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> <a href="https://github.com/andreub/nedry/blob/main/CHANGELOG.md">changelog</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licence</a></p>
+  <p class="foot-links"><a href="https://github.com/andreub/nedry">source code</a> <a href="https://github.com/andreub/nedry/blob/main/docs/design.md">design document</a> <a href="https://github.com/andreub/nedry/blob/main/CHANGELOG.md">changelog</a> <a href="https://github.com/andreub/nedry/blob/main/LICENSE">licence</a> <a href="llms.txt">llms.txt for AI assistants</a></p>
 </footer>
 
+<script type="application/json" id="pol-data">
+{
+ "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n",
+ "texts": {
+  "state": {
+   "pending": "pending",
+   "approved": "approved",
+   "denied": "denied"
+  },
+  "idle": "nothing changes until you answer on the phone.",
+  "approved": "signed. the host uses it now, without a restart.",
+  "denied": "denied. the host keeps the old one.",
+  "none": "nothing new.",
+  "noLoss": "nothing.",
+  "requester": "{name} has rules",
+  "run-as": "{requester} asks to run anything as {user}",
+  "approver": "{approver} approves what {requester} asks as {user}",
+  "account": "{requester} is the account {account}"
+ },
+ "scenarios": [
+  {
+   "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [www-data]\n    approval: required\n    approvers: [admin]\n",
+   "changes": [
+    {
+     "gain": true,
+     "kind": "run-as",
+     "requester": "bot",
+     "user": "www-data"
+    },
+    {
+     "gain": true,
+     "kind": "approver",
+     "requester": "bot",
+     "user": "www-data",
+     "approver": "admin"
+    },
+    {
+     "gain": false,
+     "kind": "run-as",
+     "requester": "bot",
+     "user": "root"
+    }
+   ],
+   "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
+   "after": "bot on host-a (uid 1002)\n  any command as www-data, if admin approves it"
+  },
+  {
+   "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n",
+   "changes": [
+    {
+     "gain": true,
+     "kind": "run-as",
+     "requester": "bot",
+     "user": "www-data"
+    },
+    {
+     "gain": true,
+     "kind": "approver",
+     "requester": "bot",
+     "user": "www-data",
+     "approver": "admin"
+    }
+   ],
+   "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
+   "after": "bot on host-a (uid 1002)\n  any command as root or www-data, if admin approves it"
+  },
+  {
+   "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\n  ci:\n    user: ci\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n  - id: ci-deploy\n    who: ci\n    can: any\n    run_as: [deploy]\n    approval: required\n    approvers: [admin]\n",
+   "changes": [
+    {
+     "gain": true,
+     "kind": "account",
+     "requester": "ci",
+     "account": "ci"
+    },
+    {
+     "gain": true,
+     "kind": "requester",
+     "name": "ci"
+    },
+    {
+     "gain": true,
+     "kind": "run-as",
+     "requester": "ci",
+     "user": "deploy"
+    },
+    {
+     "gain": true,
+     "kind": "approver",
+     "requester": "ci",
+     "user": "deploy",
+     "approver": "admin"
+    }
+   ],
+   "before": "nedry: this user may not ask here (it is not a requester in the policy of this host), or the service is stopped",
+   "after": "ci on host-a (uid 1003)\n  any command as deploy, if admin approves it"
+  }
+ ]
+}
+</script>
 <script type="application/json" id="sim-data">
 {
  "texts": {
@@ -305,18 +445,18 @@
   "exit": "exit code {c}.",
   "deniedMsg": "denied on the phone. nothing ran.",
   "expiredMsg": "expired after 5 minutes. nothing ran.",
-  "idle": "waiting for your answer on the phone."
+  "approve": "approve", "holdIt": "press and hold", "holdMore": "it runs as root: keep the button pressed for a second.", "letGo": "let go", "sure": "yes, approve", "again": "press again to approve it.", "noteRoot": "It runs as root, so a tap is not enough: hold the button for a second. In the real one, then it asks for your face or finger.", "noteOther": "It does not run as root, so a tap is enough. In the real one, then it asks for your face or finger.", "idle": "waiting for your answer on the phone."
  },
  "scenarios": [
   {
-   "reason": "config changed, reload the web service",
+   "reason": "the new prices do not show yet",
    "host": "web-1",
    "who": "bot",
-   "runAs": "root",
-   "argv": "systemctl restart web",
+   "runAs": "www-data",
+   "argv": "wp cache flush",
    "flags": "none",
    "code": "7c1e04a9",
-   "output": [],
+   "output": ["Success: The cache was flushed."],
    "exit": 0
   },
   {

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
-#   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, lock, GitHub without asking…
+#   demo/demo.sh tour 0.4       what is new in 0.4: ask on one host for another, updates that go back
+#   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, status, lock…
 #   demo/demo.sh up             only start or update it, keeping the hosts and the passkeys
 #   demo/demo.sh ask HOST CMD…  ask as the user "bot" on host-a or host-b
 #   demo/demo.sh new HOST       a new host, that you add from the phone with the passkey
@@ -14,22 +15,35 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
 run_host() {
   host=$1
-  old=; if docker inspect "nedry-demo-$host" >/dev/null 2>&1; then
-    old=nedry-demo-old; docker rm -f $old >/dev/null 2>&1 || true
-    docker stop -t 1 "nedry-demo-$host" >/dev/null; docker rename "nedry-demo-$host" $old
+  old=nedry-demo-old-$host
+  # One that never started has nothing to keep, and there is nothing to copy from it.
+  for c in "nedry-demo-$host" "$old"; do
+    case $(docker cp "$c:/etc/nedry" - 2>&1 >/dev/null) in *"Could not find the file"*) docker rm -f "$c" >/dev/null ;; esac
+  done
+  if docker inspect "$old" >/dev/null 2>&1; then
+    # An update that was cut: the old one still has the passkeys, and the new one has nothing yet.
+    docker rm -f "nedry-demo-$host" >/dev/null 2>&1 || true
+  elif docker inspect "nedry-demo-$host" >/dev/null 2>&1; then
+    docker stop -t 1 "nedry-demo-$host" >/dev/null; docker rename "nedry-demo-$host" "$old"
+  else
+    old=
   fi
   docker create --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -v nedry-demo-view:/view -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
     umask 077; mkdir -p /etc/nedry; cd /etc/nedry
     printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\npolicy: signed\nview_dir: /view/%s\nview_url: https://%s:8443/%s\n" "$HOST" "$NAME" "$NAME" "$HOST" "$NAME" "$HOST" > nedryd.yaml
     # The rest stays as it was when the demo is updated.
-    test -s policy.yaml || printf "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
-    test -s requesters.yaml || printf "bot:\n  user: bot\n" > requesters.yaml
+    test -s policy.yaml || printf "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
     test -s approvers.yaml || echo "{}" > approvers.yaml
     umask 022; exec nedry daemon' >/dev/null
   # Its passkeys, its policy and its token go to the new container.
-  [ -z "$old" ] || docker cp -q "$old:/etc/nedry" - | docker cp -q - "nedry-demo-$host:/etc"
+  if [ -n "$old" ]; then
+    kept=$(mktemp)
+    if docker cp -q "$old:/etc/nedry" - > "$kept" && docker cp -q - "nedry-demo-$host:/etc" < "$kept"; then rm -f "$kept"; else
+      rm -f "$kept"; echo "The passkeys of $host could not be copied. Nothing is lost: run it again."; exit 1
+    fi
+  fi
   docker start "nedry-demo-$host" >/dev/null
-  [ -z "$old" ] || docker rm -f $old >/dev/null
+  [ -z "$old" ] || docker rm -f "$old" >/dev/null
 }
 
 ready() {
@@ -157,7 +171,8 @@ telegram() {
 
 case "${1:-}" in
   tour)
-    [ "${2:-}" != 0.3 ] || { . demo/tour-0.3.sh; exit; }
+    # shellcheck disable=SC1090
+    case "${2:-}" in 0.3 | 0.4) . "demo/tour-$2.sh"; exit ;; esac
     start
     say "3/4  Your passkey"
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
@@ -172,7 +187,7 @@ case "${1:-}" in
     say "Your list of requests: https://$name"
     echo "For notifications: turn them on in the settings of that page. On an iPhone, first Share, Add to Home Screen, and open it from the icon."
     say "Try more, for example:"
-    echo "  demo/demo.sh tour 0.3"
+    echo "  demo/demo.sh tour 0.4"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
     echo "  demo/demo.sh down" ;;
   up) start; say "Ready: https://$name" ;;
@@ -189,5 +204,5 @@ case "${1:-}" in
     echo "  1. Delete the node nedry-demo in https://login.tailscale.com/admin/machines"
     echo "     It is signed out and cannot connect, but it stays in the list and keeps the name."
     echo "  2. Delete the passkey for nedry-demo from your phone." ;;
-  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

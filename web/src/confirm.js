@@ -29,9 +29,10 @@ export function choice() {
   return section(T.confirmTitle, el('div', { class: 'ways', role: 'radiogroup', 'aria-label': T.confirmTitle }, ...WAYS.map(option)), small(T.confirmWhat));
 }
 
-/** Calls `go` when the button was pressed in the chosen way. `say` tells the person what is missing. */
+/** Calls `go` when the button was pressed in the chosen way. `say` tells the person what is missing. It gives back what
+ *  stops it, for when the request got its answer in another way. */
 export function confirmed(button, how, say, go) {
-  if (how === 'once') { button.onclick = go; return; }
+  if (how === 'once') { button.onclick = go; return () => {}; }
   const name = el('span', {}, T.approve), hint = el('small', {}, how === 'hold' ? T.holdIt : T.pressTwice);
   button.replaceChildren(name, hint);
 
@@ -46,16 +47,23 @@ export function confirmed(button, how, say, go) {
     say(T.again);
     forget = setTimeout(calm, FORGET);
   };
-  if (how === 'twice') { button.onclick = twice; return; }
+  // Enter that is kept down sends more clicks: they are not a second press.
+  button.onkeydown = (e) => { if (e.repeat) e.preventDefault(); };
+  const stop = () => { if (first) calm(); };
+  if (how === 'twice') { button.onclick = twice; return stop; }
 
   // The browser only opens the passkey after a gesture has ended, so it is when the finger is lifted, and not at the second.
   let since = 0, full;
-  const release = () => { since = 0; clearTimeout(full); button.classList.remove('holding', 'full'); name.textContent = T.approve; hint.textContent = T.holdIt; };
+  const release = () => { since = 0; clearTimeout(full); button.classList.remove('holding', 'full'); name.textContent = T.approve; hint.textContent = T.holdIt; button.style.minHeight = ''; };
   button.classList.add('hold');
   button.onpointerdown = (e) => {
+    // The message below stays until the finger is lifted: without it the page is shorter, and the button may move.
     if (button.disabled || !e.isPrimary || e.button) return;
-    say('');
+    // If it is lifted outside, the button has to know too.
+    button.setPointerCapture(e.pointerId);
     since = performance.now();
+    // "Let go" is shorter: the button must not shrink away from the finger.
+    button.style.minHeight = `${button.offsetHeight}px`;
     button.classList.add('holding');
     full = setTimeout(() => { button.classList.add('full'); name.textContent = T.letGo; hint.textContent = ''; }, HOLD);
   };
@@ -71,4 +79,5 @@ export function confirmed(button, how, say, go) {
   button.oncontextmenu = (e) => e.preventDefault();
   // A keyboard, or a program for people who cannot see or hold, only sends a click: then it is twice.
   button.onclick = (e) => { if (e.detail === 0) twice(); };
+  return () => { stop(); release(); };
 }

@@ -1,0 +1,39 @@
+# Nedry
+
+> Nedry lets a person approve privileged commands from their phone. A program without privileges, such as an AI assistant, asks to run one exact command as root or as another user. The person sees it, approves it with a passkey, and only then the host runs it.
+
+Things to know before you help somebody with it:
+
+- **Hub**: one container with a web page, reached over Tailscale. It shows the requests and holds nothing that can approve one. One is enough for every host.
+- **Host**: a Linux server with systemd that runs `nedryd`. It checks the signature of the person and runs the command. Its policy says what each requester may ask for.
+- **Requester**: a Unix user without privileges that asks with `nedry run`. It must not have `sudo`, nor be in the `docker` group, because both are root without asking.
+- The order is: first the hub, then each host. When you update, too.
+- From 0.4.0 on, both can be updated with an approved request, and go back by themselves if the new version does not work: `nedry-hub-update` and `nedry-update`, in the README.
+- The images are `ghcr.io/andreub/nedry-hub:0.4.0` and `ghcr.io/andreub/nedry-host:0.4.0`, for amd64 and arm64. The README says how to check who made them, and how to build them instead.
+
+What only the person can do, so stop and ask them:
+
+- Sign the Tailscale node of the hub in, with the link that it prints.
+- Scan the QR code of `nedry install`, create the passkey and add the host, on their phone. Never open that link for them: whoever opens it can become an approver.
+- Decide the policy: who may ask, as which user, and who approves.
+
+If you run as a requester on a host that already has Nedry, you do not need this page: run `nedry skill show`. Do not try to change Nedry or its policy.
+
+## Set up
+
+- [README](https://raw.githubusercontent.com/andreub/nedry/main/README.md): "Run a hub" and "Install on a host" have every step, and "Try it with your phone" is a demo that installs nothing
+- [Compose file of the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/compose.yaml): the hub and its own Tailscale node
+- [Configuration of the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/hub.yaml): ready to copy, with the ID of the phone to fill in
+- [Script to update the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/nedry-hub-update) and [its settings](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/nedry-hub-update.conf): so that an approved request can change its version
+- [Policy of a host](https://raw.githubusercontent.com/andreub/nedry/main/examples/host/policy.yaml): ready to copy, with the requesters (which Unix user is behind each name)
+
+## Reference
+
+- [Changelog](https://raw.githubusercontent.com/andreub/nedry/main/CHANGELOG.md): what each version changes, and what to do when you update
+- [Guide for requesters](https://raw.githubusercontent.com/andreub/nedry/main/crates/nedry/src/skill.md): what `nedry skill` teaches an agent about asking and about a denial (the program fills in the words in braces)
+
+## Optional
+
+- [Technical design](https://raw.githubusercontent.com/andreub/nedry/main/docs/design.md): long; signatures, policy, threats and what is not built yet
+- [Roadmap](https://raw.githubusercontent.com/andreub/nedry/main/ROADMAP.md): what is done and what comes next
+- [Issues](https://github.com/andreub/nedry/issues): report a problem

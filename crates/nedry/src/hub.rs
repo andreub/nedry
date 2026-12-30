@@ -42,11 +42,10 @@ enum Report {
     PolicyRefused(PolicyRefused),
 }
 
-/// What the hub knows of this host, to say it again only when it changes.
+/// The passkeys that the hub knows of this host, to say them again only when they change.
 #[derive(Default)]
 struct Told {
     passkeys: Option<Vec<String>>,
-    policy: Option<ActivePolicy>,
 }
 
 #[derive(Clone)]
@@ -56,6 +55,8 @@ pub struct Hub {
     host: String,
     code: String,
     sending: Arc<Slot>,
+    /// The policy that the hub knows. Locked while it is read and sent, so an older one never arrives after a newer one.
+    policy: Arc<Mutex<Option<ActivePolicy>>>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
@@ -65,7 +66,16 @@ pub struct Hub {
 impl Hub {
     pub fn new(client: Client, host: String, code: String) -> Self {
         let (reports, queue) = channel::<Report>();
-        let hub = Hub { client, host, code, sending: Arc::default(), waiting: Arc::default(), reports, link: Arc::default() };
+        let hub = Hub {
+            client,
+            host,
+            code,
+            sending: Arc::default(),
+            policy: Arc::default(),
+            waiting: Arc::default(),
+            reports,
+            link: Arc::default(),
+        };
         let sender = hub.client.clone();
         // Reports have their own connection and order, so no command waits for them.
         std::thread::spawn(move || {
@@ -187,23 +197,62 @@ impl Hub {
         }
     }
 
-    /// Which passkeys this host trusts and what policy it has, when it changes: also from the terminal. A hub that is
-    /// older does not mind.
+    /// Which passkeys this host trusts and what policy it has, when it changes: also from the terminal. What the hub did
+    /// not take is said again with the next heartbeat, and it is not an error: a hub that is older does not know it.
     fn tell(&self, trusted: &Trusted, daemon: &Daemon, told: &mut Told) -> Result<()> {
-        let send = |path: &str, body: serde_json::Result<Vec<u8>>| {
-            post(&self.client, &self.sending, path, &[], &body.map_err(Error::other)?).map(drop)
-        };
         let passkeys = trusted.ids().ok();
-        if passkeys.is_some() && told.passkeys != passkeys {
-            send("/api/v1/passkeys/held", serde_json::to_vec(&passkeys))?;
+        if passkeys.is_some() && told.passkeys != passkeys && self.takes("/api/v1/passkeys/held", &passkeys)? {
             told.passkeys = passkeys;
         }
-        let policy = signed::active(&daemon.dir, daemon.config.policy);
-        if policy.is_some() && told.policy != policy {
-            send("/api/v1/policies/active", serde_json::to_vec(&policy))?;
-            told.policy = policy;
+        self.tell_policy(daemon).map(drop)
+    }
+
+    /// Through the connection that is always open.
+    pub fn post_now(&self, path: &str, body: &[u8]) -> Result<u16> {
+        post(&self.client, &self.sending, path, &[], body)
+    }
+
+    /// Through one of whoever calls.
+    pub fn post_on(&self, slot: &mut Option<Connection>, path: &str, body: &[u8]) -> Result<u16> {
+        self.client.send_reusing(slot, Duration::from_secs(10), "POST", path, &[], body, MAX_ANSWER).map(|a| a.status)
+    }
+
+    pub fn get_now(&self, path: &str) -> Result<(u16, Vec<u8>)> {
+        let mut slot = lock(&self.sending);
+        // Room for what the hub adds.
+        let max = nedry_core::MAX_MESSAGE_BYTES.saturating_add(1024);
+        self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
+    }
+
+    /// Reads the lines of a stream until `each` has an end or the connection is lost. The status, and that end.
+    pub fn follow<T>(&self, path: &str, mut each: impl FnMut(&str) -> Option<T>) -> Result<(u16, Option<T>)> {
+        let (head, mut stream) = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
+        while head.status == 200
+            && let Ok(line) = stream.read_line()
+        {
+            if let Some(end) = each(&line) {
+                return Ok((200, Some(end)));
+            }
         }
-        Ok(())
+        Ok((head.status, None))
+    }
+
+    fn takes(&self, path: &str, what: &impl serde::Serialize) -> Result<bool> {
+        let body = serde_json::to_vec(what).map_err(Error::other)?;
+        Ok(post(&self.client, &self.sending, path, &[], &body)? == 200)
+    }
+
+    /// Whether the hub knows the policy of now.
+    pub fn tell_policy(&self, daemon: &Daemon) -> Result<bool> {
+        let mut told = lock(&self.policy);
+        let policy = signed::active(&daemon.dir, daemon.config.policy);
+        if policy.is_some() && *told != policy {
+            if !self.takes("/api/v1/policies/active", &policy)? {
+                return Ok(false);
+            }
+            *told = policy;
+        }
+        Ok(true)
     }
 
     /// Whether the stream is open, and this host and the hub speak the same.
@@ -236,6 +285,7 @@ impl Hub {
             self.send_request(&waiting)?;
         }
         let mut told = Told::default();
+        *lock(&self.policy) = None;
         self.tell(trusted, daemon, &mut told)?;
         while let Ok(line) = stream.read_line() {
             if line.is_empty() {
@@ -270,6 +320,14 @@ impl Hub {
                 }
                 Ok(HubMessage::Propose { id, policy, requesters }) => {
                     daemon.propose(Proposal { id, policy, requesters });
+                    continue;
+                }
+                Ok(HubMessage::Ask { id }) => {
+                    daemon.far_asked(id);
+                    continue;
+                }
+                Ok(HubMessage::HangUp { id }) => {
+                    daemon.far_hung_up(&id);
                     continue;
                 }
                 Err(_) => continue,

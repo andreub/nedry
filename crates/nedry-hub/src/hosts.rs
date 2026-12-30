@@ -88,6 +88,15 @@ impl Hosts {
         lock(&self.known).get(name) == Some(wanted)
     }
 
+    pub fn knows(&self, name: &str) -> bool {
+        lock(&self.known).contains_key(name)
+    }
+
+    /// What that host speaks, if it has called since the hub started.
+    pub fn protocol(&self, name: &str) -> Option<u32> {
+        lock(&self.speaks).get(name).map(|s| s.protocol)
+    }
+
     fn accept(&self, name: &str, code: &str) -> Result<String, String> {
         let plain = |s: &str| s.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_lowercase();
         let mut waiting = lock(&self.waiting);
@@ -244,6 +253,7 @@ impl Hub {
         self.removals.without(name);
         self.held.without(name);
         self.policies.without(name);
+        self.asks_without(name);
         self.hosts.removed.notify_waiters();
         self.note(What::HostRemoved, name, from);
         Ok(done)

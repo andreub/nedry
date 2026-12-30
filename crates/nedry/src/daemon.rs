@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,7 @@ use nedry_policy::{Decision, Policy, can_enter, flags, refused_program};
 
 use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
+use crate::far::{Far, Outbox};
 use crate::hub::{Answer, Hub};
 use crate::keys;
 use crate::limiter::{Limiter, lock};
@@ -43,12 +44,14 @@ pub struct Daemon {
     notifier: Notifier,
     limiter: Limiter,
     pub view: View,
-    /// Taken to write when the policy and the requesters change, which are two files.
+    /// Taken to write when the policy changes: its requesters may be a second file.
     pub rules: RwLock<()>,
     /// A new policy waits for an answer.
     pub proposing: AtomicBool,
     sockets: Mutex<BTreeMap<String, Socket>>,
     reading: Mutex<BTreeMap<String, usize>>,
+    /// What other hosts ask for here.
+    pub far: Far,
 }
 
 struct Socket {
@@ -80,15 +83,18 @@ impl Drop for Reading<'_> {
 }
 
 /// A finished request: exit code for the CLI, and why it did not run.
-type Stop = (i32, String);
+pub type Stop = (i32, String);
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// One JSON line per event, for the journal.
-fn audit(event: &str, host: &str, who: &Requester, detail: serde_json::Value) {
-    eprintln!("{}", serde_json::json!({ "audit": event, "host": host, "requester": who.name, "uid": who.uid, "detail": detail }));
+pub fn audit(event: &str, host: &str, who: &Requester, detail: serde_json::Value) {
+    eprintln!(
+        "{}",
+        serde_json::json!({ "audit": event, "host": host, "requester": who.label(), "uid": who.uid, "detail": detail })
+    );
 }
 
 pub fn main(dir: &str) -> i32 {
@@ -113,7 +119,10 @@ fn start(dir: &Path) -> Result<(), String> {
     }
     let signed = config.signed_view()?.is_some();
     // If it was cut in the middle of a change.
-    config::finish_policy(dir)?;
+    {
+        let _lock = config::lock_keys(dir)?;
+        config::finish_policy(dir)?;
+    }
     // A broken file stops the start, instead of the first request.
     config::policy(dir)?;
     config::approvers(dir)?;
@@ -143,6 +152,7 @@ fn start(dir: &Path) -> Result<(), String> {
         proposing: AtomicBool::default(),
         sockets: Mutex::default(),
         reading: Mutex::default(),
+        far: Far::default(),
     });
     daemon.open_sockets(requesters)?;
     let socket = listen(&run_dir.join("root.sock"), 0).map_err(|e| format!("socket of root: {e}"))?;
@@ -172,18 +182,46 @@ fn listen(path: &Path, uid: u32) -> std::io::Result<UnixListener> {
     Ok(listener)
 }
 
-struct Cli(Mutex<Option<UnixStream>>);
+/// Where a request tells what happens to it.
+pub enum Out {
+    /// The CLI, on this host.
+    Cli(Mutex<Option<UnixStream>>),
+    /// Another host.
+    Far(Arc<Outbox>),
+}
 
-impl Cli {
+impl Out {
     /// After the first failure (the CLI left, or does not read) the rest is dropped.
-    fn send(&self, event: &CliEvent) {
-        let mut slot = lock(&self.0);
+    pub fn send(&self, event: &CliEvent) {
+        let slot = match self {
+            Out::Cli(slot) => slot,
+            Out::Far(outbox) => return outbox.send(event),
+        };
+        let mut slot = lock(slot);
         if let (Some(stream), Ok(mut line)) = (slot.as_mut(), serde_json::to_vec(event)) {
             line.push(b'\n');
             if stream.write_all(&line).is_err() {
                 *slot = None;
             }
         }
+    }
+
+    /// Says when nobody waits for the result any more: the CLI closed its side, or the other host did.
+    fn when_gone(&self, tell: Sender<Answer>) {
+        let slot = match self {
+            Out::Cli(slot) => slot,
+            Out::Far(outbox) => return outbox.when_gone(tell),
+        };
+        let reader = lock(slot).as_ref().map(UnixStream::try_clone);
+        let Some(Ok(mut reader)) = reader else {
+            let _ = tell.send(Answer::Cancelled);
+            return;
+        };
+        let _ = reader.set_read_timeout(None);
+        std::thread::spawn(move || {
+            let _ = reader.read(&mut [0u8; 1]);
+            let _ = tell.send(Answer::Cancelled);
+        });
     }
 }
 
@@ -210,7 +248,7 @@ impl Daemon {
             let closed = Arc::new(AtomicBool::default());
             sockets.insert(name.clone(), Socket { uid, closed: closed.clone() });
             let daemon = self.clone();
-            std::thread::spawn(move || daemon.accept(&listener, &Requester { uid, name }, &closed));
+            std::thread::spawn(move || daemon.accept(&listener, &Requester::local(uid, name), &closed));
         }
         Ok(())
     }
@@ -222,7 +260,7 @@ impl Daemon {
                 return;
             }
             // The socket is only readable by that user, and the kernel must say the same.
-            let same_user = rustix::net::sockopt::socket_peercred(&stream).is_ok_and(|c| c.uid.as_raw() == who.uid);
+            let same_user = rustix::net::sockopt::socket_peercred(&stream).is_ok_and(|c| Some(c.uid.as_raw()) == who.uid);
             if !same_user || open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                 continue;
             }
@@ -239,28 +277,41 @@ impl Daemon {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let Ok(writer) = stream.try_clone() else { return };
-        let cli = Arc::new(Cli(Mutex::new(Some(writer))));
+        let cli = Arc::new(Out::Cli(Mutex::new(Some(writer))));
         let result = self.handle(&stream, &cli, who);
-        match result {
-            Ok(exit) => cli.send(&CliEvent::Done { exit }),
-            Err((exit, why)) => {
-                audit("refused", &self.config.host, who, serde_json::json!({ "exit": exit, "why": why }));
-                cli.send(&CliEvent::Refused { exit, why });
-            }
-        }
+        cli.send(&self.ended(who, result));
         let _ = stream.shutdown(Shutdown::Both);
     }
 
-    /// Follows the changes that root makes in `requesters.yaml` by hand or with `nedry policy set`.
+    /// The last thing that whoever asked hears.
+    pub fn ended(&self, who: &Requester, result: Result<i32, Stop>) -> CliEvent {
+        match result {
+            Ok(exit) => CliEvent::Done { exit },
+            Err((exit, why)) => {
+                audit("refused", &self.config.host, who, serde_json::json!({ "exit": exit, "why": why }));
+                CliEvent::Refused { exit, why }
+            }
+        }
+    }
+
+    /// Follows the changes that root makes in the policy or in `requesters.yaml`, by hand or with `nedry policy set`, and ends
+    /// a change that could not be written whole.
     fn follow_requesters(self: &Arc<Self>) {
         let mut last = String::new();
         loop {
             std::thread::sleep(Duration::from_secs(2));
-            let done = {
+            let half_done = config::lock_shared(&self.dir).and_then(|_lock| config::policy_texts(&self.dir)).is_err();
+            let ended = if half_done {
+                let _writing = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+                config::lock_keys(&self.dir).and_then(|_lock| config::finish_policy(&self.dir))
+            } else {
+                Ok(())
+            };
+            let done = ended.and_then(|()| {
                 let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
                 config::lock_shared(&self.dir)
                     .and_then(|_lock| config::requesters(&self.dir).and_then(|wanted| self.open_sockets(wanted)))
-            };
+            });
             // The same error is written once. Until it is good again, `policy_for` refuses everybody.
             let error = done.err().unwrap_or_default();
             if error != last && !error.is_empty() {
@@ -271,17 +322,20 @@ impl Daemon {
     }
 
     /// Nothing if it is locked. The policy, if that account is still the one of that requester: a request may have been waiting since before a change.
-    fn policy_for(&self, who: &Requester) -> Result<Policy, String> {
+    pub fn policy_for(&self, who: &Requester) -> Result<Policy, String> {
         let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
         let _lock = config::lock_shared(&self.dir)?;
+        // The lock of `bot` is also for a `bot` of another host.
         config::not_locked(&self.dir, Some(&who.name))?;
-        if config::requesters(&self.dir)?.get(&who.name) != Some(&who.uid) {
+        config::not_locked(&self.dir, Some(&who.label()))?;
+        // One of another host has no account here, and only the rules for that host.
+        if who.from.is_none() && config::requesters(&self.dir)?.get(&who.name).copied() != who.uid {
             return Err("this account is not that requester any more".into());
         }
         config::policy(&self.dir)
     }
 
-    fn handle(&self, stream: &UnixStream, cli: &Arc<Cli>, who: &Requester) -> Result<i32, Stop> {
+    fn handle(&self, stream: &UnixStream, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
         if let Ok(read) = serde_json::from_str(&line) {
@@ -292,11 +346,19 @@ impl Daemon {
             return Ok(0);
         }
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
+        if ask.on.is_some() {
+            return self.ask_another(stream, cli, who, ask);
+        }
+        self.process(ask, cli, who)
+    }
 
+    /// From a request to its exit code, wherever it comes from.
+    pub fn process(&self, ask: Ask, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
+        let refuse = |why: String| (EXIT_REFUSED, why);
         // Policy first: what it does not allow never reaches the hub or the phone.
         let policy = self.policy_for(who).map_err(refuse)?;
         let run_as = ask.run_as.clone().unwrap_or_else(|| "root".into());
-        let Decision::Required { rule, approvers } = policy.decide(&who.name, &run_as) else {
+        let Decision::Required { rule, approvers, .. } = policy.decide(who, &run_as) else {
             return Err(refuse(format!("the policy does not allow it as {}", run_as.escape_debug())));
         };
         let user = config::account(&run_as).map_err(refuse)?;
@@ -313,8 +375,10 @@ impl Daemon {
             return Err(refuse("no approver has a passkey on this host yet".into()));
         }
         let limits = self.config.limits;
-        let slot = self.limiter.begin(&who.name, &limits, Instant::now()).map_err(refuse)?;
-        let flags = flags(&ask, who.uid);
+        let slot = self.limiter.begin(&who.label(), &limits, Instant::now()).map_err(refuse)?;
+        // An agent with the same name here is probably the same one.
+        let uid = who.uid.or_else(|| config::requesters(&self.dir).ok()?.get(&who.name).copied());
+        let flags = flags(&ask, uid);
         let facts = HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now() };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
@@ -332,13 +396,13 @@ impl Daemon {
 
         // The second view exists while the request waits, and is gone as soon as it is answered.
         let shown = self.view.show(&pending, &event.code);
-        let answer = self.wait_answer(stream, cli, &pending, &credentials, &event);
+        let answer = self.wait_answer(cli, &pending, &credentials, &event);
         self.hub.forget(&id);
         drop(shown);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
         drop(slot);
-        let job = match authorized {
-            Ok(job) => job,
+        let (job, return_output) = match authorized {
+            Ok(both) => both,
             Err((exit, why)) => {
                 let (state, kind) = match exit {
                     EXIT_DENIED if why == CANCELLED => ("cancelled", EventKind::Denied),
@@ -361,6 +425,9 @@ impl Daemon {
             serde_json::json!({ "id": id, "by": job.by(), "as": job.request().run_as, "steps": job.request().steps }),
         );
         cli.send(&CliEvent::Started);
+        if let (Out::Far(outbox), false) = (cli.as_ref(), return_output) {
+            outbox.without_output();
+        }
         self.hub.report(&id, "running", None);
         tell(EventKind::Running);
         let jobs = Path::new(&self.config.run_dir).join("jobs");
@@ -386,7 +453,7 @@ impl Daemon {
         let rules = config::lock_shared(&self.dir).and_then(|_lock| {
             report.locked = config::not_locked(&self.dir, who.map(|w| w.name.as_str())).err();
             if let Some(who) = who
-                && config::requesters(&self.dir)?.get(&who.name) != Some(&who.uid)
+                && config::requesters(&self.dir)?.get(&who.name).copied() != who.uid
             {
                 return Err("this account is not that requester any more".into());
             }
@@ -398,6 +465,7 @@ impl Daemon {
             (Err(e), _) => report.policy_error = Some(e),
         }
         for (bytes, policy) in self.hub.waiting() {
+            let mut mine = who.is_none();
             let one = if policy {
                 serde_json::from_slice::<PolicyChange>(&bytes).map(|c| WaitingReport {
                     requester: None,
@@ -406,12 +474,15 @@ impl Daemon {
                 })
             } else {
                 serde_json::from_slice::<Request>(&bytes).map(|r| WaitingReport {
-                    requester: Some(r.requester.name),
+                    requester: {
+                        mine |= who == Some(&r.requester);
+                        Some(r.requester.label())
+                    },
                     code: code(&bytes),
                     expires_at: r.expires_at,
                 })
             };
-            report.waiting.extend(one.ok().filter(|w| who.is_none_or(|who| w.requester.as_ref() == Some(&who.name))));
+            report.waiting.extend(one.ok().filter(|_| mine));
         }
         report.waiting.sort_by_key(|w| w.expires_at);
         report
@@ -436,7 +507,7 @@ impl Daemon {
 
     /// Reads a repository for a requester. Nobody is asked, so the policy and the lock are all there is, and the key can
     /// only read.
-    fn read(&self, stream: &UnixStream, cli: &Arc<Cli>, who: &Requester, ask: &AskRead) -> Result<i32, Stop> {
+    fn read(&self, stream: &UnixStream, cli: &Arc<Out>, who: &Requester, ask: &AskRead) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let repo = &ask.git_read;
         let allowed = self.policy_for(who).map_err(refuse)?.read(&who.name, repo);
@@ -469,8 +540,7 @@ impl Daemon {
 
     fn wait_answer(
         &self,
-        stream: &UnixStream,
-        cli: &Arc<Cli>,
+        cli: &Arc<Out>,
         pending: &PendingRequest,
         credentials: &[String],
         event: &Event,
@@ -484,14 +554,7 @@ impl Daemon {
         let to = cli.clone();
         self.notifier.send(event.clone(), move |r| to.send(&CliEvent::Notified { channel: r.channel, ok: r.ok }));
 
-        // Ends when the CLI closes its side: nobody waits for the result any more.
-        if let Ok(mut reader) = stream.try_clone() {
-            let _ = reader.set_read_timeout(None);
-            std::thread::spawn(move || {
-                let _ = reader.read(&mut [0u8; 1]);
-                let _ = tx.send(Answer::Cancelled);
-            });
-        }
+        cli.when_gone(tx);
         let left = Duration::from_secs(request.expires_at.saturating_sub(now()));
         rx.recv_timeout(left).map_err(|e| match e {
             RecvTimeoutError::Timeout => (EXIT_EXPIRED, "nobody answered in time".to_owned()),
@@ -499,19 +562,20 @@ impl Daemon {
         })
     }
 
-    /// Checks the answer against the files in force now, not those of when it was asked.
-    fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<AuthorizedRequest, Stop> {
+    /// Checks the answer against the files in force now, not those of when it was asked. Also says if the output may go
+    /// back to another host.
+    fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<(AuthorizedRequest, bool), Stop> {
         let assertion = match answer {
             Answer::Assertion(a) => a,
             Answer::Cancelled => return Err((EXIT_DENIED, CANCELLED.into())),
             Answer::Denied => {
-                self.limiter.denied(&who.name, &self.config.limits, Instant::now());
+                self.limiter.denied(&who.label(), &self.config.limits, Instant::now());
                 return Err((EXIT_DENIED, "denied".into()));
             }
         };
         let unavailable = |e| (EXIT_UNAVAILABLE, e);
-        let Decision::Required { rule, approvers } =
-            self.policy_for(who).map_err(unavailable)?.decide(&who.name, &pending.request().run_as)
+        let Decision::Required { rule, approvers, return_output } =
+            self.policy_for(who).map_err(unavailable)?.decide(who, &pending.request().run_as)
         else {
             return Err((EXIT_REFUSED, "the policy does not allow it any more".into()));
         };
@@ -523,8 +587,8 @@ impl Daemon {
         let id = pending.request().id.clone();
         match authorize(pending, &assertion, &site, &pinned, &approvers, now()) {
             Ok(job) => {
-                self.limiter.approved(&who.name);
-                Ok(job)
+                self.limiter.approved(&who.label());
+                Ok((job, return_output))
             }
             Err(reject) => {
                 audit(

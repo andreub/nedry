@@ -1,8 +1,13 @@
 # What each requester may ask for. Without a rule, everything is refused.
 version: 1
+# Which Unix user is behind each name. The user must exist before you install:
+#   sudo useradd --create-home --shell /bin/bash bot
+requesters:
+  bot:
+    user: bot
 rules:
   - id: bot-any
-    who: bot              # a name of requesters.yaml
+    who: bot              # a name of requesters
     can: any              # any command, always with approval
     run_as: [root]
     approval: required

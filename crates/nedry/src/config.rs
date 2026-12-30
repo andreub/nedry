@@ -7,7 +7,7 @@ use std::path::Path;
 
 use nedry_approval::PinnedKey;
 use nedry_core::unb64;
-use nedry_policy::{Account, Policy, parse_requesters};
+use nedry_policy::{Account, Policy, requesters_of};
 use serde::Deserialize;
 
 const MAX_CONFIG: u64 = 1024 * 1024;
@@ -36,7 +36,7 @@ pub struct Config {
     /// Address where the phone finds those pages, without the last `/`.
     #[serde(default)]
     pub view_url: Option<String>,
-    /// Who changes `policy.yaml` and `requesters.yaml`.
+    /// Who changes the policy: `policy.yaml`, and `requesters.yaml` if the policy has no requesters section.
     #[serde(default)]
     pub policy: PolicySource,
     #[serde(default)]
@@ -169,24 +169,66 @@ pub fn token_hash(dir: &Path) -> Result<String, String> {
 }
 
 pub fn policy(dir: &Path) -> Result<Policy, String> {
+    whole(dir)?;
     Policy::parse(&read_private(&dir.join("policy.yaml"))?).map_err(|e| format!("policy.yaml: {e}"))
 }
 
-/// The text of `policy.yaml` and `requesters.yaml`.
+/// The text of `policy.yaml`, and of `requesters.yaml`, which is empty when that file does not exist.
 pub fn policy_texts(dir: &Path) -> Result<(String, String), String> {
-    Ok((read_private(&dir.join("policy.yaml"))?, read_private(&dir.join("requesters.yaml"))?))
+    whole(dir)?;
+    Ok((read_private(&dir.join("policy.yaml"))?, requesters_file(dir)?))
+}
+
+/// Empty when there is no such file. A file with only spaces is an error, not a missing file.
+fn requesters_file(dir: &Path) -> Result<String, String> {
+    let path = dir.join("requesters.yaml");
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => {
+            let text = read_private(&path)?;
+            if text.trim().is_empty() {
+                return Err(format!("{}: it has only spaces: delete it, or write the requesters in policy.yaml", path.display()));
+            }
+            Ok(text)
+        }
+    }
 }
 
 const NEXT_POLICY: &str = "policy.next";
 
-/// Replaces both files. They are two, so the whole change is written down first: after a cut, `finish_policy` ends it, and
-/// a host never stays with one file of each.
-pub fn write_policy(dir: &Path, policy: &str, requesters: &str) -> Result<(), String> {
-    let both = serde_json::to_string(&(policy, requesters)).map_err(|e| e.to_string())?;
-    replace(&dir.join(NEXT_POLICY), &both)?;
-    finish_policy(dir)
+/// While a change is half done, the files of the policy may not belong together: nobody uses them.
+fn whole(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir.join(NEXT_POLICY)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(format!("a change of the policy is half done ({NEXT_POLICY}), and nedryd is trying to end it")),
+    }
 }
 
+/// Replaces the policy. It can be two files, so the whole change is written down first: after a cut, `finish_policy` ends it,
+/// and a host never uses one file of each. If it fails, the old ones stay. The caller has `lock_keys`.
+pub fn write_policy(dir: &Path, policy: &str, requesters: &str) -> Result<(), String> {
+    let old = policy_texts(dir)?;
+    let both = serde_json::to_string(&(policy, requesters)).map_err(|e| e.to_string())?;
+    replace(&dir.join(NEXT_POLICY), &both)?;
+    finish_policy(dir).map_err(|why| {
+        let back = |name: &str, text: &str| {
+            let path = dir.join(name);
+            if read_private(&path)? == text { Ok(()) } else { replace(&path, text) }
+        };
+        let undone = back("policy.yaml", &old.0)
+            .and_then(|()| match requesters_file(dir) {
+                Ok(now) if now == old.1 => Ok(()),
+                _ => set_requesters(dir, &old.1),
+            })
+            .and_then(|()| std::fs::remove_file(dir.join(NEXT_POLICY)).map_err(|e| e.to_string()));
+        match undone {
+            Ok(()) => format!("{why}. The old policy stays"),
+            Err(_) => format!("{why}. It is half done: this host refuses everything until nedryd can end it"),
+        }
+    })
+}
+
+/// Ends a change that was cut. The caller has `lock_keys`.
 pub fn finish_policy(dir: &Path) -> Result<(), String> {
     let next = dir.join(NEXT_POLICY);
     if !next.exists() {
@@ -195,8 +237,20 @@ pub fn finish_policy(dir: &Path) -> Result<(), String> {
     let (policy, requesters): (String, String) =
         serde_json::from_str(&read_private(&next)?).map_err(|e| format!("{NEXT_POLICY}: {e}"))?;
     replace(&dir.join("policy.yaml"), &policy)?;
-    replace(&dir.join("requesters.yaml"), &requesters)?;
+    set_requesters(dir, &requesters)?;
     std::fs::remove_file(&next).map_err(|e| format!("{NEXT_POLICY}: {e}"))
+}
+
+/// Without text there is no `requesters.yaml`: the policy has the section then.
+fn set_requesters(dir: &Path, text: &str) -> Result<(), String> {
+    let path = dir.join("requesters.yaml");
+    if !text.is_empty() {
+        return replace(&path, text);
+    }
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// In one step, so nobody reads half of it.
@@ -215,16 +269,18 @@ pub fn account(name: &str) -> Result<Account, String> {
 }
 
 pub fn requesters(dir: &Path) -> Result<BTreeMap<String, u32>, String> {
-    requesters_in(&read_private(&dir.join("requesters.yaml"))?)
+    let (policy, file) = policy_texts(dir)?;
+    requesters_in(&policy, &file)
 }
 
-pub fn requesters_in(text: &str) -> Result<BTreeMap<String, u32>, String> {
+/// Who may ask, from the policy and from `requesters.yaml` (empty when there is no such file).
+pub fn requesters_in(policy: &str, requesters: &str) -> Result<BTreeMap<String, u32>, String> {
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
-    parse_requesters(text, &passwd).map_err(|e| format!("requesters.yaml: {e}"))
+    requesters_of(policy, requesters, &passwd)
 }
 
 /// The account of each requester, with its number: the name alone may belong to somebody else tomorrow.
-pub fn accounts_in(text: &str) -> Result<BTreeMap<String, String>, String> {
+pub fn accounts_in(policy: &str, requesters: &str) -> Result<BTreeMap<String, String>, String> {
     let passwd = std::fs::read_to_string("/etc/passwd").map_err(|e| e.to_string())?;
     let name = |uid: u32| {
         passwd.lines().find_map(|l| {
@@ -233,7 +289,10 @@ pub fn accounts_in(text: &str) -> Result<BTreeMap<String, String>, String> {
             (fields.nth(1)?.parse() == Ok(uid)).then(|| format!("{user} ({uid})"))
         })
     };
-    Ok(requesters_in(text)?.into_iter().map(|(who, uid)| (who, name(uid).unwrap_or_else(|| uid.to_string()))).collect())
+    Ok(requesters_in(policy, requesters)?
+        .into_iter()
+        .map(|(who, uid)| (who, name(uid).unwrap_or_else(|| uid.to_string())))
+        .collect())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -307,7 +366,7 @@ pub fn lock(dir: &Path, who: Option<&str>) -> Result<(), String> {
         return replace(&dir.join(LOCKED), &(all.join("\n") + "\n"));
     };
     // A name with a mistake would lock nobody.
-    if !requesters(dir)?.contains_key(who) {
+    if !requesters(dir)?.contains_key(who) && !policy(dir)?.names(who) {
         return Err(format!("{who:?} is not a requester of this host. Nothing was locked"));
     }
     let mut all = locks(dir)?;

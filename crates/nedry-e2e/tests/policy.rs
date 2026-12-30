@@ -74,6 +74,42 @@ fn a_signed_policy_takes_effect_at_once_and_without_a_restart() {
     assert_eq!(asked.end().code, 0);
 }
 
+/// Only `stranger` may ask, and its requesters are in the policy.
+fn only_stranger_in_policy() -> String {
+    only_stranger().replacen("rules:\n", "requesters:\n  stranger:\n    user: \"1004\"\nrules:\n", 1)
+}
+
+/// The requesters move into the policy: the phone sends none for `requesters.yaml`, and the file goes.
+#[test]
+fn a_signed_policy_can_drop_the_requesters_file() {
+    let w = world();
+    let id = w.propose("host-a", &only_stranger_in_policy(), "").unwrap();
+    assert_eq!(w.answer(&id, &w.sign_policy(&id, &w.key)), 200);
+    w.reaches(&id, "succeeded");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), only_stranger_in_policy());
+    assert!(!w.dir.join("host-a/requesters.yaml").exists() && !w.dir.join("host-a/policy.next").exists());
+    let asked = Asked::wait(w.nedry("host-a", "stranger", STRANGER, &["--", "id", "-u"]).spawn().unwrap());
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "0\n");
+    // The requesters that are gone have no socket.
+    assert!(!w.socket("host-a", "bot").exists() && !w.socket("host-a", "reviewer").exists());
+}
+
+/// A cut in the middle of that change ends it, and the file goes too.
+#[test]
+fn a_cut_that_drops_the_requesters_file_ends_it() {
+    let mut w = world();
+    w.stop_host("host-a");
+    let next = serde_json::to_string(&(only_stranger_in_policy(), "")).unwrap();
+    let path = w.dir.join("host-a/policy.next");
+    std::fs::write(&path, next).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    w.start_host("host-a");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), only_stranger_in_policy());
+    assert!(!w.dir.join("host-a/requesters.yaml").exists() && !path.exists());
+    UnixStream::connect(w.socket("host-a", "stranger")).unwrap();
+}
+
 #[test]
 fn only_the_right_signature_changes_it() {
     let w = world();
@@ -183,6 +219,48 @@ fn a_cut_in_the_middle_of_a_change_ends_it() {
     // The files of the old sockets may still be there, but nobody listens.
     assert!(UnixStream::connect(w.socket("host-a", "bot")).is_err());
     UnixStream::connect(w.socket("host-a", "stranger")).unwrap();
+}
+
+/// `requesters.yaml` cannot be written, so `policy.yaml` must not change either.
+#[test]
+fn a_change_that_cannot_be_written_whole_changes_nothing() {
+    let w = world();
+    let requesters = "stranger:\n  user: \"1004\"\n";
+    let id = w.propose("host-a", &only_stranger(), requesters).unwrap();
+    let blocked = w.dir.join("host-a/requesters.yaml.new");
+    std::fs::create_dir(&blocked).unwrap();
+    assert_eq!(w.answer(&id, &w.sign_policy(&id, &w.key)), 200);
+    w.reaches(&id, "rejected");
+    assert_eq!(files(&w), (POLICY.into(), REQUESTERS.into()));
+    assert!(w.log("host-a").contains("The old policy stays") && !w.dir.join("host-a/policy.next").exists());
+    let asked = w.ask("host-a", &["--", "true"]);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+
+    // Half done, as after a disk that filled up: nobody uses one file of each, and it ends without a restart.
+    let next = w.dir.join("host-a/policy.next");
+    let text = serde_json::to_string(&(only_stranger(), requesters)).unwrap();
+    std::fs::write(w.dir.join("host-a/tmp"), text).unwrap();
+    std::fs::set_permissions(w.dir.join("host-a/tmp"), std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    std::fs::rename(w.dir.join("host-a/tmp"), &next).unwrap();
+    assert!(refused(&w, "bot", BOT).contains("half done"));
+    std::fs::remove_dir(&blocked).unwrap();
+    soon("the change did not end", || !next.exists());
+    assert_eq!(files(&w), (only_stranger(), requesters.into()));
+    soon("the new requester has no socket", || UnixStream::connect(w.socket("host-a", "stranger")).is_ok());
+    let asked = Asked::wait(w.nedry("host-a", "stranger", STRANGER, &["--", "true"]).spawn().unwrap());
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+}
+
+/// Its socket could not be opened, and the host would not start again.
+#[test]
+fn a_requester_with_a_name_too_long_is_refused_before_anything_changes() {
+    let w = world();
+    let requesters = format!("{REQUESTERS}{}:\n  user: \"1005\"\n", "a".repeat(100));
+    let why = w.propose("host-a", &only_stranger(), &requesters).unwrap_err();
+    assert!(format!("{why:?}").contains("longer than 32"), "{why:?}");
+    assert_eq!(files(&w), (POLICY.into(), REQUESTERS.into()));
 }
 
 #[test]

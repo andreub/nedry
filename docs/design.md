@@ -2,7 +2,7 @@
 
 <img src="assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="160">
 
-Status: **prototype in progress, nothing installed** (2026-12-28). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
+Status: **in use, not audited** (0.4.0, 2026-12-30). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
 
 Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
 will run, on their phone, and approves it with their face, fingerprint or PIN; only then does the machine run it. One hub serves any number of machines.
@@ -304,7 +304,7 @@ Each step runs in its own transient systemd unit, `nedry-<short id>-<n>.service`
 - If `nedryd` restarts, a running command goes on, but its output is lost, and a program that cannot write may end. Do not restart Nedry in the middle of an upgrade.
 - Output is streamed to the CLI and kept 24 hours for `nedry logs <id>`, readable only by its requester and root. **The requester sees the
   output**: approving `cat /etc/shadow` hands it over.
-- The hub receives the exit code and the duration, never the output. Notifications only say "done" or "failed".
+- The hub receives the exit code and the duration, and not the output, except for a request from another host ([below](#asking-for-another-host)). Notifications only say "done" or "failed".
 - Resource limits of the requester do not apply, because the unit is not in its slice.
 
 Refused outright, because they would leave root open with no further control: shells without a script, `su`, `sudo -i`, `sudo -s`, `visudo`, editors, `screen` and
@@ -450,26 +450,56 @@ A command may return the same numbers, so the CLI also prints the reason on stde
 Typical case: from the phone, the user tells an assistant on host A to update host B. No SSH key from A to B is involved:
 
 1. `nedry run --on host-b` sends the operation to the `nedryd` of A, which passes it to the hub.
-2. The `nedryd` of B receives it through the stream it already has open, applies **its own policy** and creates the request.
-3. The phone shows host B, and that it was asked from host A. B verifies the signature and runs it.
+2. The hub tells the `nedryd` of B through the stream it already has open. B fetches the operation, applies **its own policy** and creates the request.
+3. The phone shows host B, and that `bot@host-a` asks. B verifies the signature and runs it.
+4. What happens goes back through the hub: the link, the output and the exit code, as if it ran on A.
 
 ```yaml
 # policy.yaml on host-b
   - id: updates-from-a
     who: bot
-    from: host-a              # without "from", only requesters on this host
+    from: host-a              # the --name of that host. Without "from", only requesters on this host
     can: any
     run_as: [root]
     approval: required
     approvers: [admin]
 ```
 
-- **B cannot verify who asked**: "bot on host A" is what the hub says. That is why a rule with `from` always needs `approval: required`; anything else is a configuration error.
-- Root on host A gives nothing on B: it can only ask.
-- Scripts attached to the request travel through the hub, as they already do to be shown.
-- **The output returns through the hub**, which could read it. It keeps it in memory only until it is delivered. `return_output: false` in the rule returns just the exit code.
+- **B cannot verify who asked**: "bot on host A" is what the hub says. That is why a rule with `from` always needs `approval: required`; anything else is a configuration error. The page says "according to the hub".
+- **A rule is for one place.** Without `from` it is only for requesters of B, and with it only for that host. A name in the rules has no `@`, so `bot@host-a` is never a requester of B. `nedry lock bot` stops both on B, and `nedry lock bot@host-a` only that one. The limits against tired approvals count each one apart.
+- Root on host A gives nothing on B: it can only ask. A checks only that the account may talk to Nedry and is not locked.
+- **It goes no further**: a request that arrives from another host cannot ask on a third one.
+- Scripts attached to the request travel through the hub, as they already do to be shown. Programs, folders and warnings are the ones of B: without `--dir`, it runs in `/`.
+- **The output returns through the hub**, which could read it. It keeps it in memory only while somebody waits for it. At most about 1 MiB goes back; the exit code always does. `return_output: false` in the rule returns just the exit code. The rule in force when it is approved counts, and the differences of a new policy say if output starts to leave the host.
+- **Nobody approves what nobody waits for**: Ctrl+C on A, a `nedryd` of A that starts again, or 30 seconds without A, cancel the request on B and on the phone. As on one host, a command that is already running goes on.
+- **The hub can start again in the middle.** B keeps what happened and sends it again, for up to 10 minutes after the end, and A asks again from where it was. If B starts again, A hears that nobody knows how it ended.
+- **Nobody fills the hub**: at most 16 requests of this kind at once for a requester, 24 for the host that asks and 32 for the one that runs them.
+- **Only the two hosts of a request can touch it**: the hub knows each one by its token, A reads and closes, B fetches and tells.
+- The hub and both hosts need protocol 2 (0.4.0). With an older one, A says at once which one to update.
 - The `ssh` type stays for machines without `nedryd`.
 - **The host of the hub is one more host**, so the hub can be updated this way too. The hub restarts in the middle of that request: the `nedryd` of its host goes on, and gives the result when the hub is back.
+
+### Updating the hub
+
+[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update 0.4.1@sha256:…`.
+
+- **Only the version is chosen by whoever asks.** The image, the folder and the service are in `/etc/nedry-hub-update.conf`, which only root may change. With the digest, the phone shows exactly which image it is.
+- **Before the hub stops**, the image is downloaded, and it has to start and say that version. Otherwise nothing changes.
+- **It works if this host reaches it**: `nedry status` has to say that it is connected to that version, by the usual name and with its certificate, several times and without a restart of the container. An open port is not enough.
+- **If not, it goes back by itself**, to the image and the data from before. The new hub may have written what the old one cannot read. An interruption goes back too. What the failed hub wrote stays in `data.failed`.
+- The version stays in the `.env` of the compose file, so a later `docker compose up` does not undo the update.
+- The result says if it was updated (0), went back (1), changed nothing (2), or neither version works (3).
+
+### Updating a host
+
+`nedry-update 0.4.1@sha256:…` is installed with `nedry`, and asked for like any other command.
+
+- **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart, also from another host.
+- **Another unit does the rest**, `nedryd-update`: it waits until no approved command runs, keeps the programs and services of now, installs the new ones and looks if they work.
+- **It works if `nedry status` finds no problem** with the new version, several times and without a restart of the service: it runs, it reads its policy, and it reaches the hub. Otherwise the ones from before come back. It does not start if `nedry status` shows a problem already, because the new version would take the blame.
+- **Only the version is chosen by whoever asks.** The image is fixed in the script, and only root may change the script (`nedry verify` looks at it).
+- It never touches the policy, the passkeys or the key of the host.
+- It needs Docker, to get the image. A host without it is updated by hand.
 - **`nedryd` can update itself too**, in two parts, because a restart loses whatever it is running. The approved command only checks and prepares the new program: a version of the official image, named in the request and pinned by its digest. When it has ended and its result is saved, a separate systemd unit changes the program, restarts `nedryd` and waits for it to answer `nedry verify`. If it does not, the unit puts the last program back. The request never names a file that the requester can write, and an older version than the installed one is refused, unless the approver sees that it is a step back.
   A hub that does not start could not approve its own repair, so what is approved there is a fixed script that goes back to the last version if the new one does not answer. SSH stays for emergencies.
 - **Secrets never go in the request**, nor in the output that comes back: both pass through the hub, and the requester reads the output. A script uses the ones that its host already has, and does not print them.
@@ -483,9 +513,12 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `POST /api/v1/requests` | host | Publish the request bytes |
 | `GET /api/v1/stream` | host | Permanent stream: decisions and heartbeat |
 | `POST /api/v1/requests/{id}/cancel`, `/result` | host | Close it |
+| `POST /api/v1/asks`, `GET .../{id}/events/{after}`, `POST .../{id}/close` | host that asks | Ask on another host, follow it, and stop waiting |
+| `GET /api/v1/asks/{id}`, `POST .../{id}/events` | host that runs it | Fetch it, and say what happens |
 | `GET /r/{id}` | phone | Approval page |
 | `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
 | `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |
+| `GET /api/v1/waiting` | phone, `viewer` | Id and host of the requests that wait, for a push. It was `/api/v1/pending`, without the id, until 0.3.1 |
 | `GET /passkey`, `POST /api/v1/passkeys` | phone | Create a passkey, once for every host ([section 11](#enrollment)) |
 | `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
 | `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
@@ -652,8 +685,13 @@ would run unreviewed code next to the tokens.
 
 - **It also tells that a host shows its QR code**, so that the admin knows which one is waiting, on the home page too. It cannot open the link: the secret is only in that terminal, and the hub does not have it. Any device that reaches the hub can cause it, so it rings once every 5 seconds at most.
 - **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for 5 minutes. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
-- **It has no content.** The phone asks the hub which hosts are waiting, and what came in or left, over its own private connection, and shows that; without an answer it shows a fixed text ("there is something new"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
-  only learns the moment.
+- **It also tells that a request does not wait any more**, because somebody answered on another device, it was cancelled or it expired. The phone then removes its notification, or corrects it without a sound if others still wait.
+  - iOS takes the permission away from a page that gets a push and shows nothing. So the phone says "Already handled", without a sound, and removes that after 3 seconds. If the system stops the worker before, it stays until Nedry is opened.
+  - The page that answers sends its push address with the answer (header `Nedry-Push`), so it does not get that push: it removes its own notification. It is not decided by device, because on an iPhone Safari and the installed app are the same device with separate notifications. The header is only a hint: a false one leaves an old notification on one device.
+  - Opening the list or a finished request removes old notifications too, without a push. The push service keeps this one for an hour, as long as the longest request.
+  - A phone that gets the push but cannot reach the hub does not know what it is about, so it sounds with the fixed text. An extra sound is better than a request that nobody hears.
+- **It has no content.** The phone asks the hub which requests are waiting, and what came in or left, over its own private connection, and shows that; without an answer it shows a fixed text ("there is something new"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
+  only learns the moment, and from how long it has to keep it and its urgency, which kind it is.
 - The connection to the push service requires X25519MLKEM768: Apple, Google and Mozilla negotiate it (checked 2026-12-28), Windows does not and is refused.
 - The hub only calls the services in its configuration. Otherwise, a device could make it call any address.
 - The token for the push service (RFC 8292) is signed with ES256, the only option of the standard. Forging it only allows sending an empty notification.
@@ -782,11 +820,14 @@ it still does not forge an approval, because the approval does not rely on TLS.
 
 ## 11. Policy and enrollment
 
-Files on **each host**, owned by root, mode 0600:
+A file on **each host**, owned by root, mode 0600. Its requesters are a section, the user behind each name:
 
 ```yaml
 # /etc/nedry/policy.yaml
 version: 1
+requesters:
+  bot:
+    user: bot
 rules:
   - id: bot-any
     who: bot
@@ -794,7 +835,14 @@ rules:
     run_as: [root]
     approval: required
     approvers: [admin]
-  - id: bot-read              # since 0.3.0
+```
+
+The same requesters can stay in `/etc/nedry/requesters.yaml`, as in the first version, with no `requesters:` section in the policy. Both at once are refused: the host then refuses everything until one of them goes.
+
+To read private repositories without asking (since 0.5.0), only for requesters of the same host: a rule with `from` is refused.
+
+```yaml
+  - id: bot-read
     who: bot
     can: git-read
     repos: ["github:example/web", "github:example/infra"]
@@ -830,7 +878,7 @@ admin:
 - **Permissions and credentials belong to the requester**, not to the host ([below](#requester-identity)).
 - The first matching rule applies. `can` accepts `any` (commands) and `git-read` today; `git-push`, `ssh`, `api-read` and `api-write` come with the phase that builds each one. `approval: never` is only valid
   for `git-read` and `api-read`. A file with anything else, or with unknown fields, is rejected as a whole and `nedryd` refuses every request.
-- `nedry policy` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them. (The first one does not exist yet.)
+- `nedry whoami` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them.
 - What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
 - Later, `can` accepts **named actions** (`restart-service`, `deploy`) with validated parameters. Granular permissions only mean something with named actions:
   whoever may approve `any` can grant full root.
@@ -866,7 +914,7 @@ use, expiry, its own host name and the hybrid signature.
 - **An old policy cannot come back by itself.** A signature is only good for the request that the host has just created. That also covers a host that was installed again.
 - **Its own signature context**, `nedry/v1/policy`, so approving a command can never be used as approving a policy, nor the other way round.
 - **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host, only by root: `sudo nedry approver policy NAME DEVICE on`. A new passkey never starts with it, not even one accepted by another that has it.
-- **What it contains**: `policy.yaml` and `requesters.yaml`, at most 16 KB each. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
+- **What it contains**: `policy.yaml`, and `requesters.yaml` if the policy has no requesters section; at most 16 KB each. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
 - **One signature per host.** Each one answers with its own differences and is approved separately.
 
 | | Hub | Host |
@@ -880,7 +928,7 @@ use, expiry, its own host name and the hybrid signature.
 1. One line for each gain and each loss: who has rules, who may ask to run as which user, who approves it, and which account of the host is behind each name. A name that goes to another account is a gain, because that account gets
    all that the name could do.
 2. Every gain of a command or an account is in red. Reading one more repository is in the same list, without the red.
-3. The whole text of both files.
+3. The whole text of the policy, and of `requesters.yaml` when there is one.
 4. The **second view is compulsory**: the host serves it, and the page links to it and says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. A host with
    `policy: signed` does not start without `view_dir` and `view_url`.
 5. Only one proposal per host at a time, and only the devices in `viewers` can send it. A requester cannot propose policies.
@@ -889,11 +937,11 @@ use, expiry, its own host name and the hybrid signature.
 
 - `nedryd.yaml` has `policy: file` (the default) or `policy: signed`. Only root changes it, on the host. With `file`, proposals are refused, and the hub only shows the policy.
 - A policy that is not valid as a whole is refused before anybody is asked, and the page shows why.
-- The two files are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts.
+- The files of the policy are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts. If a file cannot be written, the old ones stay; if not even that is possible, the host refuses everything until `nedryd` can end the change, which it tries every 2 seconds.
 - It takes effect at once. New requesters get their socket and the others lose theirs without a restart, and a request that was waiting from an account that is not that requester any more does not run.
 - It is refused if the files changed while it waited: it carries the hash of the ones that it replaces.
 - The audit log keeps the old and the new hash, the differences and `signature:<approver>:<credential>`, written before the change.
-- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `sudo nedry policy set DIR` does it with a check first: it shows what each requester gains and loses, asks, and replaces both files as one, unless somebody signed another one in the meantime. New sockets appear in a few seconds, without a restart.
+- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `sudo nedry policy set DIR` does it with a check first: it shows what each requester gains and loses, asks, and replaces the files as one, unless somebody signed another one in the meantime. New sockets appear in a few seconds, without a restart.
 
 **A new host**: `nedry install` without `--config`, which refuses everything, add it from the phone, set `policy: signed` with its second view, give the permission to the passkey, and sign its policy from the phone.
 
@@ -906,7 +954,7 @@ use, expiry, its own host name and the hybrid signature.
 The host only provides the broker. Each assistant or service is a separate requester:
 
 ```yaml
-# /etc/nedry/requesters.yaml
+# the requesters section of /etc/nedry/policy.yaml (or /etc/nedry/requesters.yaml, the same text)
 bot:                          # coding assistant
   user: bot
 reviewer:                     # another assistant on the same host
@@ -1079,8 +1127,8 @@ The home page shows, among the finished requests, each host and passkey that cam
 
 ### Releases
 
-`git push origin v0.1.0` publishes two private images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
-`nedry` and `nedry-notify`; the systemd units are inside `nedry`. The section of the version in `CHANGELOG.md` becomes the release on GitHub; without that section, and its date, nothing is published. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
+`git push origin v0.1.0` publishes two images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
+`nedry` and `nedry-notify`; the systemd units are inside `nedry`. The section of the version in `CHANGELOG.md` becomes the release on GitHub; without that section, and its date, nothing is published. GitHub signs which workflow and commit made each image (`gh attestation verify`), and each one carries the licences of the libraries inside. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
 
 ### Versions that work together
 
@@ -1099,8 +1147,8 @@ Update the hub first, and then the hosts. `nedry version` prints the numbers, `n
 One yes on the phone does both things: the hub accepts the host, and the host trusts the approver's passkey.
 
 1. Add the host to the tailnet, with a grant to reach the hub on `tcp:443` and nothing else.
-2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds the only two files that differ, the
-   policy and the requesters. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
+2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds what differs in each host: the
+   policy, and `requesters.yaml` too unless the policy has a requesters section. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
 3. It shows a QR code. Scan it with the phone, read which host asks, and add it with the passkey. The first time, the page asks to create the passkey before. To show the code again, or to add another approver:
    `sudo nedry approver add NAME`.
 4. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
@@ -1233,7 +1281,7 @@ This repository ships programs and an image, never a real configuration. Each in
 | Piece | Runs as | Needs |
 |---|---|---|
 | `nedry-hub` | A container that shares the network of its own Tailscale node | A name that will not change, a certificate, and rules that let only the hosts and the approver's devices reach it, on `tcp:443`. It may not start connections to anyone |
-| `nedryd`, `nedry-notify` | systemd services on every host | `policy.yaml`, `requesters.yaml`, `approvers.yaml` and `channels.yaml`, owned by root |
+| `nedryd`, `nedry-notify` | systemd services on every host | `policy.yaml` (with its requesters, or `requesters.yaml`), `approvers.yaml` and `channels.yaml`, owned by root |
 | `nedry-view` | A static container on every host | A TLS proxy that only accepts X25519MLKEM768 |
 
 - Exclude the images from automatic updates.
