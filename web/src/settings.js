@@ -5,8 +5,14 @@ import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
 import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
+/** When this browser removes a notification that is closed. Safari on a phone ignores it in the first 30 seconds, and on a Mac
+ * it always stays on the screen. An iPad says that it is a Mac, but one with a touch screen. */
+function closes({ endpoint }) {
+  if (!new URL(endpoint).hostname.endsWith('.push.apple.com')) return 'now';
+  return /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2 ? 'never' : 'later';
+}
 const tell = async (action, subscription) => {
-  if (!(await post(`/api/v1/push/${action}`, { endpoint: subscription.endpoint })).ok) throw new Error('refused');
+  if (!(await post(`/api/v1/push/${action}`, { endpoint: subscription.endpoint, closes: closes(subscription) })).ok) throw new Error('refused');
 };
 const current = async () => (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription();
 
@@ -23,10 +29,19 @@ export async function refreshPush() {
 /** The push address of this page, if its notifications are on. */
 export const pushAddress = async () => (await current())?.endpoint;
 
-/** Something was answered: the worker removes the notification of what does not wait any more. */
-export async function tidyNotifications() {
+async function tidy() {
   try { (await navigator.serviceWorker?.getRegistration())?.active?.postMessage('tidy'); } catch { /* It stays until somebody touches it. */ }
 }
+let again;
+/** Something was answered: the worker removes the notification of what does not wait any more. And once more later, because an
+ * iPhone ignores it in the first 30 seconds. */
+export function tidyNotifications() {
+  tidy();
+  clearTimeout(again);
+  again = setTimeout(tidy, 31000);
+}
+// A phone stops the page when it is not in front.
+document.addEventListener('visibilitychange', () => { if (again && !document.hidden) tidy(); });
 
 /** What happened before turning them on is not news. The worker reads this mark. */
 async function markSeen() {
@@ -75,7 +90,7 @@ async function notifications(key) {
 
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
-  const lists = () => [hostList(data.hosts, data.passkeys, again), passkeyList(data.passkeys, data.removals, data.hosts, again)];
+  const lists = () => [hostList(data.hosts, data.passkeys, again, data.version), passkeyList(data.passkeys, data.removals, data.hosts, again)];
   const draw = () => {
     const open = [...document.querySelectorAll('.host[open]')].map((h) => h.dataset.name);
     const fresh = lists();

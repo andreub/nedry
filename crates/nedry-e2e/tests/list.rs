@@ -19,9 +19,13 @@ fn subscribe(w: &World, origin: &str, endpoint: &str) -> u16 {
 }
 
 fn push(w: &World, action: &str, origin: &str, endpoint: &str) -> u16 {
+    push_with(w, action, origin, &serde_json::json!({ "endpoint": endpoint }))
+}
+
+fn push_with(w: &World, action: &str, origin: &str, body: &serde_json::Value) -> u16 {
     let client = w.client(None);
     let mut conn = client.connect(Duration::from_secs(5)).unwrap();
-    let body = serde_json::json!({ "endpoint": endpoint }).to_string();
+    let body = body.to_string();
     client
         .send_with(&mut conn, "POST", &format!("/api/v1/push/{action}"), &[("Origin", origin)], body.as_bytes(), 1 << 20)
         .unwrap()
@@ -113,6 +117,36 @@ fn push_says_nothing_and_goes_only_to_known_services() {
         w.deny(&asked.id);
         asked.end();
     }
+}
+
+/// Safari on a phone cannot remove a notification in its first 30 seconds, and on a Mac it never can.
+#[test]
+fn a_push_to_remove_a_notification_waits_until_the_browser_can() {
+    let w = world();
+    let service = w.push.as_ref().unwrap();
+    for closes in ["now", "later", "never"] {
+        let body = serde_json::json!({ "endpoint": format!("https://localhost:{}/{closes}", service.port), "closes": closes });
+        assert_eq!(push_with(&w, "on", ORIGIN, &body), 200);
+    }
+    let odd = serde_json::json!({ "endpoint": format!("https://localhost:{}/odd", service.port), "closes": "sometimes" });
+    assert!((400..500).contains(&push_with(&w, "on", ORIGIN, &odd)));
+    let sent = |count: usize| -> Vec<String> {
+        let calls = service.wait(count);
+        let mut to: Vec<String> = calls.iter().map(|(head, _)| head.split(' ').nth(1).unwrap().to_owned()).collect();
+        to[..3].sort();
+        to
+    };
+    let start = std::time::Instant::now();
+    let asked = w.ask("host-a", &["--", "true"]);
+    assert_eq!(sent(3), ["/later", "/never", "/now"], "a request is for everybody");
+    w.deny(&asked.id);
+    asked.end();
+    assert_eq!(sent(4)[3..], ["/now"]);
+    std::thread::sleep(Duration::from_secs(30).saturating_sub(start.elapsed()));
+    assert_eq!(service.calls.lock().unwrap().len(), 4, "too early for an iPhone");
+    assert_eq!(sent(5)[4..], ["/later"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(service.calls.lock().unwrap().len(), 5, "a Mac gets nothing, and the others only once");
 }
 
 #[test]

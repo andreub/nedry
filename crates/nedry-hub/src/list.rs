@@ -124,6 +124,8 @@ pub enum Screen {
     Settings {
         device: Device,
         push_key: Option<String>,
+        /// Of this hub.
+        version: &'static str,
         hosts: Vec<hosts::Shown>,
         passkeys: Vec<passkeys::Shown>,
         /// Passkeys that some host has not forgotten yet.
@@ -194,6 +196,7 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
             hub.page.render(Some(&Screen::Settings {
                 device,
                 push_key,
+                version: env!("CARGO_PKG_VERSION"),
                 hosts: hub.known_hosts(),
                 passkeys: hub.passkeys.shown(),
                 removals: hub.removals.shown(),

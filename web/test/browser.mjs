@@ -93,8 +93,37 @@ const operations = {
     PushManager.prototype.subscribe = async () => { localStorage.setItem('pretend-push', 'on'); return on; };
     PushManager.prototype.getSubscription = async () => (localStorage.getItem('pretend-push') ? on : null);
   }, endpoint),
-  // Delivers a push to the worker, like the browser does, and says which notifications it shows. With `keep`, the ones from
-  // before stay, and it waits until something changes.
+  // Counts what the page asks the worker to tidy. The 31 seconds of the page are one here.
+  countTidy: async () => page.evaluateOnNewDocument(() => {
+    window.tidied = 0;
+    ServiceWorker.prototype.postMessage = () => { window.tidied++; };
+    const wait = window.setTimeout;
+    window.setTimeout = (f, ms, ...more) => wait(f, ms === 31000 ? 1000 : ms, ...more);
+  }),
+  // How many until now, and how many after the page comes back to the front.
+  tidied: async () => {
+    await new Promise((r) => setTimeout(r, 1500));
+    return page.evaluate(async () => {
+      const before = window.tidied;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise((r) => setTimeout(r, 200));
+      return [before, window.tidied];
+    });
+  },
+  // What the page of another browser tells the hub about its notifications.
+  says: async ({ agent, touch, endpoint }) => {
+    const other = await browser.newPage();
+    await other.setUserAgent(agent);
+    await other.evaluateOnNewDocument((points, e) => {
+      Object.defineProperty(navigator, 'maxTouchPoints', { get: () => points });
+      PushManager.prototype.getSubscription = async () => ({ endpoint: e });
+    }, touch, endpoint);
+    const asked = other.waitForRequest((r) => r.url().endsWith('/api/v1/push/on'), { timeout: 8000 });
+    await other.goto(new URL('/', page.url()).href);
+    const { closes } = JSON.parse((await asked).postData());
+    await other.close();
+    return closes;
+  },
   height: async ({ is }) => page.setViewport({ ...page.viewport(), height: is }),
   // Presses the button for what is below. How far it went, and how much of the page was in view.
   further: async () => {
@@ -107,6 +136,8 @@ const operations = {
     await new Promise((r) => setTimeout(r, 100));
     return { ...before, moved: (await look()).y - before.y };
   },
+  // Delivers a push to the worker, like the browser does, and says which notifications it shows. With `keep`, the ones from
+  // before stay, and it waits until something changes.
   ring: async ({ keep }) => {
     await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
     const worker = await page.createCDPSession();

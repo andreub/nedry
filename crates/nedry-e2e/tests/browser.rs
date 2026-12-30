@@ -1132,6 +1132,42 @@ fn a_policy_with_its_requesters_in_it_is_changed_from_the_phone() {
     assert!(!etc.join("requesters.yaml").exists());
 }
 
+/// An iPhone does not remove a new notification, so the page asks again. The hub hears what each browser can do.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_removes_the_notification_later_too() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    b.act(json!({ "op": "countTidy" }));
+    let push = w.push.as_ref().unwrap();
+    b.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{}/sub", push.port) }));
+    b.open("/settings");
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    let asked = w.ask("host-a", &["--", "true"]);
+    b.open(&format!("/r/{}", asked.id));
+    assert_eq!(b.act(json!({ "op": "tidied" })), json!([0, 0]), "nothing was answered yet");
+    b.click("button.no");
+    b.phase("denied");
+    asked.end();
+    // Right after the answer, 31 seconds later, and each time that the page comes back.
+    assert_eq!(b.act(json!({ "op": "tidied" })), json!([2, 3]));
+
+    let mac =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
+    let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+    let apple = "https://web.push.apple.com/x";
+    for (agent, touch, endpoint, closes) in [
+        (mac, 0, apple, "never"),
+        (mac, 5, apple, "later"),
+        (iphone, 5, apple, "later"),
+        (mac, 0, "https://fcm.googleapis.com/x", "now"),
+    ] {
+        let said = b.act(json!({ "op": "says", "agent": agent, "touch": touch, "endpoint": endpoint }));
+        assert_eq!(said, closes, "{agent} {touch} {endpoint}");
+    }
+}
+
 /// The settings say which version each host has, and what to update when it does not work with the hub.
 #[test]
 #[ignore = "needs the browser image"]
@@ -1149,6 +1185,7 @@ fn the_settings_show_the_version_of_each_host() {
     let mut b = Browser::new(&w, "en-GB", true);
     assert_eq!(say(None), 200);
     b.open("/settings");
+    assert!(b.text("main").contains(&format!("This hub has Nedry {}.", env!("CARGO_PKG_VERSION"))));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".host.nobody" })), 0);
     b.click("[data-name=host-a] summary");
     assert!(b.text("[data-name=host-a]").contains(&format!("Nedry {}", env!("CARGO_PKG_VERSION"))));
