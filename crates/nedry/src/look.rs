@@ -1,0 +1,401 @@
+//! What a push brings, for the person who approves it. The requester sent the pack, so it is opened in an empty repository of
+//! its own, in a process without network and without keys, and nothing that the requester says about it is believed.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::io::{BufRead, Error, Read, Result, Write};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use nedry_core::Commit;
+use serde::{Deserialize, Serialize};
+
+const GIT: &str = "/usr/bin/git";
+/// How many of them the page gets. It also gets how many there are.
+const MAX_COMMITS: usize = 200;
+const MAX_FILES: usize = 1000;
+const MAX_TEXT: usize = 300;
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    /// The new commits, the last one first.
+    pub commits: Vec<NewCommit>,
+    pub commits_total: usize,
+    /// What changes from the old commit to the new one.
+    pub files: Vec<File>,
+    pub files_total: usize,
+    /// It only adds commits after the old one. Otherwise the branch loses some, or it cannot be proved that it does not.
+    pub advances: bool,
+    /// A commit comes after another one that is not in the pack, for example in a merge. GitHub has it, or refuses the push.
+    pub older_missing: bool,
+    /// It changes what GitHub runs with the secrets of the repository. Counted over every file, not only the ones above.
+    pub workflows: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct NewCommit {
+    pub id: Commit,
+    /// Whoever wrote the commit chose this name and this text.
+    pub author: String,
+    pub subject: String,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct File {
+    /// `A` new, `M` changed, `D` deleted, `T` of another kind, such as a link.
+    pub change: char,
+    pub path: String,
+}
+
+fn git(repo: &Path) -> Command {
+    let mut git = Command::new(GIT);
+    // Nothing from the machine, and never the network to look for what is missing.
+    git.env_clear()
+        .env("HOME", repo)
+        .env("LANG", "C.UTF-8")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    git.env("GIT_NO_LAZY_FETCH", "1").env("GIT_NO_REPLACE_OBJECTS", "1").env("GIT_ATTR_NOSYSTEM", "1");
+    git.current_dir("/").arg("--git-dir").arg(repo);
+    git
+}
+
+fn run(command: &mut Command) -> Result<Output> {
+    command.stdin(Stdio::null()).output()
+}
+
+fn good(command: &mut Command, what: &str) -> Result<Vec<u8>> {
+    let out = run(command)?;
+    if out.status.success() { Ok(out.stdout) } else { Err(because(what, &out.stderr)) }
+}
+
+/// Git may repeat what the requester wrote, and this goes to a terminal.
+fn because(what: &str, said: &[u8]) -> Error {
+    let said = String::from_utf8_lossy(said);
+    Error::other(format!("{what}: {}", plain(said.trim().lines().next_back().unwrap_or_default())))
+}
+
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect()
+}
+
+/// Opens one pack. It has to be complete, and every object well formed.
+fn open(repo: &Path, pack: &mut impl Read, limit: u64, what: &str) -> Result<()> {
+    let mut index = git(repo);
+    index.args(["index-pack", "--stdin", "--fsck-objects", "--threads=1"]).arg(format!("--max-input-size={limit}"));
+    let mut index = index.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    if let Some(mut to) = index.stdin.take() {
+        // If Git ends before it reads everything, its own words say why.
+        let _ = std::io::copy(&mut pack.take(limit.saturating_add(1)), &mut to).and_then(|_| to.flush());
+    }
+    let out = index.wait_with_output()?;
+    if out.status.success() { Ok(()) } else { Err(because(what, &out.stderr)) }
+}
+
+/// Looks at `new`, which is in `pack`. `old` is where the branch is now and what GitHub sent about it: that commit and its
+/// folders, without the files. `None` is a repository without commits.
+pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pack: &mut impl Read, limit: u64) -> Result<Look> {
+    let format = if new.as_str().len() == 64 { "sha256" } else { "sha1" };
+    let mut init = Command::new(GIT);
+    init.env_clear().env("HOME", repo).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+    init.args(["init", "-q", "--bare", "--template=", &format!("--object-format={format}")]).arg(repo);
+    good(&mut init, "cannot make a repository")?;
+    let old = match old {
+        Some((commit, mut theirs)) => {
+            open(repo, &mut theirs, MAX_PACK_BYTES, "what GitHub sent is not right")?;
+            Some(commit.as_str())
+        }
+        None => None,
+    };
+    open(repo, pack, limit, "the pack is not right")?;
+    let new = new.as_str();
+    if good(git(repo).args(["cat-file", "-t", new]), "the commit is not in the pack")? != b"commit\n" {
+        return Err(Error::other("what is pushed is not a commit"));
+    }
+
+    let older_missing = cut(repo, old)?;
+    let range: Vec<String> = std::iter::once(new.to_owned()).chain(old.map(|o| format!("^{o}"))).collect();
+    let missing = "the pack does not have everything";
+    let count = good(git(repo).args(["rev-list", "--count"]).args(&range).arg("--"), missing)?;
+    let commits_total = String::from_utf8_lossy(&count).trim().parse().map_err(Error::other)?;
+    let mut log = git(repo);
+    log.args([
+        "log",
+        "-z",
+        "--no-show-signature",
+        "--no-mailmap",
+        "--format=%H%x00%an%x00%s",
+        &format!("--max-count={MAX_COMMITS}"),
+    ]);
+    let log = good(log.args(&range).arg("--"), missing)?;
+    let words = fields(&log);
+    let commits = words
+        .chunks(3)
+        .map(|c| match c {
+            [id, author, subject] => Ok(NewCommit {
+                id: Commit::try_from(id.clone()).map_err(Error::other)?,
+                author: plain(author),
+                subject: plain(subject),
+            }),
+            _ => Err(Error::other("Git answered something else")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let advances = match old {
+        Some(old) => run(git(repo).args(["merge-base", "--is-ancestor", old, new]))?.status.success(),
+        None => true,
+    };
+
+    let empty = good(git(repo).args(["hash-object", "-t", "tree", "--stdin"]), "cannot compare")?;
+    let before = old.map_or_else(|| String::from_utf8_lossy(&empty).trim().to_owned(), str::to_owned);
+    // Without looking for files that were moved: that would need what is inside them.
+    let mut diff = git(repo);
+    diff.args(["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv"]);
+    let diff = good(diff.arg(before).arg(new).arg("--"), missing)?;
+    let words = fields(&diff);
+    let all = words.chunks(2).map(|c| match c {
+        [change, path] => Ok((change.chars().next().unwrap_or('?'), path)),
+        _ => Err(Error::other("Git answered something else")),
+    });
+    let (mut files, mut files_total, mut workflows) = (Vec::new(), 0usize, false);
+    for file in all {
+        let (change, path) = file?;
+        files_total = files_total.saturating_add(1);
+        // GitHub only looks there, with these letters. More than that is a warning too many, and never one too few.
+        workflows |= path.to_lowercase().starts_with(".github/");
+        if files.len() < MAX_FILES {
+            files.push(File { change, path: path.clone() });
+        }
+    }
+    Ok(Look { commits, commits_total, files, files_total, advances, older_missing, workflows })
+}
+
+/// Tells Git where its history ends: at the commits whose parents are not here. Fewer parents never make one commit look like it
+/// comes after another. Says if it happens to some commit that is not `old`.
+fn cut(repo: &Path, old: Option<&str>) -> Result<bool> {
+    let mut all = git(repo);
+    all.args(["cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objecttype) %(objectname)"]);
+    let all = good(&mut all, "cannot list the commits")?;
+    let all = String::from_utf8_lossy(&all);
+    let commits: BTreeSet<&str> = all.lines().filter_map(|l| l.strip_prefix("commit ")).collect();
+    let list = repo.join("commits");
+    std::fs::write(&list, commits.iter().flat_map(|c| [c, "\n"]).collect::<String>())?;
+    // With their parents, and without following them.
+    let mut parents = git(repo);
+    parents.args(["cat-file", "--batch"]).stdin(std::fs::File::open(&list)?).stderr(Stdio::null());
+    let out = parents.output()?;
+    if !out.status.success() {
+        return Err(Error::other("cannot read the commits"));
+    }
+    let (mut ends, mut rest) = (Vec::new(), out.stdout.as_slice());
+    for _ in &commits {
+        let mut head = String::new();
+        rest.read_line(&mut head)?;
+        let mut words = head.split_ascii_whitespace();
+        let (id, size) = (words.next().unwrap_or_default(), words.nth(1).and_then(|s| s.parse::<usize>().ok()));
+        let (text, after) =
+            size.and_then(|s| rest.split_at_checked(s)).ok_or_else(|| Error::other("Git answered something else"))?;
+        // Up to the empty line: after it comes the message, that says anything.
+        let parents = text.split(|b| *b == b'\n').take_while(|l| !l.is_empty()).filter_map(|l| l.strip_prefix(b"parent "));
+        if parents.map(String::from_utf8_lossy).any(|p| !commits.contains(p.as_ref())) {
+            ends.push(id.to_owned());
+        }
+        rest = after.get(1..).unwrap_or_default();
+    }
+    if !ends.is_empty() {
+        std::fs::write(repo.join("shallow"), ends.iter().flat_map(|c| [c.as_str(), "\n"]).collect::<String>())?;
+    }
+    Ok(ends.iter().any(|c| Some(c.as_str()) != old))
+}
+
+/// Git ends each one with a zero, which cannot be in a name.
+fn fields(text: &[u8]) -> Vec<String> {
+    let text = text.strip_suffix(b"\0").unwrap_or(text);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split(|b| *b == 0).map(|t| String::from_utf8_lossy(t).into_owned()).collect()
+}
+
+/// `nedry git-look NEW [OLD LENGTH]`, only for `nedryd`: the first `LENGTH` bytes that it reads are what GitHub sent, and the
+/// rest is the pack. It works in `$TMPDIR`, that disappears with it.
+pub fn main(args: &[String]) -> i32 {
+    let commit = |text: &str| Commit::try_from(text.to_owned());
+    let done = (|| {
+        let mut input = std::io::stdin().lock();
+        let repo = Path::new(std::env::var_os("TMPDIR").as_deref().unwrap_or(OsStr::new("/tmp"))).join("repo");
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let found = match args.as_slice() {
+            [new] => look(&repo, None, &commit(new)?, &mut input, MAX_PACK_BYTES),
+            [new, old, length] => {
+                let length: u64 = length.parse().map_err(|_| "not a length".to_owned())?;
+                let mut theirs = Vec::new();
+                input.by_ref().take(length.min(MAX_PACK_BYTES)).read_to_end(&mut theirs).map_err(|e| e.to_string())?;
+                look(&repo, Some((&commit(old)?, &mut theirs.as_slice())), &commit(new)?, &mut input, MAX_PACK_BYTES)
+            }
+            _ => return Err("only nedryd uses this".to_owned()),
+        };
+        serde_json::to_string(&found.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    })();
+    match done {
+        Ok(found) => {
+            println!("{found}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// For each of the two packs.
+pub const MAX_PACK_BYTES: u64 = 100 * 1024 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("nedry-look-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+        fn sh(&self, script: &str) -> Vec<u8> {
+            let mut sh = Command::new("sh");
+            sh.args(["-ec", script]).current_dir(&self.0).env("HOME", &self.0).env("GIT_CONFIG_NOSYSTEM", "1");
+            for who in ["AUTHOR", "COMMITTER"] {
+                sh.env(format!("GIT_{who}_NAME"), "Somebody").env(format!("GIT_{who}_EMAIL"), "x@example.com");
+            }
+            let out = sh.output().unwrap();
+            assert!(out.status.success(), "{script}: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        }
+        fn commit(&self, name: &str) -> Commit {
+            Commit::try_from(String::from_utf8(self.sh(&format!("git rev-parse {name}"))).unwrap().trim().to_owned()).unwrap()
+        }
+        /// As GitHub answers: one commit and its folders, without the files.
+        fn theirs(&self, commit: &Commit) -> Vec<u8> {
+            let id = commit.as_str();
+            self.sh(&format!("{{ echo {id}; git rev-parse {id}^{{tree}}; git ls-tree -r -t {id} | awk '$2 == \"tree\" {{print $3}}'; }} | git pack-objects --stdout -q"))
+        }
+        fn pack(&self, revs: &str) -> Vec<u8> {
+            self.sh(&format!("printf '%s\\n' {revs} | git pack-objects --revs --stdout -q"))
+        }
+        fn look(&self, old: Option<&Commit>, new: &Commit, pack: &[u8], limit: u64) -> Result<Look> {
+            let repo = self.0.join("look");
+            let _ = std::fs::remove_dir_all(&repo);
+            let theirs = old.map(|o| self.theirs(o));
+            let old = old.zip(theirs.as_deref());
+            let mut theirs = old.map(|(_, t)| t).unwrap_or_default();
+            look(&repo, old.map(|(o, _)| (o, &mut theirs as &mut dyn Read)), new, &mut &pack[..], limit)
+        }
+    }
+    const LIMIT: u64 = 1 << 20;
+    const START: &str = "mkdir -p dir .github/workflows; seq 1000 > a; echo b > dir/b; echo c > c; echo on > .github/workflows/t.yml; git add .; git commit -qm one; git tag one";
+
+    #[test]
+    #[ignore = "needs git: ./dev.sh --systemd"]
+    fn it_says_what_a_push_brings_without_the_old_files() {
+        for format in ["sha1", "sha256"] {
+            let d = Dir::new(format);
+            d.sh(&format!("git init -q --object-format={format} -b main .; {START}"));
+            d.sh("echo x >> a; git rm -q c; git commit -qam 'two\n\nmore'; mkdir new; ln -s /etc/passwd new/link; git add new; git commit -qm three; git tag three");
+            let (one, three) = (d.commit("one"), d.commit("three"));
+            let found = d.look(Some(&one), &three, &d.pack("three ^one"), LIMIT).unwrap();
+            let commits: Vec<_> = found.commits.iter().map(|c| (c.author.as_str(), c.subject.as_str())).collect();
+            assert_eq!(commits, [("Somebody", "three"), ("Somebody", "two")]);
+            assert_eq!(found.commits.first().unwrap().id, three);
+            let files: Vec<_> = found.files.iter().map(|f| (f.change, f.path.as_str())).collect();
+            assert_eq!(files, [('M', "a"), ('D', "c"), ('A', "new/link")]);
+            assert!(found.advances && !found.workflows && found.commits_total == 2 && found.files_total == 3);
+
+            // The first push to a repository without commits.
+            let first = d.look(None, &one, &d.pack("one"), LIMIT).unwrap();
+            assert!(first.workflows && first.advances && first.files_total == 4 && first.commits_total == 1, "{first:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs git: ./dev.sh --systemd"]
+    fn what_loses_commits_or_changes_workflows_is_said() {
+        let d = Dir::new("lost");
+        d.sh(&format!("git init -q -b main .; {START}; echo 2 >> a; git commit -qam two; git tag two; git checkout -q one; echo 3 >> a; git commit -qam other; git tag other"));
+        let (one, two, other) = (d.commit("one"), d.commit("two"), d.commit("other"));
+        let found = d.look(Some(&two), &other, &d.pack("other ^two^"), LIMIT);
+        // Without what comes before: it is not known if the branch loses something, so it is not a plain advance.
+        assert!(found.is_ok_and(|f| !f.advances && f.older_missing));
+        let found = d.look(Some(&two), &other, &d.pack("other"), LIMIT).unwrap();
+        assert!(!found.advances && !found.older_missing && found.commits_total == 1);
+        // Back to an older commit.
+        assert!(!d.look(Some(&two), &one, &d.pack("one"), LIMIT).unwrap().advances);
+
+        d.sh("git checkout -q two; git mv .github/workflows/t.yml .github/workflows/u.yml; git commit -qm w; git tag w");
+        assert!(d.look(Some(&two), &d.commit("w"), &d.pack("w ^two"), LIMIT).unwrap().workflows);
+
+        // A merge with something that the branch did not have.
+        d.sh("git checkout -q two; git merge -q -s ours -m merge other; git tag merge");
+        let found = d.look(Some(&two), &d.commit("merge"), &d.pack("merge ^two"), LIMIT).unwrap();
+        assert!(found.advances && found.older_missing && found.commits_total == 2, "{found:?}");
+        // A message cannot pass for the parent of its commit.
+        d.sh(&format!(
+            "git checkout -q one; echo 4 >> a; git commit -qam \"$(printf 'x\\n\\nparent {}')\"; git tag liar",
+            two.as_str()
+        ));
+        let found = d.look(Some(&two), &d.commit("liar"), &d.pack("liar"), LIMIT).unwrap();
+        assert!(!found.advances && !found.older_missing);
+    }
+
+    #[test]
+    #[ignore = "needs git: ./dev.sh --systemd"]
+    fn a_pack_that_is_not_right_is_refused() {
+        let d = Dir::new("bad");
+        d.sh(&format!("git init -q -b main .; {START}; echo 2 >> a; echo d > dir/d; git add .; git commit -qm two; git tag two; echo 3 >> a; git commit -qam three; git tag three"));
+        let (one, two, three) = (d.commit("one"), d.commit("two"), d.commit("three"));
+        let good = d.pack("two ^one");
+        assert!(d.look(Some(&one), &two, &good, LIMIT).is_ok());
+        let refused = |new: &Commit, pack: &[u8], limit: u64, why: &str| {
+            let e = d.look(Some(&one), new, pack, limit).unwrap_err().to_string();
+            assert!(e.contains(why), "{why}: {e}");
+        };
+        refused(&two, &good[..good.len() / 2], LIMIT, "the pack is not right");
+        refused(&two, b"", LIMIT, "the pack is not right");
+        refused(&two, b"not a pack at all", LIMIT, "the pack is not right");
+        refused(&two, &good, 100, "the pack is not right");
+        refused(&three, &good, LIMIT, "the commit is not in the pack");
+        // The one in the middle is missing, and with it a folder.
+        refused(&three, &d.pack("three ^two"), LIMIT, "the pack does not have everything");
+        // A thin pack needs files that Nedry does not have.
+        let thin = d.sh("printf 'two\\n^one\\n' | git pack-objects --revs --thin --stdout -q");
+        assert!(thin.len() < good.len());
+        refused(&two, &thin, LIMIT, "the pack is not right");
+        // A folder without its content, and something that is not a commit.
+        let only = d.sh("git rev-parse two | git pack-objects --stdout -q");
+        refused(&two, &only, LIMIT, "the pack does not have everything");
+        let tree = d.commit("two^{tree}");
+        refused(&tree, &good, LIMIT, "what is pushed is not a commit");
+        // A name that goes out of the repository, as in the attacks to `git clone`.
+        d.sh("printf '100644 blob %s\\t.git\\n' $(git rev-parse two:c) | git mktree > t; git commit-tree -p one -m evil $(cat t) > e; git tag evil $(cat e)");
+        refused(&d.commit("evil"), &d.pack("evil ^one"), LIMIT, "the pack is not right");
+    }
+
+    #[test]
+    #[ignore = "needs git: ./dev.sh --systemd"]
+    fn long_lists_are_cut_and_counted_and_text_is_plain() {
+        let d = Dir::new("long");
+        d.sh(&format!("git init -q -b main .; {START}; mkdir many; for i in $(seq 1100); do echo $i > many/$i; done; git add .; git commit -qm \"$(printf 'red \\033[31m')\"; for i in $(seq 220); do git commit -q --allow-empty -m $i; done; mkdir -p .GitHub; echo > zz; git add .; git commit -qm last; git tag last"));
+        let found = d.look(Some(&d.commit("one")), &d.commit("last"), &d.pack("last ^one"), LIMIT).unwrap();
+        assert_eq!((found.commits.len(), found.commits_total), (MAX_COMMITS, 222));
+        assert_eq!((found.files.len(), found.files_total), (MAX_FILES, 1101));
+        d.sh("git checkout -q one; git commit -q --allow-empty -m \"$(printf 'red \\033[31m')\"; git tag red");
+        let red = d.look(Some(&d.commit("one")), &d.commit("red"), &d.pack("red ^one"), LIMIT).unwrap();
+        assert_eq!(red.commits.first().unwrap().subject, "red [31m");
+        assert!(red.files.is_empty());
+    }
+}

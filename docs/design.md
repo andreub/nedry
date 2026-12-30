@@ -373,7 +373,7 @@ nedry ssh backup-host -- systemctl status restic
 
 ### How a push works
 
-The policy and the step that sends are built; the rest is not. What is decided, so that what is approved is exactly what reaches GitHub:
+The policy, the write key, the step that opens the pack (`crates/nedry/src/look.rs`) and the step that sends are built; what joins them, the signed request and the page are not. What is decided, so that what is approved is exactly what reaches GitHub:
 
 1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. `nedry push` makes it; later the helper of `git push` does the same.
 2. **The policy first.** The repository and the branch have to match a `git-push` rule, and the requester needs a `git-read` rule for the same repository. A pattern is a whole name, or a start followed by `*`. Tags and deletions are refused in the first version.
@@ -382,7 +382,7 @@ The policy and the step that sends are built; the rest is not. What is decided, 
 5. **What is signed** is the repository, the branch, the old and the new commit and the SHA-256 of the pack, with a context of its own (`nedry/v1/push`): a signature for a push is worthless for a command, and the other way round.
 6. **The write key appears only now** (another one, made with `sudo nedry key add REQUESTER REPO --write` and never used to read), in a unit that starts after the approval and moves that one branch to that one commit. It speaks Git's protocol by itself (`crates/nedry/src/push.rs`, tested against a real `git receive-pack`), so no other program opens the pack while that key is there, and GitHub gets the same bytes that were signed. It tells GitHub which commit it expects there, the old one. If somebody moved the branch in between, nothing is pushed and the requester has to ask again.
 
-If Nedry cannot prove that the push only advances the branch, it shows it as forced. The key can write in the whole repository, because a deploy key cannot be limited to a branch: the branch is a limit that Nedry keeps, and GitHub's own branch rules should protect `main` as well.
+If Nedry cannot prove that the push only advances the branch, it shows it as forced. After a merge, the pack has commits whose parents are not in it: Nedry ends the history there, which can hide that one commit comes after another but never invent it, and says that older commits are missing. The key can write in the whole repository, because a deploy key cannot be limited to a branch: the branch is a limit that Nedry keeps, and GitHub's own branch rules should protect `main` as well.
 
 ### Keys created on demand
 
