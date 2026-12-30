@@ -126,7 +126,7 @@ sudo install -m 755 nedry-hub-update /usr/local/sbin/
 sudo install -m 600 nedry-hub-update.conf /etc/ && sudo nano /etc/nedry-hub-update.conf   # the folder of compose.yaml
 ```
 
-Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is. The version stays in `.env`, which wins over `compose.yaml`.
+Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is: the notes of each release have both commands ready to copy. The version stays in `.env`, which wins over `compose.yaml`.
 
 ## Install on a host
 
