@@ -239,3 +239,35 @@ fn a_reader_that_stays_open_does_not_stop_the_others() {
     }
     let _ = UnixStream::connect(w.socket("host-a", "bot")).unwrap().write_all(b"\n");
 }
+
+#[test]
+#[ignore = "needs systemd"]
+fn the_key_that_can_write_is_another_one_and_is_never_used_to_read() {
+    let (mut w, _server) = world("");
+    let dir = w.dir.join("host-a");
+    let run = |args: &[&str]| {
+        let out = Command::new(binary("nedry")).arg("key").args(args).arg("--config").arg(&dir).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (repo, folder) = ("github:example/web", w.dir.join("host-a/keys/bot/github/example"));
+    let (made, said) = run(&["add", "bot", repo, "--write"]);
+    assert!(made && said.contains("nedry/host-a/bot/write") && said.contains("Allow write access"), "{said}");
+    assert!(said.contains("it needs a rule with can: git-push"), "{said}");
+    assert_eq!(std::fs::metadata(folder.join("web.write")).unwrap().permissions().mode() & 0o777, 0o600);
+    fails(&git(&w, "bot", BOT, &["ls-remote", "git@github.com:example/web.git"]), "sudo nedry key add bot github:example/web");
+
+    let (made, said) = run(&["add", "bot", repo]);
+    assert!(made && said.contains("without write access") && !said.contains("it needs a rule"), "{said}");
+    let public = |what: &str| std::fs::read_to_string(folder.join(format!("web.{what}.pub"))).unwrap();
+    assert_ne!(public("read").split(' ').nth(1), public("write").split(' ').nth(1));
+    assert_eq!(run(&["list"]).1, "bot\tgithub:example/web\tread\nbot\tgithub:example/web\twrite\n");
+
+    w.restart_with("host-a", "policy.yaml", |t| {
+        t + "  - id: bot-push\n    who: bot\n    can: git-push\n    repos: [\"github:example/web\"]\n    branches: [\"bot/*\"]\n    approval: required\n    approvers: [admin]\n"
+    });
+    assert!(!run(&["add", "bot", repo, "--write"]).1.contains("it needs a rule"));
+
+    assert!(run(&["remove", "bot", repo, "--write"]).0);
+    assert_eq!(run(&["list"]).1, "bot\tgithub:example/web\tread\n");
+    assert!(!folder.join("web.write.pub").exists() && !run(&["remove", "bot", repo, "--write"]).0);
+}

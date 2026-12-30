@@ -240,6 +240,11 @@ impl Policy {
         Ok(())
     }
 
+    /// Whether that requester may ask to push to some branch of that repository.
+    pub fn pushes_to(&self, requester: &str, repo: &Repo) -> bool {
+        self.rules.iter().any(|r| r.can == Can::GitPush && r.from.is_none() && r.who == requester && r.repos.contains(repo))
+    }
+
     /// Whether that requester may ask to push to that branch.
     pub fn push(&self, requester: &str, repo: &Repo, branch: &Branch) -> Option<PushRule> {
         let rule = self.rules.iter().find(|r| {
