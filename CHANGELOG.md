@@ -13,6 +13,11 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 - **The settings say which version the hub has.**
 - **"There is more below" never skips a part**, not even in a very low window: it goes on by less than what is in view.
 
+### When you update
+
+- Works together with 0.5.0, in both directions.
+- The notifications of an iPhone or a Mac change the next time that Nedry is opened there. This one time, load the page again by hand: the list of 0.5.0 does not do it alone.
+
 ## 0.5.0 (2026-12-30)
 
 ### New

@@ -72,7 +72,7 @@
       <p>For a Linux host with systemd, and <a href="https://github.com/andreub/nedry#run-a-hub">a hub that is already running</a>. Use a folder that no other user can write to, because root runs that file.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copy" data-done="copied">copy</button></div>
-        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.5.0 x<span class="s">)</span>
+        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.5.1 x<span class="s">)</span>
 </span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> cp <span class="s">"$id"</span>:/my-host .
 </span><span class="ln"><span class="c">docker</span> rm <span class="s">"$id"</span>
 </span><span class="ln"><span class="c">nano</span> my-host/policy.yaml  <span class="k"># who may ask, and what for</span>
