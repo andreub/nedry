@@ -877,6 +877,30 @@ fn each_kind_of_request_says_what_it_is() {
         asked.end();
     }
 
+    // Variables are open, and the page says when they do not fit. A strange folder is a warning too.
+    let odd = w.home(BOT).join("a\u{202e}b");
+    std::fs::create_dir(&odd).unwrap();
+    let long = |name: &str| format!("{name}={}", "x".repeat(200 - name.len()));
+    let (a, z, l, d) = (long("LC_ALL"), long("TZ"), long("LANG"), long("DEBIAN_FRONTEND"));
+    let asked = w.ask(
+        "host-a",
+        &["--dir", odd.to_str().unwrap(), "--env", &a, "--env", &z, "--env", &l, "--env", &d, "--step", "true", "--step", "true"],
+    );
+    b.open(&format!("/r/{}", asked.id));
+    assert!(b.text(".warn").contains("caracteres invisibles"));
+    b.shot("k-variables");
+    assert_eq!(b.text(".below"), "Hay más abajo");
+    // As many times as it takes, and it never stays in the same place.
+    for _ in 0..4 {
+        if b.act(json!({ "op": "elements", "at": ".below:not([hidden])" })) == json!(1) {
+            b.click(".below");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    b.act(json!({ "op": "gone", "at": ".below:not([hidden])" }));
+    w.deny(&asked.id);
+    asked.end();
+
     // With a long command the warning is out of sight, and the buttons say so.
     let long = "palabra ".repeat(120);
     let asked = w.ask("host-a", &["--", "sh", "-c", &format!("echo {long}")]);
@@ -919,6 +943,20 @@ fn the_history_can_be_filtered_and_opened() {
         assert!(b.text(&format!("[data-filter={filter}]")).starts_with('1'));
     }
     b.shot("k-filter");
+    // A change of the list keeps the keyboard where it was, and does not move the page.
+    b.click("[data-filter=all]");
+    for at in ["[data-filter=no]", "a.old:last-of-type"] {
+        b.act(json!({ "op": "focus", "at": at }));
+        let was = b.act(json!({ "op": "focused" }));
+        let mut asked = w.ask("host-b", &["--", "true"]);
+        b.act(json!({ "op": "waiting", "is": 1 }));
+        let kept = b.act(json!({ "op": "focused" }));
+        assert_eq!(kept, was);
+        asked.child.kill().unwrap();
+        asked.child.wait().unwrap();
+        b.act(json!({ "op": "waiting", "is": 0 }));
+    }
+    b.click("[data-filter=no]");
     b.no_problems();
     // It is still there after the hub restarts, for its owner only, and a broken file does not stop it.
     let folder = w.dir.join("data/requests");
@@ -926,13 +964,13 @@ fn the_history_can_be_filtered_and_opened() {
     let mode =
         |p: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777;
     let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path()).collect();
-    assert_eq!((mode(&folder), files.len()), (0o700, 3));
+    assert_eq!((mode(&folder), files.len()), (0o700, 5));
     assert!(files.iter().all(|f| mode(f) == 0o600));
     std::fs::write(folder.join(format!("{}.json", "A".repeat(43))), "{").unwrap();
     w.start_hub();
     w.connected();
     b.open("/");
-    assert_eq!(rows(&mut b), 3);
+    assert_eq!(rows(&mut b), 5);
     b.click("[data-filter=no]");
     b.click("a.old");
     b.phase("denied");

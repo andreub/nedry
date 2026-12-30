@@ -33,6 +33,8 @@ async function approvalPage() {
   // As the list and the policy name it. The host does not know who asked on another one: the hub says it.
   const requester = r.requester.from ? `${r.requester.name}@${r.requester.from}` : r.requester.name;
   const cells = [whoCell(requester, r.host, ...(r.requester.from ? [el('p', { class: 'small', id: 'from' }, T.hubSays)] : [])), whereCell(target(r.run_as, r.host))];
+  // Before the warnings, because it is one if a folder or a rule has unusual characters.
+  const places = folders.map((f) => el('p', {}, ...safe(f))), rule = safe(r.rule);
   const flags = [...(oddSeen ? ['odd'] : []), ...r.flags.filter((f) => f !== 'mutable-folder')];
   // `mutable-input:/some/path` says where, below its warning.
   const about = (f) => flags.filter((x) => x.startsWith(`${f}:`)), kinds = flags.filter((f) => !flags.some((x) => x !== f && f.startsWith(`${x}:`)));
@@ -47,9 +49,9 @@ async function approvalPage() {
   const fact = (name, ...is) => el('div', {}, el('dt', {}, `${name}:`), el('dd', {}, ...is));
   const details = fold(T.details, safe(folders.length > 1 ? '' : folders[0]), env.length > 0,
     el('dl', { class: 'facts' },
-      fact(T.folder, ...folders.map((f) => el('p', {}, ...safe(f))), ...(r.flags.includes('mutable-folder') ? [small(T.canChange)] : [])),
+      fact(T.folder, ...places, ...(r.flags.includes('mutable-folder') ? [small(T.canChange)] : [])),
       fact(T.env, ...(env.length ? env : [T.noEnv])),
-      fact(T.rule, ...safe(r.rule))),
+      fact(T.rule, ...rule)),
     ...(flags.length ? [] : [small(T.none)]));
   details.classList.add('first');
   app.replaceChildren(bar(title(T.request)), body, ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []), details, pageFoot(code, r), ...controls);

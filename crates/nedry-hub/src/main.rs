@@ -161,14 +161,14 @@ impl Hub {
     /// `from` is the push address of the page that did it, if it said so.
     fn set_from(&self, id: &str, entry: &Entry, phase: Phase, exit: Option<i32>, from: Option<String>) {
         let status = Status { phase, exit };
-        let before = entry.status.send_replace(status).phase;
+        let before = entry.status.send_replace(status);
         // Also while it runs: the command may be the one that updates this hub. One that waits is published again by its host.
-        if phase != Phase::Pending {
+        if phase != Phase::Pending && before != status {
             self.archive.keep(id, entry, status);
         }
         self.refresh();
         if let Some(push) = &self.push {
-            match (before, phase) {
+            match (before.phase, phase) {
                 (Phase::Pending, Phase::Pending) => {}
                 (Phase::Pending, _) => push.settled(from),
                 // The answer was lost on its way to the host, so it waits again, and its notification is gone.
@@ -219,18 +219,29 @@ impl Hub {
         });
     }
 
-    /// What was running when this hub stopped. Its host says how it ended, unless that host is gone too.
+    /// What was running when this hub stopped. Its host says how it ended, however long it takes, unless that host is gone.
     fn close_old(self: &Arc<Self>) {
         let hub = Arc::clone(self);
-        let old: Vec<String> =
+        let mut old: Vec<String> =
             lock(&self.requests).iter().filter(|(_, e)| !e.phase().is_final()).map(|(id, _)| id.clone()).collect();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
-            let requests = lock(&hub.requests);
-            for (id, entry) in old.iter().filter_map(|id| requests.get_key_value(id)) {
-                if matches!(entry.phase(), Phase::Answered | Phase::Running) {
-                    hub.set(id, entry, Phase::Lost, None);
+            // The host says the end again until this hub has it. An older host does not, so a day is enough.
+            for hour in 1..=24 {
+                if old.is_empty() {
+                    return;
                 }
+                tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
+                let requests = lock(&hub.requests);
+                old.retain(|id| {
+                    let Some(entry) = requests.get(id).filter(|e| matches!(e.phase(), Phase::Answered | Phase::Running)) else {
+                        return false;
+                    };
+                    let connected = lock(&hub.streams).get(&entry.host).is_some_and(|s| !s.is_closed());
+                    if !connected || hour == 24 {
+                        hub.set(id, entry, Phase::Lost, None);
+                    }
+                    connected
+                });
             }
         });
     }
@@ -275,10 +286,12 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
 impl Hub {
     fn store(&self, id: String, new: Entry) -> StatusCode {
         let mut requests = lock(&self.requests);
-        if let Some(old) = requests.get(&id) {
+        if let Some(old) = requests.get_mut(&id) {
             if old.host != new.host || old.bytes != new.bytes {
                 return StatusCode::CONFLICT;
             }
+            // One that comes from the disk does not have them.
+            old.credentials = new.credentials;
             // Keeps the pages that are following it.
             self.set(&id, old, Phase::Pending, None);
             return StatusCode::OK;

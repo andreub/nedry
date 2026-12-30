@@ -61,11 +61,18 @@ export function answer({ data, bytes, request, context, phases, panel }) {
   // The buttons are always in view, so they say when there is something below them that matters. Under the first fold there
   // are only details.
   const bad = panel.querySelector('.bad'), last = el('div', { class: 'end' });
-  const below = el('button', { type: 'button', onclick: () => (hides(bad) ? bad : last).scrollIntoView({ block: 'center' }) });
+  const below = el('button', { type: 'button', onclick: () => next(hides(bad) ? bad : end()) });
+  // Open details are to be read too: that is how variables are shown.
+  const end = () => { const fold = last.nextElementSibling; return fold?.open ? fold.lastElementChild : last; };
   const hides = (node) => Boolean(node) && node.getBoundingClientRect().bottom > dock.getBoundingClientRect().top + 8;
+  // To where it starts, or one screen further if it does not fit, so that nothing is skipped.
+  const next = (node) => {
+    const { top: from, bottom: to } = node.getBoundingClientRect(), edge = dock.getBoundingClientRect().top;
+    scrollBy({ top: Math.min(to - edge + 16, Math.max(from - 80, edge - 100, 40)) });
+  };
   const look = () => {
     const warning = hides(bad);
-    below.hidden = !warning && !hides(last);
+    below.hidden = !warning && !hides(end());
     below.className = `below ${warning ? 'red' : ''}`;
     below.textContent = warning ? T.warningBelow : T.moreBelow;
   };
@@ -74,6 +81,7 @@ export function answer({ data, bytes, request, context, phases, panel }) {
   const start = () => {
     panel.before(top);
     document.querySelector('.fold').before(last);
+    last.nextElementSibling.addEventListener('toggle', look);
     look();
     for (const e of ['scroll', 'resize']) addEventListener(e, look, { passive: true });
     clocks(); setInterval(clocks, 1000);

@@ -2,7 +2,7 @@
 //! an old request cannot be answered, and the log of each host is what proves what ran.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::SystemTime;
 
 use nedry_core::{b64, unb64};
@@ -14,6 +14,8 @@ use crate::{Entry, Status};
 
 const MAX_KEPT: usize = 200;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
+/// Waiting to be written. A host that sends more than the disk can take loses rows of the history, and not the hub its memory.
+const MAX_WAITING: usize = 32;
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
@@ -25,7 +27,7 @@ struct Kept {
 }
 
 /// A thread writes, so nobody waits for the disk.
-pub struct Archive(Option<Sender<(String, Kept)>>);
+pub struct Archive(Option<SyncSender<(String, Kept)>>);
 
 /// As `random_id` makes them. The name of a file comes from it, and a host chose it.
 fn is_id(id: &str) -> bool {
@@ -49,7 +51,7 @@ impl Archive {
                 Err(e) => eprintln!("nedry-hub: {}: {e}", file.path().display()),
             }
         }
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(MAX_WAITING);
         std::thread::Builder::new().name("archive".into()).spawn(move || write_all(&folder, &rx))?;
         Ok((Archive(Some(tx)), found))
     }
@@ -63,7 +65,9 @@ impl Archive {
             summary: entry.summary.clone(),
             status,
         };
-        let _ = tx.send((id.to_owned(), kept));
+        if tx.try_send((id.to_owned(), kept)).is_err() {
+            eprintln!("nedry-hub: the disk is too slow, so the history misses a change of {id}");
+        }
     }
 }
 
