@@ -29,6 +29,10 @@ const PROGRAM: &str = "/usr/local/bin/nedry";
 const NOTIFY_PROGRAM: &str = "/usr/local/bin/nedry-notify";
 const UNIT: &str = "/etc/systemd/system/nedryd.service";
 const NOTIFY_UNIT: &str = "/etc/systemd/system/nedry-notify.service";
+/// To update this host with an approved request.
+const UPDATE: &str = "/usr/local/sbin/nedry-update";
+const UPDATE_TEXT: &str = include_str!("../../../systemd/nedry-update");
+const UPDATE_DIR: &str = "/var/lib/nedry-update";
 const NOTIFY_USER: &str = "nedry-notify";
 const UNIT_TEXT: &str = include_str!("../../../systemd/nedryd.service");
 const NOTIFY_UNIT_TEXT: &str = include_str!("../../../systemd/nedry-notify.service");
@@ -205,6 +209,7 @@ fn install(options: &Options) -> Done {
     let copy = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     files.push(File::new(PROGRAM, copy(&program)?, 0o755, true));
     files.push(File::new(UNIT, UNIT_TEXT, 0o644, true));
+    files.push(File::new(UPDATE, UPDATE_TEXT, 0o755, false));
     // Notifications are another program. It is optional, and goes next to this one.
     let notify = program.with_file_name("nedry-notify");
     let with_notify = notify.exists();
@@ -249,7 +254,8 @@ fn install(options: &Options) -> Done {
     files.retain(|f| !f.is_the_same());
     let active = works("systemctl", &["-q", "is-active", "nedryd"]);
     let restart = !active || files.iter().any(|f| f.restart);
-    if active && restart {
+    // Only looking is always possible: `nedry-update` does it from an approved command.
+    if active && restart && !options.dry_run {
         nothing_is_running()?;
     }
     for file in &files {
@@ -364,6 +370,7 @@ fn verify() -> Done {
     }
     all.check(only_root_changes(Path::new(PROGRAM)), "only root can change the program");
     all.check(only_root_changes(Path::new(UNIT)), "only root can change the service");
+    all.check(only_root_changes(Path::new(UPDATE)), "only root can change nedry-update");
     match config::policy(dir) {
         Ok(_) => all.check(true, "the policy is valid"),
         Err(e) => all.check(false, &e),
@@ -467,10 +474,10 @@ fn uninstall(yes: bool) -> Done {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{path}: {e}")),
         _ => Ok(()),
     };
-    for path in [UNIT, NOTIFY_UNIT, PROGRAM, NOTIFY_PROGRAM] {
+    for path in [UNIT, NOTIFY_UNIT, PROGRAM, NOTIFY_PROGRAM, UPDATE] {
         gone(std::fs::remove_file(path), path)?;
     }
-    for path in [DIR, NOTIFY_DIR, "/run/nedry"] {
+    for path in [DIR, NOTIFY_DIR, UPDATE_DIR, "/run/nedry"] {
         gone(std::fs::remove_dir_all(path), path)?;
     }
     run("systemctl", &["daemon-reload"])?;

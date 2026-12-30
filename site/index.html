@@ -61,7 +61,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copy" data-done="copied">copy</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guided, about 5 minutes</span>
-</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.3  <span class="k"># what is new</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.4  <span class="k"># what is new</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># removes everything</span>
 </span></code></pre>
       </div>
@@ -75,13 +75,13 @@
         <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.3.1 x<span class="s">)</span>
 </span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> cp <span class="s">"$id"</span>:/my-host .
 </span><span class="ln"><span class="c">docker</span> rm <span class="s">"$id"</span>
-</span><span class="ln"><span class="c">nano</span> my-host/*.yaml  <span class="k"># edit both files</span>
+</span><span class="ln"><span class="c">nano</span> my-host/policy.yaml  <span class="k"># who may ask, and what for</span>
 </span><span class="ln"><span class="c">sudo</span> ./nedry install <span class="o">--name</span> my-host <span class="o">\</span>
     <span class="o">--hub</span> nedry.example.com <span class="o">--config</span> my-host/
 </span><span class="ln"><span class="c">sudo</span> nedry verify
 </span></code></pre>
       </div>
-      <p><code>my-host/</code> has <code>policy.yaml</code>, what may be asked, and <code>requesters.yaml</code>, which Unix user asks. That user must exist already. Without them the host refuses everything. The <a href="https://github.com/andreub/nedry#install-on-a-host">README</a> explains how to check who made the image, how to build it yourself, and the rest.</p>
+      <p><code>my-host/</code> has <code>policy.yaml</code>: which Unix users may ask, and what for. Those users must exist already. Without it the host refuses everything. The <a href="https://github.com/andreub/nedry#install-on-a-host">README</a> explains how to check who made the image, how to build it yourself, and the rest.</p>
     </div>
   </div>
 
@@ -240,6 +240,9 @@
   <div class="main">
     <pre class="policy" tabindex="0"><code><span class="k"># /etc/nedry/policy.yaml</span>
 <span class="c">version</span><span class="o">:</span> 1
+<span class="c">requesters</span><span class="o">:</span>
+  <span class="c">bot</span><span class="o">:</span>
+    <span class="c">user</span><span class="o">:</span> bot
 <span class="c">rules</span><span class="o">:</span>
   <span class="k"># "bot": full use, always asking for what matters</span>
   - <span class="c">id</span><span class="o">:</span> bot-any
@@ -252,7 +255,7 @@
     <ul class="list">
       <li>The requester <code>bot</code> may ask for any command, but only to run as <code>root</code>.</li>
       <li>Every such request waits for an approval from <code>admin</code>, one of the approvers pinned on this host.</li>
-      <li>Another file, <code>requesters.yaml</code>, says which Unix user <code>bot</code> is.</li>
+      <li><code>requesters</code> says which Unix user <code>bot</code> is.</li>
       <li>The first matching rule applies. Anything without a rule is refused at once.</li>
       <li>The policy comes before the person: an approver cannot approve something outside it.</li>
     </ul>
@@ -305,6 +308,8 @@
       <li>A script runs as the copy that you approved, even if somebody changes the file later.</li>
       <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
       <li>The policy is changed from the phone, and signed. The hub cannot change it alone.</li>
+      <li>A request on one host can run on another one, with <code>--on</code>. Nobody needs SSH keys between them, and the other host decides with its own policy.</li>
+      <li>Hosts and the hub are updated with an approved request. If the new version does not work, the one before comes back.</li>
       <li><code>nedry lock</code> refuses everything at once.</li>
       <li><code>nedry skill</code> teaches Claude Code and other agents how to ask.</li>
     </ul>
@@ -326,7 +331,7 @@
 
 <script type="application/json" id="pol-data">
 {
- "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n",
+ "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n",
  "texts": {
   "state": {
    "pending": "pending",
@@ -345,7 +350,7 @@
  },
  "scenarios": [
   {
-   "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [www-data]\n    approval: required\n    approvers: [admin]\n",
+   "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [www-data]\n    approval: required\n    approvers: [admin]\n",
    "changes": [
     {
      "gain": true,
@@ -368,11 +373,10 @@
     }
    ],
    "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
-   "after": "bot on host-a (uid 1002)\n  any command as www-data, if admin approves it",
-   "requesters": "bot:\n  user: bot\n"
+   "after": "bot on host-a (uid 1002)\n  any command as www-data, if admin approves it"
   },
   {
-   "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n",
+   "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n",
    "changes": [
     {
      "gain": true,
@@ -389,11 +393,10 @@
     }
    ],
    "before": "bot on host-a (uid 1002)\n  any command as root, if admin approves it",
-   "after": "bot on host-a (uid 1002)\n  any command as root or www-data, if admin approves it",
-   "requesters": "bot:\n  user: bot\n"
+   "after": "bot on host-a (uid 1002)\n  any command as root or www-data, if admin approves it"
   },
   {
-   "policy": "version: 1\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n  - id: ci-deploy\n    who: ci\n    can: any\n    run_as: [deploy]\n    approval: required\n    approvers: [admin]\n",
+   "policy": "version: 1\nrequesters:\n  bot:\n    user: bot\n  ci:\n    user: ci\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root]\n    approval: required\n    approvers: [admin]\n  - id: ci-deploy\n    who: ci\n    can: any\n    run_as: [deploy]\n    approval: required\n    approvers: [admin]\n",
    "changes": [
     {
      "gain": true,
@@ -420,12 +423,10 @@
      "approver": "admin"
     }
    ],
-   "before": "nedry: this user may not ask here (it is not in requesters.yaml of this host), or the service is stopped",
-   "after": "ci on host-a (uid 1003)\n  any command as deploy, if admin approves it",
-   "requesters": "bot:\n  user: bot\nci:\n  user: ci\n"
+   "before": "nedry: this user may not ask here (it is not a requester in the policy of this host), or the service is stopped",
+   "after": "ci on host-a (uid 1003)\n  any command as deploy, if admin approves it"
   }
- ],
- "requesters": "bot:\n  user: bot\n"
+ ]
 }
 </script>
 <script type="application/json" id="sim-data">

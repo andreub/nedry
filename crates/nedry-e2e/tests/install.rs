@@ -31,8 +31,7 @@ fn main_pid() -> String {
     ok("systemctl show -p MainPID --value nedryd")
 }
 
-const NOTHING: &str =
-    "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && ! id nedry-notify";
+const NOTHING: &str = "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && test ! -e /usr/local/sbin/nedry-update && test ! -e /var/lib/nedry-update && ! id nedry-notify";
 
 #[test]
 #[ignore = "needs systemd"]

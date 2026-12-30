@@ -46,7 +46,8 @@ struct State {
     cut: bool,
     /// The rule keeps the output here.
     quiet: bool,
-    over: bool,
+    /// Since when the last event is there.
+    over: Option<Instant>,
     /// Nobody waits for it any more.
     gone: bool,
     cancel: Option<Sender<Answer>>,
@@ -71,7 +72,9 @@ impl Outbox {
             CliEvent::Refused { exit, why } => CliEvent::Refused { exit: *exit, why: why.chars().take(MAX_WHY).collect() },
             other => other.clone(),
         };
-        state.over |= matches!(event, CliEvent::Done { .. } | CliEvent::Refused { .. });
+        if matches!(event, CliEvent::Done { .. } | CliEvent::Refused { .. }) {
+            state.over.get_or_insert_with(Instant::now);
+        }
         state.events.push((size(&event), event));
         self.changed.notify_all();
     }
@@ -96,6 +99,12 @@ impl Outbox {
         if let Some(cancel) = state.cancel.take() {
             let _ = cancel.send(Answer::Cancelled);
         }
+    }
+
+    /// It ended long ago, or it ended and nobody waits for it: the rest is not worth keeping, sent or not.
+    fn given_up(&self, patience: Duration) -> bool {
+        let state = lock(&self.state);
+        state.over.is_some_and(|since| state.gone || since.elapsed() > patience)
     }
 
     pub fn when_gone(&self, tell: Sender<Answer>) {
@@ -124,7 +133,7 @@ impl Outbox {
             })
             .map(|(_, event)| event.clone())
             .collect();
-        let all = state.over && sent.saturating_add(next.len()) >= state.events.len();
+        let all = state.over.is_some() && sent.saturating_add(next.len()) >= state.events.len();
         (next, all)
     }
 }
@@ -199,9 +208,8 @@ impl Daemon {
     fn send_back(&self, id: &str, from: &str, outbox: &Outbox) {
         let mut slot = None;
         let mut sent = 0usize;
-        let mut done: Option<Instant> = None;
         loop {
-            let (events, last) = outbox.after(sent);
+            let (events, _) = outbox.after(sent);
             let count = events.len();
             let batch = FarEvents { from: from.to_owned(), first: sent, events };
             let answer = serde_json::to_vec(&batch)
@@ -213,11 +221,11 @@ impl Daemon {
                 Ok(409) => sent = 0,
                 // Nobody waits for it, or the hub does not let it go back.
                 Ok(400 | 403 | 404 | 410 | 413) => return outbox.hang_up(),
-                // The hub forgets by itself what nobody waits for.
-                _ if last && lock(&outbox.state).gone => return,
                 _ => std::thread::sleep(Duration::from_secs(1)),
             }
-            if last && done.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+            // Also when all goes well: a host that only reads, and never closes it, does not keep a place here.
+            // The hub forgets by itself what nobody waits for.
+            if outbox.given_up(PATIENCE) {
                 return;
             }
         }
@@ -371,6 +379,23 @@ mod tests {
         let all: Vec<_> = lock(&outbox.state).events.iter().map(|(_, e)| e.clone()).collect();
         assert!(serde_json::to_vec(&all).unwrap().len() < MAX_OUTPUT + 1000);
         assert!(matches!(all.last(), Some(CliEvent::Done { exit: 3 })));
+    }
+
+    /// The time to wait for the hub counts from the end of the command, also with several batches still to send.
+    #[test]
+    fn what_ended_is_not_kept_for_ever() {
+        let outbox = Outbox::default();
+        for _ in 0..4 {
+            outbox.send(&output(MAX_BATCH / 2));
+        }
+        assert!(!outbox.given_up(Duration::ZERO), "it is still running");
+        outbox.send(&CliEvent::Done { exit: 0 });
+        assert!(!outbox.after(0).1, "the end does not fit in the first batch");
+        assert!(!outbox.given_up(PATIENCE));
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(outbox.given_up(Duration::from_millis(1)));
+        outbox.hang_up();
+        assert!(outbox.given_up(PATIENCE), "nobody waits for it");
     }
 
     #[test]

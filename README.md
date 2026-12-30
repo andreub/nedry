@@ -40,7 +40,7 @@ Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificat
 
 ```bash
 demo/demo.sh tour      # about 5 minutes: it guides you step by step
-demo/demo.sh tour 0.3  # what is new in 0.3, step by step
+demo/demo.sh tour 0.4  # what is new in 0.4, step by step
 demo/demo.sh up        # update it later, keeping your hosts and passkeys
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
 demo/demo.sh down      # removes everything here, and says what to delete in Tailscale and on your phone
@@ -75,7 +75,11 @@ docker build -t nedry-browser -f browser.Dockerfile .
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1'
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test update -- --ignored --test-threads 1'
+
+# The two images of a release, and updating a hub. They use the Docker of this machine, with names of their own
+./images-test.sh
+./update-test.sh
 ```
 
 The builds are kept in the Docker volume `nedry-target`. If you work in several checkouts (Git worktrees, for example), give each one its own volume, so that they do not wait for each other or reuse each other's builds:
@@ -114,6 +118,15 @@ docker compose up -d
 ```
 
 The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration. Your tailnet must let the hosts reach it on port 443.
+
+**To update the hub from the phone** (0.4.0), its machine has to be a host too ([below](#install-on-a-host)). Install the script once:
+
+```bash
+sudo install -m 755 nedry-hub-update /usr/local/sbin/
+sudo install -m 600 nedry-hub-update.conf /etc/ && sudo nano /etc/nedry-hub-update.conf   # the folder of compose.yaml
+```
+
+Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is. The version stays in `.env`, which wins over `compose.yaml`.
 
 ## Install on a host
 
@@ -180,6 +193,8 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 ```
 
 Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. The phone shows both names, and the output comes back. The hub and both hosts need 0.4.0.
+
+**To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update 0.4.1`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). The first time, from 0.3.1 or older, install 0.4.0 by hand.
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 

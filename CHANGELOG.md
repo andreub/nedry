@@ -7,10 +7,15 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 ### New
 
 - **Ask on one host for another**: `nedry run --on HOST`. Nobody needs SSH keys between them. The other host decides with its own policy, in a rule with `from`, and the exit code comes back, with the output: up to about 1 MiB, through the hub, which could read it. `return_output: false` in the rule keeps the output on its host. It goes on if the hub starts again in the middle.
+- **Update the hub from the phone**: `nedry-hub-update`, a script for its machine. If the new version does not work, the one before comes back by itself, with its data. The README says how to install it.
+- **Update a host from the phone**: `nedry-update`, which `nedry install` puts on each host. It goes back by itself too.
 - **One file for the policy**: the requesters (which Unix user is behind each name) can be a `requesters:` section of `policy.yaml`, so `requesters.yaml` is not needed. `nedry policy set` accepts either form, and a host with both the section and the file refuses everything until one of them goes.
+
+To explore it: `demo/demo.sh tour 0.4`.
 
 ### When you update
 
+- `nedry-update` comes with 0.4.0, so the update to 0.4.0 itself is still by hand.
 - `--on` needs 0.4.0 on the hub and on both hosts. The rest works with 0.2.0 or newer.
 - A policy with `from` is not valid for an older host, which then refuses everything: update the host before you write it.
 - Nothing has to be done for the two files: a host with `policy.yaml` and `requesters.yaml` keeps working, and `install` does not touch them. To change to one file, put the requesters in a `requesters:` section of `policy.yaml`, and remove `requesters.yaml`: `sudo nedry policy set DIR` does both at once, and shows that nobody gains or loses anything. An older `nedryd` does not understand the section, so update the host before you write it.
