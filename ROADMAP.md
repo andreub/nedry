@@ -26,12 +26,23 @@ A clearer page for the phone, for the list with its history and for one request:
 
 **Done when** the owner approves a real request with it, on their servers. The update from the phone is used for the first time to install it.
 
+## Then: 0.5.1
+
+Small things: a notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)), and "There is more below" in very short windows.
+
 ## Later: 0.6.0
 
-GitHub without credentials in the hands of the requesters (phase 4):
+All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
 
 1. **Read private repositories without asking**, only the ones in the policy. It is written, in [#38](https://github.com/andreub/nedry/pull/38): it needs a trial with a real private repository.
 2. **`git push` with approval**, with the commits on the page.
+3. **Branches and tags**: create, move and delete them, with approval. Rewriting or deleting what is already there is a red warning.
+4. **Create a repository**, with approval: its owner, name and whether it is public are on the page. Then it can be read and pushed to by the same rules.
+5. **Nedry creates the key of each repository**, so nobody makes them by hand.
+
+To decide first: creating repositories and keys needs a credential that can do more than one repository, and it is the most valuable one that Nedry would keep.
+
+**Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
 
 ## 1. First version
 
@@ -69,6 +80,8 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 
 - [ ] Reads that never ask, only from the repositories in the policy
 - [ ] `git-push`, with the commits on the page
+- [ ] Branches and tags, and a red warning for what rewrites or deletes
+- [ ] Create a repository, with approval
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked
