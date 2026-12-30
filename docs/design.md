@@ -284,7 +284,8 @@ For common interpreters (`bash`, `sh`, `python3`, `node`, `perl`) the CLI attach
 What a snapshot does not cover: a script that calls other files, or commands that read a directory (`make -C dir`, `docker compose -f file`). If an
 argument points to something the requester can write and that is not attached, the request gets the flag
 **`mutable-input`**, and the page shows it in red with the paths (`mutable-input:PATH`, five at most). The working directory counts too, but only if the command reads it:
-it, or an attached script, has the name of a program that obeys a file of its folder (`make`, `docker compose`, `npm`, `git`…, `READS_FOLDER` in `nedry-policy`), or a path with `./` or `../`.
+it, or an attached script, has the name of a program that obeys a file of its folder (`make`, `docker compose`, `npm`, `git`…, `READS_FOLDER` in `nedry-policy`), runs a script by a relative name, or has a path with `./` or `../`.
+Files that are named inside `sh -c` or an attached script are looked at like the arguments.
 If not, the flag is `mutable-folder`, and the page says it in the details, not in red: nearly every command runs in a folder of the requester, and a warning that is always there is not read.
 The list can miss a program, so the folder is always in the details. Deployments should start from a merged commit in a checkout the requester cannot write.
 
@@ -1113,7 +1114,7 @@ Being on the hub gives nothing: any device in `viewers` can create a passkey the
 
 **Removing a host** from the settings takes the signature of a passkey that the host trusts (context `nedry/v1/remove-host`, 5 minutes). If it trusts none of the ones on the hub, any of them is good: nobody can approve anything there. The host keeps its passkeys and its policy, and comes back with `sudo nedry approver add NAME` on its terminal.
 
-The history has the last 50 requests, also from before the hub restarted, and can be filtered by how they ended; each one opens its page. Among them it shows each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
+The history has the last 50 requests that ended and the last 50 changes of hosts and passkeys, also from before the hub restarted, and can be filtered by how they ended; each one opens its page. Among them it shows each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
 ### Releases
 

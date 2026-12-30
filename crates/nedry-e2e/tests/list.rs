@@ -283,3 +283,32 @@ fn the_certificate_comes_from_tailscale_and_is_renewed() {
     }
     assert!(!connects(&old));
 }
+
+/// An answer that was lost with the hub: the host publishes the request again, and says again which passkeys may answer.
+#[test]
+fn a_request_from_the_disk_waits_again_with_its_passkeys() {
+    let mut w = world();
+    let asked = w.ask("host-a", &["--", "echo", "still here"]);
+    let view = |w: &World| -> serde_json::Value {
+        serde_json::from_slice(&w.call(None, "GET", &format!("/api/v1/requests/{}", asked.id), b"").1).unwrap_or_default()
+    };
+    let before = view(&w);
+    assert!(!before["credentials"].as_array().unwrap().is_empty());
+    w.stop_hub();
+    let kept = serde_json::json!({
+        "host": "host-a", "expires_at": 0, "request": before["request"], "status": { "phase": "answered", "exit": null },
+        "summary": { "host": "host-a", "requester": "bot", "run_as": "root", "code": "", "command": [], "more_steps": 0,
+            "reason": "", "expires_at": 0, "created_at": 0, "policy": false },
+    });
+    let folder = w.dir.join("data/requests");
+    std::fs::write(folder.join(format!("{}.json", asked.id)), kept.to_string()).unwrap();
+    w.start_hub();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while view(&w)["phase"] != "pending" {
+        assert!(std::time::Instant::now() < deadline, "{}", view(&w));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(view(&w)["credentials"], before["credentials"]);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "still here\n");
+}

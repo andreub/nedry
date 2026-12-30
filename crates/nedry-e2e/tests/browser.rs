@@ -877,6 +877,24 @@ fn each_kind_of_request_says_what_it_is() {
         asked.end();
     }
 
+    // Variables are open, and the page says when they do not fit. A strange folder is a warning too.
+    let odd = w.home(BOT).join("a\u{202e}b");
+    std::fs::create_dir(&odd).unwrap();
+    let long = |name: &str| format!("{name}={}", "x".repeat(60));
+    let (a, z, l, d) = (long("LC_ALL"), long("TZ"), long("LANG"), long("DEBIAN_FRONTEND"));
+    let asked = w.ask(
+        "host-a",
+        &["--dir", odd.to_str().unwrap(), "--env", &a, "--env", &z, "--env", &l, "--env", &d, "--step", "true", "--step", "true"],
+    );
+    b.open(&format!("/r/{}", asked.id));
+    assert!(b.text(".warn").contains("caracteres invisibles"));
+    b.shot("k-variables");
+    assert_eq!(b.text(".below"), "Hay más abajo");
+    b.click(".below");
+    b.act(json!({ "op": "gone", "at": ".below:not([hidden])" }));
+    w.deny(&asked.id);
+    asked.end();
+
     // With a long command the warning is out of sight, and the buttons say so.
     let long = "palabra ".repeat(120);
     let asked = w.ask("host-a", &["--", "sh", "-c", &format!("echo {long}")]);

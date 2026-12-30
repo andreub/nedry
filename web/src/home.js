@@ -67,10 +67,12 @@ export async function homePage(app, data) {
     asked = pending;
     const now = [...joining.map(joinCard), ...items.filter(waits).map(asking)];
     // Hosts and passkeys are not requests, so they are only in the whole list.
-    const before = [...items.filter((i) => !waits(i)).map((i) => [i.created_at, TONE[i.phase], () => ended(i)]), ...history.map((e) => [e.at, null, () => eventRow(e)])].sort((a, b) => b[0] - a[0]).slice(0, 30);
+    const before = [...items.filter((i) => !waits(i)).map((i) => [i.created_at, TONE[i.phase], () => ended(i)]), ...history.map((e) => [e.at, null, () => eventRow(e)])].sort((a, b) => b[0] - a[0]);
     const of = (f) => before.filter(([, tone]) => f === 'all' || (tone !== null && FILTERS[f](tone)));
     const button = (f) => el('button', { type: 'button', 'aria-pressed': String(f === filter), 'data-filter': f, onclick: () => { filter = f; show(live); filters.querySelector(`[data-filter=${f}]`).focus(); } }, el('b', {}, String(of(f).length)), T.filters[f]);
+    const focused = filters.contains(document.activeElement) && document.activeElement.dataset.filter;
     filters.replaceChildren(...Object.keys(FILTERS).map(button));
+    if (focused) filters.querySelector(`[data-filter=${focused}]`).focus();
     waiting.replaceChildren(...(now.length ? now : [el('p', { class: 'calm' }, el('b', {}, T.nothing), ' ', T.appear)]));
     recent.replaceChildren(...of(filter).map(([, , node]) => node()));
     old.hidden = !before.length;

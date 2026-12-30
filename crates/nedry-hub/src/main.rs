@@ -219,18 +219,25 @@ impl Hub {
         });
     }
 
-    /// What was running when this hub stopped. Its host says how it ended, unless that host is gone too.
+    /// What was running when this hub stopped. Its host says how it ended, however long it takes, unless that host is gone.
     fn close_old(self: &Arc<Self>) {
         let hub = Arc::clone(self);
-        let old: Vec<String> =
+        let mut old: Vec<String> =
             lock(&self.requests).iter().filter(|(_, e)| !e.phase().is_final()).map(|(id, _)| id.clone()).collect();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
-            let requests = lock(&hub.requests);
-            for (id, entry) in old.iter().filter_map(|id| requests.get_key_value(id)) {
-                if matches!(entry.phase(), Phase::Answered | Phase::Running) {
-                    hub.set(id, entry, Phase::Lost, None);
-                }
+            while !old.is_empty() {
+                tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
+                let requests = lock(&hub.requests);
+                old.retain(|id| {
+                    let Some(entry) = requests.get(id).filter(|e| matches!(e.phase(), Phase::Answered | Phase::Running)) else {
+                        return false;
+                    };
+                    let connected = lock(&hub.streams).get(&entry.host).is_some_and(|s| !s.is_closed());
+                    if !connected {
+                        hub.set(id, entry, Phase::Lost, None);
+                    }
+                    connected
+                });
             }
         });
     }
@@ -275,10 +282,12 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
 impl Hub {
     fn store(&self, id: String, new: Entry) -> StatusCode {
         let mut requests = lock(&self.requests);
-        if let Some(old) = requests.get(&id) {
+        if let Some(old) = requests.get_mut(&id) {
             if old.host != new.host || old.bytes != new.bytes {
                 return StatusCode::CONFLICT;
             }
+            // One that comes from the disk does not have them.
+            old.credentials = new.credentials;
             // Keeps the pages that are following it.
             self.set(&id, old, Phase::Pending, None);
             return StatusCode::OK;

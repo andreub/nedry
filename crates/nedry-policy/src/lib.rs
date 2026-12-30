@@ -318,35 +318,56 @@ const READS_FOLDER: [&str; 35] = [
     "mise",
 ];
 
-/// Whether what runs depends on what is in its folder: one of those programs, also inside a script or behind `env` or
-/// `sh -c`, or a path that starts there. A wrong yes is one more warning; a wrong no still leaves the folder in the details.
-fn reads_folder(text: &str) -> bool {
-    let mut words =
-        text.split(|c: char| !(c.is_ascii_alphanumeric() || "._/-+".contains(c))).filter(|w| !w.is_empty()).peekable();
-    let mut docker = false;
-    while let Some(word) = words.next() {
-        let name = base_name(word);
-        docker |= ["docker", "podman", "nerdctl"].contains(&name);
-        let python =
-            name.starts_with("python") && words.peek().is_some_and(|next| next.starts_with("-m") || next.starts_with("-c"));
-        if READS_FOLDER.contains(&name)
-            || python
-            || docker && ["compose", "build", "buildx"].contains(&word)
-            || word.starts_with("./")
-            || word.starts_with("../")
-        {
-            return true;
-        }
-    }
-    false
+/// The parts of a command or a script that can be a name or a path.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "._/-+".contains(c))).filter(|w| !w.is_empty())
 }
+
+/// Whether what runs depends on what is in its folder: one of those programs, also inside a script or behind `env` or
+/// `sh -c`, a script that is not attached, or a path that starts there. A wrong yes is one more warning; a wrong no still
+/// leaves the folder in the details.
+fn reads_folder(text: &str) -> bool {
+    text.lines().any(|line| {
+        let (mut docker, mut python, mut shell) = (false, false, false);
+        words(line).any(|word| {
+            let name = base_name(word);
+            let short = word.strip_prefix('-').filter(|w| !w.starts_with('-'));
+            let found = READS_FOLDER.contains(&name)
+                || docker && ["compose", "build", "buildx"].contains(&word)
+                || word.starts_with("./")
+                || word.starts_with("../")
+                // A module, or code that can import one.
+                || python && short.is_some_and(|w| w.contains(['m', 'c']))
+                || (python || shell) && !word.starts_with(['-', '/']);
+            docker |= ["docker", "podman", "nerdctl"].contains(&name);
+            // `sh -c` has no script, and an absolute path is looked at as any other argument.
+            shell = SHELLS.contains(&name) || ["source", "."].contains(&word) || shell && short.is_some_and(|w| !w.contains('c'));
+            python = name.starts_with("python") || python && word.starts_with('-');
+            found
+        })
+    })
+}
+
+/// More words than these are not looked at one by one: the folder counts as read.
+const MAX_WORDS: usize = 5000;
 
 /// Warnings for the approver. They can be evaded: no flag never means "safe".
 /// `uid` is the account of the requester, if it has one here.
 pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let names: BTreeSet<String> = ask.files.iter().map(|f| format!("{{{}}}", f.name)).collect();
-    let scripts = ask.files.iter().filter_map(|f| unb64(&f.content)).any(|text| reads_folder(&String::from_utf8_lossy(&text)));
+    let scripts: String = ask
+        .files
+        .iter()
+        .filter_map(|f| unb64(&f.content))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            // `#!/bin/bash` does not run any other script.
+            if text.starts_with("#!") { text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_owned()) } else { text }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let in_scripts: BTreeSet<&str> = words(&scripts).collect();
     for step in &ask.steps {
         let line = step.argv.join(" ");
         let program = step.argv.first().map_or("", |p| base_name(p));
@@ -367,9 +388,14 @@ pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
         add("guardrail", user_tools.contains(&program) || guarded.iter().any(|g| line.contains(g)));
         // Every command has a folder, and most of them read nothing there. In red each time, it would teach to ignore the red.
         let folder = writable_by(Path::new(&step.cwd), uid);
-        let matters = folder && (scripts || reads_folder(&line));
+        // Without the attached files, which are copies.
+        let own = step.argv.iter().filter(|a| !names.contains(*a)).map(String::as_str).collect::<Vec<_>>().join(" ");
+        let named: BTreeSet<&str> = words(&own).chain(in_scripts.iter().copied()).collect();
+        let matters = folder && (named.len() > MAX_WORDS || reads_folder(&own) || reads_folder(&scripts));
         add("mutable-folder", folder && !matters);
-        let paths = step.argv.iter().filter(|a| !names.contains(*a)).chain(matters.then_some(&step.cwd));
+        let args = step.argv.iter().filter(|a| !names.contains(*a)).map(String::as_str);
+        // Also the ones inside `sh -c` and in the scripts.
+        let paths = args.chain(named.into_iter().take(MAX_WORDS)).chain(matters.then_some(step.cwd.as_str()));
         let open: BTreeSet<_> = paths
             .map(|p| Path::new(&step.cwd).join(p))
             .filter(|p| writable_by(p, uid))
@@ -638,6 +664,13 @@ mod tests {
             "sh -c cd /srv && make",
             "nice /usr/bin/terraform apply",
             "python3 -m deploy",
+            "python3 -u -m app",
+            "python3 -B -Im app",
+            "sh -c bash install.sh",
+            "sh -c bash -x install.sh",
+            "sh -c . settings",
+            "env python3 deploy.py",
+            "echo 1\nsource lib.sh",
             "bash -c . ./settings",
         ] {
             assert!(reads_folder(reads), "{reads}");
@@ -647,9 +680,37 @@ mod tests {
             "/usr/bin/id",
             "docker restart web",
             "systemctl restart makeup",
-            "python3 {a.py}",
+            "sh -c echo hello",
+            "bash -eu /usr/lib/x.sh",
+            "python3 /usr/lib/x.py",
+            "bash\nset -eu",
         ] {
             assert!(!reads_folder(not), "{not}");
         }
+    }
+
+    #[test]
+    fn a_file_named_inside_a_script_is_a_warning() {
+        let folder = std::env::temp_dir().join(format!("nedry-named-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("install.sh"), "").unwrap();
+        let cwd = folder.to_str().unwrap().to_owned();
+        let me = std::fs::metadata(&folder).unwrap().uid();
+        let ask = |argv: &[&str], script: &str| Ask {
+            steps: vec![Step { argv: argv.iter().map(|a| a.to_string()).collect(), cwd: cwd.clone() }],
+            files: vec![nedry_core::AskFile { name: "a.sh".into(), content: nedry_core::b64(script.as_bytes()) }],
+            ..Ask::default()
+        };
+        let named = format!("mutable-input:{cwd}/install.sh");
+        let red = [
+            ask(&["sh", "-c", "bash install.sh"], ""),
+            ask(&["sh", "-c", "cat install.sh"], ""),
+            ask(&["bash", "{a.sh}"], "#!/bin/bash\ncp install.sh /srv\n"),
+        ];
+        let found: Vec<bool> = red.iter().map(|a| flags(a, Some(me)).contains(&named)).collect();
+        let copy = flags(&ask(&["bash", "{a.sh}"], "#!/bin/bash\necho hello\n"), Some(me));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [true; 3]);
+        assert_eq!(copy, BTreeSet::from(["mutable-folder".to_owned()]));
     }
 }
