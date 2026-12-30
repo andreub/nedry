@@ -161,14 +161,14 @@ impl Hub {
     /// `from` is the push address of the page that did it, if it said so.
     fn set_from(&self, id: &str, entry: &Entry, phase: Phase, exit: Option<i32>, from: Option<String>) {
         let status = Status { phase, exit };
-        let before = entry.status.send_replace(status).phase;
+        let before = entry.status.send_replace(status);
         // Also while it runs: the command may be the one that updates this hub. One that waits is published again by its host.
-        if phase != Phase::Pending {
+        if phase != Phase::Pending && before != status {
             self.archive.keep(id, entry, status);
         }
         self.refresh();
         if let Some(push) = &self.push {
-            match (before, phase) {
+            match (before.phase, phase) {
                 (Phase::Pending, Phase::Pending) => {}
                 (Phase::Pending, _) => push.settled(from),
                 // The answer was lost on its way to the host, so it waits again, and its notification is gone.
