@@ -134,7 +134,7 @@ Then anybody who may ask on that host asks for the version, and you approve it: 
 It needs systemd, a C library as new as the one of Debian 13, Tailscale, Docker to get the program (or build it elsewhere and copy it), and the hub running. Use a folder that no other user can write to, because root is going to run that file:
 
 ```bash
-id=$(docker create ghcr.io/andreub/nedry-host:0.4.0 x)
+id=$(docker create ghcr.io/andreub/nedry-host:0.4.1 x)
 docker cp "$id":/nedry . && docker cp "$id":/my-host . && docker rm "$id"
 nano my-host/policy.yaml      # who may ask, and what for: read it and change it
 id bot                        # that user must exist already: sudo useradd --create-home --shell /bin/bash bot
@@ -158,12 +158,12 @@ The installer shows a QR code: scan it with your phone and add the host with you
 **To check that an image is the one that this repository made**, before you use it, with the [GitHub CLI](https://cli.github.com) signed in. It works for `nedry-hub` too:
 
 ```bash
-image=ghcr.io/andreub/nedry-host:0.4.0
+image=ghcr.io/andreub/nedry-host:0.4.1
 docker pull $image
 gh attestation verify "oci://$(docker inspect --format '{{index .RepoDigests 0}}' $image)" -R andreub/nedry
 ```
 
-To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.4.0 .` in a clone of the version (`git clone -b v0.4.0 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
+To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.4.1 .` in a clone of the version (`git clone -b v0.4.1 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
 
 **Changing the policy from the phone** is off until you turn it on, on the host:
 
@@ -208,7 +208,7 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 
 Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. Commands run as root unless you say `--as USER`. The phone shows both names, and the output comes back through the hub, which could read it. With `return_output: false` in the rule, only the exit code comes back, and nobody keeps the output: use it for commands that may print secrets. The hub and both hosts need 0.4.0.
 
-**To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update 0.4.1`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). The first time, from 0.3.1 or older, install 0.4.0 by hand.
+**To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update 0.4.2`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). The first time, from 0.3.1 or older, install 0.4.0 by hand.
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 

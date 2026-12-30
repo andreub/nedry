@@ -18,4 +18,5 @@ Gatekeeper for privileged commands. `docs/design.md` is the source of truth: cha
 - The demo grows with it: `demo/demo.sh tour` lets a person explore what is new, step by step (`demo/tour-X.Y.sh`). The owner tries the whole version there **before** the tag; nothing is published until they say that it works.
 - The site (`site/`, English and Spanish) shows a new function if it matters to somebody who does not know Nedry yet.
 - Before the tag, run the end-to-end tests with the hub of the last version and the hosts of this one, and the other way round. The changelog says if they work together.
+- The last step of every version is to update the owner's servers, the hub first and then each host, and to check them there. A version is not finished, and the next one does not start, before that. If the update needs their approval, tell them before it is asked for.
 - A message between hub and host that the other side has to understand: raise `PROTOCOL` in `crates/nedry-core/src/version.rs`, and `OLDEST_PROTOCOL` only when the old one stops working.

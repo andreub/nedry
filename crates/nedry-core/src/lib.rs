@@ -684,6 +684,9 @@ pub struct Report {
     pub policy_error: Option<String>,
     /// The ones of whoever asks. Root sees all.
     pub waiting: Vec<WaitingReport>,
+    /// Commands for other hosts that run, or whose end the hub does not have yet. A restart now would lose it. Only root sees it.
+    #[serde(default)]
+    pub undelivered: usize,
     /// Nobody, if root asks.
     pub requester: Option<Requester>,
     /// What the policy gives to that requester.

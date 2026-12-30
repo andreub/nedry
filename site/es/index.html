@@ -72,7 +72,7 @@
       <p>Para un host Linux con systemd y <a href="https://github.com/andreub/nedry#run-a-hub">un hub que ya esté en marcha</a>. Hazlo en una carpeta donde no pueda escribir ningún otro usuario, porque root ejecuta ese fichero.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copiar" data-done="copiado">copiar</button></div>
-        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.4.0 x<span class="s">)</span>
+        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.4.1 x<span class="s">)</span>
 </span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> cp <span class="s">"$id"</span>:/my-host .
 </span><span class="ln"><span class="c">docker</span> rm <span class="s">"$id"</span>
 </span><span class="ln"><span class="c">nano</span> my-host/policy.yaml  <span class="k"># quién puede pedir, y qué</span>

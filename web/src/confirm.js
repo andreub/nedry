@@ -10,6 +10,8 @@ const SERIOUS = ['guardrail', 'network-exec', 'docker-privileged'];
 
 /** The only place that says what is dangerous. New kinds of requests, such as a push, add their case here. */
 export function dangerous(request) {
+  // A new policy that gives anything to anybody. One that only takes away needs one tap.
+  if (request.changes) return request.changes.some((c) => c.gain);
   return Boolean(request.steps) && (request.run_as === 'root' || (request.flags ?? []).some((f) => SERIOUS.includes(f)));
 }
 
