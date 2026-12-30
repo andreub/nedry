@@ -309,7 +309,7 @@ pub fn lock(dir: &Path, who: Option<&str>) -> Result<(), String> {
         return replace(&dir.join(LOCKED), &(all.join("\n") + "\n"));
     };
     // A name with a mistake would lock nobody.
-    if !requesters(dir)?.contains_key(who) {
+    if !requesters(dir)?.contains_key(who) && !policy(dir)?.names(who) {
         return Err(format!("{who:?} is not a requester of this host. Nothing was locked"));
     }
     let mut all = locks(dir)?;

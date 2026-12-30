@@ -1,5 +1,6 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
+mod asks;
 mod certificate;
 mod held;
 mod history;
@@ -128,6 +129,7 @@ struct Hub {
     pairings: pairings::Pairings,
     history: history::History,
     policies: policies::Policies,
+    asks: asks::Asks,
     requests: Mutex<BTreeMap<String, Entry>>,
     streams: Mutex<BTreeMap<String, mpsc::Sender<Bytes>>>,
     /// Changes each time that the list does.
@@ -297,6 +299,7 @@ async fn stream(
     let (host, known) = hub.host(&headers, peer).await?;
     if uri.query() == Some("started=true") {
         hub.host_started(&host);
+        hub.asks_without(&host);
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
     lock(&hub.streams).insert(host.clone(), tx.clone());
@@ -443,6 +446,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
         policies: policies::Policies::load(config.data.as_deref()),
+        asks: asks::Asks::default(),
         requests: Mutex::default(),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
@@ -453,6 +457,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(data) = &config.data {
         hosts::admin(hub.clone(), data)?;
     }
+    tokio::spawn(asks::keep_tidy(hub.clone()));
     let app = Router::new()
         .route("/api/v1/hosts/join", post(hosts::join))
         .route("/api/v1/requests", post(publish))
@@ -461,6 +466,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/requests/{id}/assertion", post(assertion))
         .route("/api/v1/requests/{id}/deny", post(deny))
         .route("/api/v1/stream", get(stream))
+        .route("/api/v1/asks", post(asks::ask))
+        .route("/api/v1/asks/{id}", get(asks::asked))
+        .route("/api/v1/asks/{id}/events", post(asks::tell))
+        .route("/api/v1/asks/{id}/events/{after}", get(asks::follow))
+        .route("/api/v1/asks/{id}/close", post(asks::close))
         .route("/api/v1/ping", post(ping))
         .route("/api/v1/passkeys", post(passkeys::add))
         .route("/api/v1/passkeys/remove", post(passkeys::remove))

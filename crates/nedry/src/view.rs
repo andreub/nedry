@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, unb64};
+use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, Requester, unb64};
 use nedry_policy::{Change, What};
 
 /// Folder of the pages. Without one, nothing is written.
@@ -170,13 +170,24 @@ fn what(what: &What) -> String {
     }
 }
 
+fn who(who: &Requester) -> String {
+    let name = text(&who.name, "");
+    match (&who.from, who.uid) {
+        (Some(host), _) => {
+            format!("{name}, from the host / desde el servidor {} (the hub says so / lo dice el hub)", text(host, ""))
+        }
+        (None, Some(uid)) => format!("{name} (uid {uid})"),
+        (None, None) => name,
+    }
+}
+
 /// The page of a request, complete: nothing is cut, and nothing links or runs. Everything that the requester sent is
 /// untrusted, so each value goes through `text`.
 fn page(r: &Request, code: &str) -> String {
     let mut html = start(&r.host);
     row(&mut html, "Host / Host", &text(&r.host, ""));
     row(&mut html, "Code / Código", &text(code, ""));
-    row(&mut html, "Requester / Solicitante", &format!("{} (uid {})", text(&r.requester.name, ""), r.requester.uid));
+    row(&mut html, "Requester / Solicitante", &who(&r.requester));
     row(&mut html, "Runs as / Se ejecuta como", &text(&r.run_as, ""));
     let steps: String = r
         .steps
@@ -327,7 +338,7 @@ mod tests {
     fn pending(ask: Ask) -> PendingRequest {
         let facts = HostFacts {
             host: "host-a".into(),
-            requester: Requester { uid: 1002, name: "bot".into() },
+            requester: Requester::local(1002, "bot".into()),
             run_as: "root".into(),
             rule: "bot-any".into(),
             flags: BTreeSet::new(),
@@ -359,6 +370,7 @@ mod tests {
             env: BTreeMap::from([("K<".to_string(), "v\"'".to_string())]),
             reason: "<img src=x onerror=alert(1)>\u{200b}".into(),
             run_as: None,
+            on: None,
         }
     }
 

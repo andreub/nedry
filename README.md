@@ -167,6 +167,20 @@ sudo nedry policy check my-host  # what each requester would gain and lose
 sudo nedry policy set my-host    # the same, asks, and changes it without a restart
 ```
 
+**To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
+
+```yaml
+  - id: bot-from-host-a
+    who: bot
+    from: host-a          # the other host, as the hub knows it
+    can: any
+    run_as: [root]
+    approval: required
+    approvers: [admin]
+```
+
+Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. The phone shows both names, and the output comes back. The hub and both hosts need 0.4.0.
+
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 
 ```bash

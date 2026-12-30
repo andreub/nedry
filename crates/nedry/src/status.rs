@@ -110,7 +110,10 @@ fn status(r: &Report, troubles: &[String]) -> String {
 }
 
 fn whoami(r: &Report) -> String {
-    let mut text = r.requester.as_ref().map_or(String::new(), |me| format!("{} on {} (uid {})", me.name, r.host, me.uid));
+    let mut text = r
+        .requester
+        .as_ref()
+        .map_or(String::new(), |me| format!("{} on {} (uid {})", me.name, r.host, me.uid.unwrap_or_default()));
     if let Some(why) = r.locked.as_ref().or(r.policy_error.as_ref()) {
         return format!("{text}\nNothing for now: {why}");
     }

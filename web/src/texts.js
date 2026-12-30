@@ -1,5 +1,5 @@
 const en = {
-  title: 'Permission asked on', wants: 'wants to run as', wanted: 'asked to run as', expiredNow: 'expired',
+  title: 'Permission asked on', wants: 'wants to run as', askedOn: 'Asked on', hubSays: 'according to the hub.', wanted: 'asked to run as', expiredNow: 'expired',
   as: 'as', code: 'Code', inHost: 'on', inDir: 'in', env: 'Variables', files: 'Files', filesNote: 'This exact copy is what runs.', binary: 'Not text: it cannot be shown.',
   warnings: 'Warnings', none: 'No warnings found. That does not mean it is safe.', reason: 'Reason given by', noReason: 'No reason given.',
   holdIt: 'press and hold', holdMore: 'Keep it pressed for one second.', letGo: 'Let go', pressTwice: 'press twice', sure: 'Yes, approve', again: 'Press again to approve it.',
@@ -58,7 +58,7 @@ const en = {
   passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'It stops working here and on every host. You confirm it with your face, finger or password.', removed: 'was removed', everywhere: 'No host accepts it any more.', stillOn: 'Still accepted on', whenBack: 'It goes away on its own when they connect.', byHand: 'Remove it by hand on',
 };
 const es = {
-  title: 'Te piden permiso en', wants: 'quiere ejecutar como', wanted: 'pidió ejecutar como', expiredNow: 'caducada',
+  title: 'Te piden permiso en', wants: 'quiere ejecutar como', askedOn: 'Pedido desde', hubSays: 'según el hub.', wanted: 'pidió ejecutar como', expiredNow: 'caducada',
   as: 'como', code: 'Código', inHost: 'en', inDir: 'en', env: 'Variables', files: 'Archivos', filesNote: 'Se ejecuta exactamente esta copia.', binary: 'No es texto: no se puede mostrar.',
   warnings: 'Avisos', none: 'No se han encontrado avisos. Eso no significa que sea seguro.', reason: 'Motivo que da', noReason: 'No ha dado ningún motivo.',
   holdIt: 'mantén pulsado', holdMore: 'Mantenlo pulsado un segundo.', letGo: 'Suelta', pressTwice: 'pulsa dos veces', sure: 'Sí, aprobar', again: 'Pulsa otra vez para aprobarla.',

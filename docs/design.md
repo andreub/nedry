@@ -438,8 +438,9 @@ A command may return the same numbers, so the CLI also prints the reason on stde
 Typical case: from the phone, the user tells an assistant on host A to update host B. No SSH key from A to B is involved:
 
 1. `nedry run --on host-b` sends the operation to the `nedryd` of A, which passes it to the hub.
-2. The `nedryd` of B receives it through the stream it already has open, applies **its own policy** and creates the request.
-3. The phone shows host B, and that it was asked from host A. B verifies the signature and runs it.
+2. The hub tells the `nedryd` of B through the stream it already has open. B fetches the operation, applies **its own policy** and creates the request.
+3. The phone shows host B, and that `bot@host-a` asks. B verifies the signature and runs it.
+4. What happens goes back through the hub: the link, the output and the exit code, as if it ran on A.
 
 ```yaml
 # policy.yaml on host-b
@@ -452,10 +453,16 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
     approvers: [admin]
 ```
 
-- **B cannot verify who asked**: "bot on host A" is what the hub says. That is why a rule with `from` always needs `approval: required`; anything else is a configuration error.
-- Root on host A gives nothing on B: it can only ask.
-- Scripts attached to the request travel through the hub, as they already do to be shown.
-- **The output returns through the hub**, which could read it. It keeps it in memory only until it is delivered. `return_output: false` in the rule returns just the exit code.
+- **B cannot verify who asked**: "bot on host A" is what the hub says. That is why a rule with `from` always needs `approval: required`; anything else is a configuration error. The page says "according to the hub".
+- **A rule is for one place.** Without `from` it is only for requesters of B, and with it only for that host. A name in the rules has no `@`, so `bot@host-a` is never a requester of B. `nedry lock bot` stops both on B, and `nedry lock bot@host-a` only that one. The limits against tired approvals count each one apart.
+- Root on host A gives nothing on B: it can only ask. A checks only that the account may talk to Nedry and is not locked.
+- **It goes no further**: a request that arrives from another host cannot ask on a third one.
+- Scripts attached to the request travel through the hub, as they already do to be shown. Programs, folders and warnings are the ones of B: without `--dir`, it runs in `/`.
+- **The output returns through the hub**, which could read it. It keeps it in memory only while somebody waits for it. At most 1 MiB goes back; the exit code always does. `return_output: false` in the rule returns just the exit code.
+- **Nobody approves what nobody waits for**: Ctrl+C on A, a `nedryd` of A that starts again, or 30 seconds without A, cancel the request on B and on the phone. As on one host, a command that is already running goes on.
+- **The hub can start again in the middle.** B keeps what happened and sends it again, for up to 10 minutes after the end, and A asks again from where it was. If B starts again, A hears that nobody knows how it ended.
+- **Only the two hosts of a request can touch it**: the hub knows each one by its token, A reads and closes, B fetches and tells.
+- The hub and both hosts need protocol 2 (0.4.0). With an older one, A says at once which one to update.
 - The `ssh` type stays for machines without `nedryd`.
 - **The host of the hub is one more host**, so the hub can be updated this way too. The hub restarts in the middle of that request: the `nedryd` of its host goes on, and gives the result when the hub is back.
 - **`nedryd` can update itself too**, in two parts, because a restart loses whatever it is running. The approved command only checks and prepares the new program: a version of the official image, named in the request and pinned by its digest. When it has ended and its result is saved, a separate systemd unit changes the program, restarts `nedryd` and waits for it to answer `nedry verify`. If it does not, the unit puts the last program back. The request never names a file that the requester can write, and an older version than the installed one is refused, unless the approver sees that it is a step back.
@@ -471,6 +478,8 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `POST /api/v1/requests` | host | Publish the request bytes |
 | `GET /api/v1/stream` | host | Permanent stream: decisions and heartbeat |
 | `POST /api/v1/requests/{id}/cancel`, `/result` | host | Close it |
+| `POST /api/v1/asks`, `GET .../{id}/events/{after}`, `POST .../{id}/close` | host that asks | Ask on another host, follow it, and stop waiting |
+| `GET /api/v1/asks/{id}`, `POST .../{id}/events` | host that runs it | Fetch it, and say what happens |
 | `GET /r/{id}` | phone | Approval page |
 | `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
 | `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |

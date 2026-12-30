@@ -50,7 +50,7 @@ impl Summary {
         }
         Summary {
             host: request.host.clone(),
-            requester: request.requester.name.clone(),
+            requester: request.requester.label(),
             run_as: request.run_as.clone(),
             code: code(bytes),
             command,

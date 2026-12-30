@@ -37,14 +37,14 @@ fn grants(policy: &Policy) -> Grants {
     for rule in &policy.rules {
         for user in &rule.run_as {
             // The first rule for the pair decides; a later one has no effect.
-            grants.entry((rule.who.clone(), user.clone())).or_insert_with(|| rule.approvers.iter().cloned().collect());
+            grants.entry((rule.label(), user.clone())).or_insert_with(|| rule.approvers.iter().cloned().collect());
         }
     }
     grants
 }
 
 fn requesters(policy: &Policy) -> BTreeSet<String> {
-    policy.rules.iter().map(|r| r.who.clone()).collect()
+    policy.rules.iter().map(crate::Rule::label).collect()
 }
 
 fn change(gain: bool, what: What) -> Change {
@@ -320,7 +320,7 @@ mod tests {
     }
 
     fn effective(p: &Policy, who: &str, user: &str) -> Option<BTreeSet<String>> {
-        match p.decide(who, user) {
+        match p.decide(&nedry_core::Requester::local(1002, who.into()), user) {
             Decision::Required { approvers, .. } => Some(approvers.into_iter().collect()),
             Decision::Refused => None,
         }

@@ -2,6 +2,17 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.4.0 (not published yet)
+
+### New
+
+- **Ask on one host for another**: `nedry run --on HOST`. Nobody needs SSH keys between them. The other host decides with its own policy, in a rule with `from`, and the output and the exit code come back. It goes on if the hub starts again in the middle.
+
+### When you update
+
+- `--on` needs 0.4.0 on the hub and on both hosts. The rest works with 0.2.0 or newer.
+- A policy with `from` is not valid for an older host, which then refuses everything: update the host before you write it.
+
 ## 0.3.1 (2026-12-29)
 
 ### New

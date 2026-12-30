@@ -22,6 +22,8 @@ async function approvalPage() {
   const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const code = hex(await challenge('nedry/v1/approve', bytes)).slice(0, 8);
   document.title = `Nedry: ${r.host}`;
+  // As the list and the policy name it.
+  const asker = r.requester.from ? `${r.requester.name}@${r.requester.from}` : r.requester.name;
 
   const steps = r.steps.map((s) => [command(s.argv), el('p', { class: 'where' }, `${T.inDir} `, ...safe(s.cwd))]);
   const env = Object.entries(r.env).map(([k, v]) => el('p', { class: 'cmd' }, ...safe(`${k}=${quoted(v)}`)));
@@ -37,11 +39,12 @@ async function approvalPage() {
 
   const clock = el('span', { class: 'clock' }), top = el('p', { class: 'title' }, T.title), wants = el('span', {}, T.wants);
   const header = el('header', { class: 'ask' }, el('h1', {}, ...safe(r.host)),
-    el('p', { class: 'who' }, el('strong', {}, ...safe(r.requester.name)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
+    el('p', { class: 'who' }, el('strong', {}, ...safe(asker)), ' ', wants, ' ', el('strong', {}, ...safe(r.run_as))),
+    ...(r.requester.from ? [el('p', { class: 'where', id: 'from' }, `${T.askedOn} `, ...safe(r.requester.from), `, ${T.hubSays}`)] : []),
     steps.length > 1 ? el('ol', { class: 'run' }, steps.map((s) => el('li', {}, s))) : el('div', { class: 'run' }, steps[0]),
     el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
   const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/approve', phases: T.phases, header, top, clock, wants });
-  app.replaceChildren(bar(top), header, section([`${T.reason} `, ...safe(r.requester.name)], el('p', { class: 'claim' }, ...reason)), warnings,
+  app.replaceChildren(bar(top), header, section([`${T.reason} `, ...safe(asker)], el('p', { class: 'claim' }, ...reason)), warnings,
     ...(env.length ? [section(T.env, ...env)] : []), ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []),
     ...controls);
 

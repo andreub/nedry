@@ -770,6 +770,32 @@ fn the_colour_is_the_state_on_every_page() {
     b.no_problems();
 }
 
+/// The page says where it runs, and where somebody asked for it.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_request_from_another_host_says_so() {
+    let w = with_list();
+    let rule = "  - {id: a, who: bot, from: host-a, can: any, run_as: [root], approval: required, approvers: [admin]}\n";
+    std::fs::write(w.dir.join("host-b/policy.yaml"), format!("{POLICY}{rule}")).unwrap();
+    let here = w.ask("host-b", &["--", "true"]);
+    let mut b = Browser::new(&w, "es-ES", true);
+    b.open(&format!("/r/{}", here.id));
+    assert!(!b.text("header.ask").contains("según el hub"));
+    w.deny(&here.id);
+    here.end();
+    let asked = w.ask("host-a", &["--on", "host-b", "--reason", "Actualizar", "--", "true"]);
+    b.open("/");
+    assert!(b.text(".item.ask").contains("bot@host-a"));
+    b.open(&format!("/r/{}", asked.id));
+    let text = b.text("header.ask");
+    assert!(text.contains("host-b") && text.contains("bot@host-a"), "{text}");
+    assert_eq!(b.text("#from"), "Pedido desde host-a, según el hub.");
+    b.shot("from-another-host");
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+    b.no_problems();
+}
+
 /// The whole way of a policy: written on the phone, compared by the host, signed, and used.
 #[test]
 #[ignore = "needs the browser image"]

@@ -207,6 +207,36 @@ impl Hub {
         self.tell_policy(daemon).map(drop)
     }
 
+    /// Through the connection that is always open.
+    pub fn post_now(&self, path: &str, body: &[u8]) -> Result<u16> {
+        post(&self.client, &self.sending, path, &[], body)
+    }
+
+    /// Through one of whoever calls.
+    pub fn post_on(&self, slot: &mut Option<Connection>, path: &str, body: &[u8]) -> Result<u16> {
+        self.client.send_reusing(slot, Duration::from_secs(10), "POST", path, &[], body, MAX_ANSWER).map(|a| a.status)
+    }
+
+    pub fn get_now(&self, path: &str) -> Result<(u16, Vec<u8>)> {
+        let mut slot = lock(&self.sending);
+        // Room for what the hub adds.
+        let max = nedry_core::MAX_MESSAGE_BYTES.saturating_add(1024);
+        self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
+    }
+
+    /// Reads the lines of a stream until `each` has an end or the connection is lost. The status, and that end.
+    pub fn follow<T>(&self, path: &str, mut each: impl FnMut(&str) -> Option<T>) -> Result<(u16, Option<T>)> {
+        let (head, mut stream) = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
+        while head.status == 200
+            && let Ok(line) = stream.read_line()
+        {
+            if let Some(end) = each(&line) {
+                return Ok((200, Some(end)));
+            }
+        }
+        Ok((head.status, None))
+    }
+
     fn takes(&self, path: &str, what: &impl serde::Serialize) -> Result<bool> {
         let body = serde_json::to_vec(what).map_err(Error::other)?;
         Ok(post(&self.client, &self.sending, path, &[], &body)? == 200)
@@ -290,6 +320,14 @@ impl Hub {
                 }
                 Ok(HubMessage::Propose { id, policy, requesters }) => {
                     daemon.propose(Proposal { id, policy, requesters });
+                    continue;
+                }
+                Ok(HubMessage::Ask { id }) => {
+                    daemon.far_asked(id);
+                    continue;
+                }
+                Ok(HubMessage::HangUp { id }) => {
+                    daemon.far_hung_up(&id);
                     continue;
                 }
                 Err(_) => continue,
