@@ -204,7 +204,8 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
     who: bot
     can: git-push
     repos: ["github:example/web"]
-    branches: ["bot/*"]
+    branches: ["bot/*"]   # to make, move or delete them
+    tags: ["v*"]          # only new ones: nobody moves or deletes a tag
     approval: required
     approvers: [admin]
 ```
@@ -214,6 +215,8 @@ sudo nedry key add bot github:example/web           # says where to register the
 sudo nedry key add bot github:example/web --write   # another key, with write access: only for approved pushes
 nedry git setup                                     # as the user of the requester: git pull and git push work as always
 nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
+nedry push --reason "It is merged" origin --delete bot/login
+nedry push --reason "New version" origin v1.2.0           # a tag, of a commit that GitHub already has
 ```
 
 Protect the main branch at GitHub too. The key that writes can push to any branch that GitHub lets it: which ones is decided by Nedry.

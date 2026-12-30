@@ -23,6 +23,6 @@ case "$1" in
     program=git-upload-pack; [ "$2" = read ] || program=git-receive-pack
     # shellcheck disable=SC2016 # the variable is for the shell of that server
     printf 'command="case $SSH_ORIGINAL_COMMAND in %s*) cd %s && exec git-shell -c \\"$SSH_ORIGINAL_COMMAND\\";; esac; exit 9",restrict %s\n' "$program" "$at" "$(sed -n 's/^ *Key: *//p')" >> "$at/keys" ;;
-  log) git -c safe.directory='*' -C "$at/example/web.git" log --oneline -3 "$2" ;;
+  log) git -c safe.directory='*' -C "$at/example/web.git" log --oneline --decorate=short -3 "$2" ;;
   stop) sed -i '/^github: /d' /etc/nedry/nedryd.yaml; systemctl restart nedryd ;;
 esac

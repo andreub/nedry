@@ -309,7 +309,11 @@ mod tests {
         assert!(text.contains("Up to 5 minutes"));
         assert!(text.contains(crate::far::OUTPUT_STAYS), "what the program says and what the guide explains");
         for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|w| w.starts_with("--")) {
-            assert!(word.trim_matches('-').is_empty() || word == "--help" || crate::cli::USAGE.contains(word), "{word}");
+            // `--delete` goes to Git.
+            assert!(
+                word.trim_matches('-').is_empty() || ["--help", "--delete"].contains(&word) || crate::cli::USAGE.contains(word),
+                "{word}"
+            );
         }
     }
 

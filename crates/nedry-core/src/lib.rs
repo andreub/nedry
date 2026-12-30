@@ -152,7 +152,9 @@ pub struct AskPush {
     pub branch: Branch,
     /// Where the requester believes that the branch is. If it is not true any more, it has to look again.
     pub old: Option<Commit>,
-    pub new: Commit,
+    /// `null`: to delete the branch. It has to be said: without it, this is not a push.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub new: Option<Commit>,
     pub pack_bytes: u64,
     #[serde(default)]
     pub reason: String,
@@ -220,7 +222,17 @@ impl Branch {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// The name of the tag, if it is one.
+    pub fn tag(&self) -> Option<&str> {
+        self.0.strip_prefix(TAGS)
+    }
+    /// The whole name, as Git writes it.
+    pub fn full(&self) -> String {
+        if self.tag().is_some() { self.0.clone() } else { format!("refs/heads/{}", self.0) }
+    }
 }
+/// A tag is always written with its whole name, so nobody takes it for a branch.
+const TAGS: &str = "refs/tags/";
 impl TryFrom<String> for Branch {
     type Error = String;
     fn try_from(text: String) -> Result<Self, String> {
@@ -232,11 +244,12 @@ impl TryFrom<String> for Branch {
                 && !t.ends_with('.')
                 && !t.ends_with(".lock")
         };
+        let name = text.strip_prefix(TAGS).unwrap_or(&text);
         // `refs/heads/x` would be another branch, `refs/heads/refs/heads/x`, that looks like `x`.
-        if text.len() <= 200 && text.split('/').all(part) && !text.starts_with("refs/") && text != "HEAD" {
+        if text.len() <= 200 && name.split('/').all(part) && !name.starts_with("refs/") && name != "HEAD" {
             Ok(Branch(text))
         } else {
-            Err(format!("not a branch that Nedry can push: {:?}", text.chars().take(120).collect::<String>()))
+            Err(format!("not a branch or a tag that Nedry can push: {:?}", text.chars().take(120).collect::<String>()))
         }
     }
 }
@@ -502,6 +515,12 @@ pub struct Look {
     pub older_missing: bool,
     /// It changes what GitHub runs with the secrets of the repository. Counted over every file, not only the ones above.
     pub workflows: bool,
+    /// For a new tag: a branch that has its last commit there. Without one, it is not known where that commit is from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<Branch>,
+    /// What the tag says, if it says something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -533,7 +552,8 @@ pub struct Push {
     pub branch: Branch,
     /// Where the branch has to be when it is pushed. `None`: it does not exist yet.
     pub old: Option<Commit>,
-    pub new: Commit,
+    /// `None`: the branch is deleted. For a tag, it may be the object of the tag, which names the commit.
+    pub new: Option<Commit>,
     /// Exactly these bytes are sent.
     pub pack_sha256: String,
     pub pack_bytes: u64,
@@ -551,7 +571,7 @@ pub struct PushFacts {
     pub repo: Repo,
     pub branch: Branch,
     pub old: Option<Commit>,
-    pub new: Commit,
+    pub new: Option<Commit>,
     pub pack_sha256: String,
     pub pack_bytes: u64,
     pub look: Look,
@@ -1009,6 +1029,8 @@ pub struct Permission {
     /// Only for `git-push`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub approvers: Vec<String>,
 }
 

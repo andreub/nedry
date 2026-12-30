@@ -70,6 +70,7 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [x] Reads that never ask, only from the repositories in the policy
 - [ ] The first `git pull` of a real private repository, on a real host
 - [x] `git-push`, with the commits on the page
+- [x] New tags, and deleting a branch
 - [ ] The first approved push to a real repository
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry

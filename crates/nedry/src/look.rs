@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use nedry_core::{Branch, ChangedFile, Commit, Look, NewCommit};
+use serde::{Deserialize, Serialize};
 
 const GIT: &str = "/usr/bin/git";
 /// How many of them the page gets. It also gets how many there are.
@@ -23,7 +24,10 @@ pub struct Theirs {
     /// `None` if GitHub does not have that branch.
     pub at: Option<Commit>,
     /// What the new commits are compared with: the branch, or the main one of the repository if the branch is new.
+    /// For a new tag, its commit.
     pub base: Option<Commit>,
+    /// For a new tag: a branch that has that commit as its last one.
+    pub tip: Option<Branch>,
     /// It ends with `base` and its folders, without the files. They start after the first `start` bytes.
     file: File,
     start: u64,
@@ -31,16 +35,17 @@ pub struct Theirs {
 }
 
 impl Theirs {
-    /// Two words, `none` or a commit, and the pack in the next line.
+    /// Two words, `none` or a commit, for a tag a branch too, and the pack in the next line.
     pub fn read(mut file: File) -> std::result::Result<Theirs, String> {
         let bad = || "GitHub's answer could not be read".to_owned();
         let mut head = Vec::new();
-        file.rewind().and_then(|()| Read::by_ref(&mut file).take(200).read_to_end(&mut head)).map_err(|_| bad())?;
+        file.rewind().and_then(|()| Read::by_ref(&mut file).take(400).read_to_end(&mut head)).map_err(|_| bad())?;
         let end = head.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
         let words: Vec<_> = std::str::from_utf8(head.get(..end).unwrap_or_default()).map_err(|_| bad())?.split(' ').collect();
         let commit = |word: &str| if word == "none" { Ok(None) } else { Commit::try_from(word.to_owned()).map(Some) };
         match words.as_slice() {
-            [at, base] => {
+            [at, base, tip @ ..] if tip.len() < 2 => {
+                let tip = tip.first().map(|t| Branch::try_from((*t).to_owned())).transpose().map_err(|_| bad())?;
                 let (at, base) = (commit(at)?, commit(base)?);
                 // The only branch that is compared with another one is a new one.
                 if at.is_some() && at != base {
@@ -48,7 +53,7 @@ impl Theirs {
                 }
                 let start = u64::try_from(end).map_err(|_| bad())?.saturating_add(1);
                 let pack_bytes = file.metadata().map_err(|_| bad())?.len().saturating_sub(start);
-                Ok(Theirs { at, base, file, start, pack_bytes })
+                Ok(Theirs { at, base, tip, file, start, pack_bytes })
             }
             _ => Err(bad()),
         }
@@ -62,13 +67,15 @@ impl Theirs {
 }
 
 /// Asks GitHub, through the `ssh` of `$GIT_SSH_COMMAND`. This one has the key that only reads.
-fn theirs(repo: &Path, address: &str, branch: &str, to: &mut impl Write) -> Result<()> {
+/// `target` is the commit of a new tag, which GitHub has to have.
+fn theirs(repo: &Path, address: &str, branch: &Branch, target: Option<&Commit>, to: &mut impl Write) -> Result<()> {
     let ssh = std::env::var("GIT_SSH_COMMAND").map_err(Error::other)?;
     let far = |git: &mut Command| {
         git.env("GIT_SSH_COMMAND", &ssh).env("GIT_SSH_VARIANT", "ssh").env("GIT_TERMINAL_PROMPT", "0");
         git.args(["-c", "protocol.version=2", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always"]);
     };
-    let name = format!("refs/heads/{branch}");
+    let name = branch.full();
+    let other = if target.is_some() { "refs/heads/*" } else { "HEAD" };
     let mut list = Command::new(GIT);
     list.env_clear()
         .env("HOME", repo)
@@ -76,14 +83,22 @@ fn theirs(repo: &Path, address: &str, branch: &str, to: &mut impl Write) -> Resu
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null");
     far(&mut list);
-    let list = good(list.current_dir("/").args(["ls-remote", "--", address, "HEAD", &name]), "GitHub did not answer")?;
+    let list = good(list.current_dir("/").args(["ls-remote", "--", address, other, &name]), "GitHub did not answer")?;
     let list = String::from_utf8_lossy(&list);
     let find = |name: &str| list.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).map(|(id, _)| id);
     let commit = |id: Option<&str>| id.map(|id| Commit::try_from(id.to_owned())).transpose().map_err(Error::other);
     let (at, head) = (commit(find(&name))?, commit(find("HEAD"))?);
-    let base = at.as_ref().or(head.as_ref());
+    let base = at.as_ref().or(target).or(head.as_ref());
+    // The shortest name: `main` says more than a branch that is at the same place.
+    let tips = list.lines().filter_map(|l| l.split_once('\t')).filter(|(id, _)| target.is_some_and(|t| t.as_str() == *id));
+    let tips = tips.filter_map(|(_, n)| Branch::try_from(n.strip_prefix("refs/heads/")?.to_owned()).ok());
+    let tip = tips.min_by_key(|b| b.as_str().len()).map_or(String::new(), |b| format!(" {b}"));
     let word = |c: Option<&Commit>| c.map_or("none", Commit::as_str).to_owned();
-    writeln!(to, "{} {}", word(at.as_ref()), word(base))?;
+    writeln!(to, "{} {}{tip}", word(at.as_ref()), word(base))?;
+    if target.is_some() && at.is_some() {
+        // The tag is there already, and that is the answer.
+        return to.flush();
+    }
     let Some(base) = base.map(Commit::as_str) else { return to.flush() };
 
     init(repo, base)?;
@@ -100,7 +115,12 @@ fn theirs(repo: &Path, address: &str, branch: &str, to: &mut impl Write) -> Resu
         "--depth=1",
         "--filter=blob:none",
     ]);
-    good(fetch.args(["--", address, base]), "GitHub did not send the branch")?;
+    let what = if target.is_some() {
+        "GitHub does not have that commit: push its branch first"
+    } else {
+        "GitHub did not send the branch"
+    };
+    good(fetch.args(["--", address, base]), what)?;
     let folders = good(
         git(repo).args(["ls-tree", "-r", "-t", "-z", "--format=%(objecttype) %(objectname)", base]),
         "cannot list the folders",
@@ -195,33 +215,9 @@ pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pa
 
     let older_missing = cut(repo, old)?;
     let range: Vec<String> = std::iter::once(new.to_owned()).chain(old.map(|o| format!("^{o}"))).collect();
-    let missing = "the pack does not have everything";
-    let count = good(git(repo).args(["rev-list", "--count"]).args(&range).arg("--"), missing)?;
+    let count = good(git(repo).args(["rev-list", "--count"]).args(&range).arg("--"), MISSING)?;
     let commits_total = String::from_utf8_lossy(&count).trim().parse().map_err(Error::other)?;
-    let mut log = git(repo);
-    log.args([
-        "log",
-        "-z",
-        "--no-show-signature",
-        "--no-mailmap",
-        "--format=%H%x00%an%x00%s",
-        &format!("--max-count={MAX_COMMITS}"),
-    ]);
-    let log = good(log.args(&range).arg("--"), missing)?;
-    let words = fields(&log);
-    let commits = words
-        .chunks(3)
-        .map(|c| match c {
-            [id, author, subject] => Ok(NewCommit {
-                id: Commit::try_from(id.clone()).map_err(Error::other)?,
-                author: plain(author),
-                subject: plain(subject),
-            }),
-            _ => Err(Error::other("Git answered something else")),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut room = MAX_LIST_BYTES;
-    let commits = commits.into_iter().take_while(|c| fits(&mut room, c.author.len().saturating_add(c.subject.len()))).collect();
+    let commits = log(repo, &range, MAX_COMMITS)?;
     let advances = match old {
         Some(old) => run(git(repo).args(["merge-base", "--is-ancestor", old, new]))?.status.success(),
         None => true,
@@ -232,7 +228,7 @@ pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pa
     // Without looking for files that were moved: that would need what is inside them.
     let mut diff = git(repo);
     diff.args(["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--no-ext-diff", "--no-textconv"]);
-    let diff = good(diff.arg(before).arg(new).arg("--"), missing)?;
+    let diff = good(diff.arg(before).arg(new).arg("--"), MISSING)?;
     let words = fields(&diff);
     let all = words.chunks(2).map(|c| match c {
         [change, path] => Ok((change.chars().next().unwrap_or('?'), path)),
@@ -251,7 +247,85 @@ pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pa
             files.push(ChangedFile { change, path: path.clone() });
         }
     }
-    Ok(Look { commits, commits_total, files, files_total, advances, older_missing, workflows })
+    Ok(Look { commits, commits_total, files, files_total, advances, older_missing, workflows, tip: None, message: None })
+}
+
+const MISSING: &str = "the pack does not have everything";
+
+/// The commit that a branch loses its name for, or that a tag gives one to. It is in what GitHub sent.
+fn last(repo: &Path, commit: &Commit, theirs: &mut impl Read) -> Result<Look> {
+    init(repo, commit.as_str())?;
+    open(repo, theirs, MAX_PACK_BYTES, "what GitHub sent is not right")?;
+    let kind = good(git(repo).args(["cat-file", "-t", commit.as_str()]), NO_COMMIT)?;
+    if kind != b"commit\n" {
+        return Err(Error::other(NO_COMMIT));
+    }
+    cut(repo, None)?;
+    let commits = log(repo, &[commit.as_str().to_owned()], 1)?;
+    Ok(Look {
+        commits,
+        commits_total: 1,
+        files: Vec::new(),
+        files_total: 0,
+        advances: false,
+        older_missing: false,
+        workflows: false,
+        tip: None,
+        message: None,
+    })
+}
+
+/// GitHub has the object of a tag, for example, but under another name.
+const NO_COMMIT: &str = "that is not a commit: make the tag again, with its own name";
+
+/// What a tag with a text says, and which commit it names.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tag {
+    pub commit: Commit,
+    pub message: String,
+}
+
+/// `new` has to be the only thing in the pack, and to have the same name inside as outside.
+fn tag(repo: &Path, new: &Commit, name: &str, pack: &mut impl Read) -> Result<Tag> {
+    init(repo, new.as_str())?;
+    open(repo, pack, MAX_PACK_BYTES, "the pack is not right")?;
+    let new = new.as_str();
+    let not_here = "GitHub does not have that commit: push its branch first";
+    if good(git(repo).args(["cat-file", "-t", new]), not_here)? != b"tag\n" {
+        return Err(Error::other(not_here));
+    }
+    let text = good(git(repo).args(["cat-file", "tag", new]), "cannot read the tag")?;
+    let text = String::from_utf8_lossy(&text);
+    let (head, message) = text.split_once("\n\n").unwrap_or((&text, ""));
+    let find = |what: &str| head.lines().find_map(|l| l.strip_prefix(what));
+    if find("type ") != Some("commit") || find("tag ") != Some(name) {
+        return Err(Error::other("the tag has another name inside, or is not of a commit"));
+    }
+    let commit = Commit::try_from(find("object ").unwrap_or_default().to_owned()).map_err(Error::other)?;
+    // The signature is not something to read.
+    let message = message.split("-----BEGIN ").next().unwrap_or_default();
+    Ok(Tag { commit, message: message.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_TEXT).collect() })
+}
+
+/// The first commits of that range, the last one first.
+fn log(repo: &Path, range: &[String], max: usize) -> Result<Vec<NewCommit>> {
+    let mut log = git(repo);
+    log.args(["log", "-z", "--no-show-signature", "--no-mailmap", "--format=%H%x00%an%x00%s", &format!("--max-count={max}")]);
+    let log = good(log.args(range).arg("--"), MISSING)?;
+    let words = fields(&log);
+    let commits = words
+        .chunks(3)
+        .map(|c| match c {
+            [id, author, subject] => Ok(NewCommit {
+                id: Commit::try_from(id.clone()).map_err(Error::other)?,
+                author: plain(author),
+                subject: plain(subject),
+            }),
+            _ => Err(Error::other("Git answered something else")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut room = MAX_LIST_BYTES;
+    Ok(commits.into_iter().take_while(|c| fits(&mut room, c.author.len().saturating_add(c.subject.len()))).collect())
 }
 
 fn fits(room: &mut usize, bytes: usize) -> bool {
@@ -308,7 +382,9 @@ fn fields(text: &[u8]) -> Vec<String> {
 }
 
 /// Only for `nedryd`, each one in its unit, in a `/tmp` that disappears with it:
-/// - `nedry git-look theirs ADDRESS BRANCH` writes what `Theirs::read` reads.
+/// - `nedry git-look theirs ADDRESS BRANCH [COMMIT OF THE TAG]` writes what `Theirs::read` reads.
+/// - `nedry git-look tag OBJECT NAME` reads a pack, and writes a `Tag`.
+/// - `nedry git-look last COMMIT` reads what GitHub sent, and writes a `Look` with that commit alone.
 /// - `nedry git-look pack NEW [OLD LENGTH]` writes a `Look`. The first `LENGTH` bytes that it reads are what GitHub sent, and
 ///   the rest is the pack.
 pub fn main(args: &[String]) -> i32 {
@@ -318,10 +394,17 @@ pub fn main(args: &[String]) -> i32 {
         let repo = Path::new("/tmp/nedry-repo");
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let found = match args.as_slice() {
-            ["theirs", address, branch] => {
-                Branch::try_from((*branch).to_owned())?;
-                return theirs(repo, address, branch, &mut std::io::stdout().lock()).map_err(|e| e.to_string());
+            ["theirs", address, branch, target @ ..] if target.len() < 2 => {
+                let branch = Branch::try_from((*branch).to_owned())?;
+                let target = target.first().map(|t| commit(t)).transpose()?;
+                return theirs(repo, address, &branch, target.as_ref(), &mut std::io::stdout().lock()).map_err(|e| e.to_string());
             }
+            ["tag", new, name] => {
+                let found = tag(repo, &commit(new)?, name, &mut input).map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string(&found).map_err(|e| e.to_string())?);
+                return Ok(());
+            }
+            ["last", new] => last(repo, &commit(new)?, &mut input),
             ["pack", new] => look(repo, None, &commit(new)?, &mut input, MAX_PACK_BYTES),
             ["pack", new, old, length] => {
                 let length: u64 = length.parse().map_err(|_| "not a length".to_owned())?;

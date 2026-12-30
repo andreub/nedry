@@ -170,7 +170,16 @@ fn push_page(p: &Push, code: &str) -> String {
     row(&mut html, "Requester / Solicitante", &who(&p.requester));
     row(&mut html, "Pushes to / Sube a", &format!("{} <b>{}</b>", text(&p.repo.to_string(), ""), text(p.branch.as_str(), "")));
     let old = p.old.as_ref().map_or("new branch / rama nueva", |c| c.as_str());
-    row(&mut html, "From, to / De, a", &format!("<code>{old}<br>{}</code>", p.new.as_str()));
+    row(
+        &mut html,
+        "From, to / De, a",
+        &format!("<code>{old}<br>{}</code>", p.new.as_ref().map_or("it is deleted / se borra", |c| c.as_str())),
+    );
+    if p.branch.tag().is_some() {
+        let tip = p.look.tip.as_ref().map_or("no branch / ninguna rama", |b| b.as_str());
+        row(&mut html, "Last commit of / Último commit de", &text(tip, ""));
+        row(&mut html, "Text of the tag / Texto de la etiqueta", &text(p.look.message.as_deref().unwrap_or_default(), ""));
+    }
     row(&mut html, "Only adds commits / Solo añade commits", if p.look.advances { yes } else { no });
     row(&mut html, "Changes workflows / Cambia workflows", if p.look.workflows { yes } else { no });
     if p.look.older_missing {

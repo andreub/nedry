@@ -290,6 +290,7 @@ const PUSHES: &str = "  - id: bot-push
     can: git-push
     repos: [\"github:example/web\"]
     branches: [\"bot/*\"]
+    tags: [\"v*\"]
     approval: required
     approvers: [admin]
 ";
@@ -355,9 +356,10 @@ fn a_push_reaches_the_repository_once_it_is_approved() {
     is("/look/files_total", 2.into());
     is("/look/advances", true.into());
     // Nothing is there before the answer, not even the key in a unit.
-    assert_eq!((at(&w, "bot/x"), sh("systemctl list-units --all --no-legend 'nedry-push-*'")), (String::new(), String::new()));
+    let units = sh(&format!("systemctl list-units --all --no-legend 'nedry-push-{}*'", asked.id));
+    assert_eq!((at(&w, "bot/x"), units), (String::new(), String::new()));
     let page = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
-    assert!(page.contains(r#""push":["github:example/web","bot/x"]"#), "{page}");
+    assert!(page.contains(r#""push":["github:example/web","bot/x",false]"#), "{page}");
 
     let start = Instant::now();
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
@@ -373,10 +375,14 @@ fn a_push_reaches_the_repository_once_it_is_approved() {
         log.contains(r#""audit":"push""#) && log.contains(r#""audit":"push done""#) && log.contains("signature:admin:"),
         "{log}"
     );
-    assert_eq!(
-        sh("systemctl list-units --all --no-legend 'nedry-*' | grep -v '\\.socket' | grep -E 'push|look|theirs' || true"),
-        ""
-    );
+    // The other tests have units too, but each one ends at once. One that stays is a mistake.
+    let start = Instant::now();
+    while !sh("systemctl list-units --all --no-legend 'nedry-*' | grep -v '\\.socket' | grep -E 'push|look|theirs' || true")
+        .is_empty()
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "a unit stays");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     // Again, from there: one commit more. And with nothing new, nobody is asked.
     let next = commit(&w, "A third one", "third");
@@ -405,9 +411,10 @@ fn nothing_is_pushed_without_the_right_approval() {
     let (w, _server) = pushing();
     let refused = |args: &[&str], why: &str| fails(&push(&w, args).output().unwrap(), why);
     refused(&["origin", "HEAD:main"], "the policy does not let bot push to main of github:example/web");
-    refused(&["origin", "HEAD:refs/tags/v1"], "only branches can be pushed through Nedry");
-    refused(&["origin", "HEAD:bot/a", "HEAD:bot/b"], "push one branch at a time");
-    refused(&["origin", ":main"], "remote does not support deleting refs");
+    refused(&["origin", "HEAD:refs/tags/x1"], "the policy does not let bot push to refs/tags/x1 of github:example/web");
+    refused(&["origin", "HEAD:refs/notes/v1"], "only branches and tags can be pushed through Nedry");
+    refused(&["origin", "HEAD:bot/a", "HEAD:bot/b"], "push one branch or tag at a time");
+    refused(&["origin", ":main"], "the policy does not let bot push to main of github:example/web");
 
     // No.
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
@@ -469,6 +476,11 @@ fn nothing_is_pushed_without_the_right_approval() {
         (ask("null", 60) + "\n" + &garbage, "the push did not arrive whole"),
         (ask(&format!("\"{new}\""), 50) + "\n" + &garbage, "bot/new moved at GitHub: fetch and try again"),
         (ask("null", 200 << 20), "the push is too big"),
+        (ask("null", 50).replace(&format!("\"new\":\"{new}\""), "\"new\":null"), "there is nothing to delete"),
+        (ask(&format!("\"{new}\""), 50).replace("bot/new", "refs/tags/v7"), "a tag cannot be moved or deleted"),
+        (ask("null", 50).replace("bot/new", "refs/tags/v7") + "\n" + &garbage, "push its branch first"),
+        // Without the word, it is not a deletion.
+        (ask("null", 50).replace(&format!(",\"new\":\"{new}\""), ""), "request not understood"),
         (ask("null", 50).replace("bot/new", "main"), "the policy does not let bot push to main"),
         (ask("null", 50).replace("bot/new", "bot/../x"), "request not understood"),
     ] {
@@ -487,4 +499,89 @@ fn nothing_is_pushed_without_the_right_approval() {
     let ended = asked.end();
     assert!(ended.code != 0 && ended.stderr.contains("rejected"), "{}", ended.stderr);
     assert_eq!(at(&w, "bot/new"), "");
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
+    let (w, _server) = pushing();
+    let web = w.dir.join("github/example/web.git");
+    let there = |name: &str| sh(&format!("git -c safe.directory='*' -C {} rev-parse -q --verify {name} || true", web.display()));
+    let seen = |asked: &Asked| -> serde_json::Value { serde_json::from_slice(&w.look(&asked.id).1).unwrap() };
+    let yes = |asked: Asked| {
+        assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+        let ended = asked.end();
+        assert_eq!(ended.code, 0, "{}", ended.stderr);
+    };
+    let local = |args: &[&str]| {
+        let who = ["-C", "web", "-c", "user.name=Bot", "-c", "user.email=bot@example.com"];
+        let out = git(&w, "bot", BOT, &[&who[..], args].concat());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let refused = |args: &[&str], why: &str| fails(&push(&w, args).output().unwrap(), why);
+    let new = at(&w, "main");
+
+    // A tag of a commit that is not there, with a text or without it, is refused before anybody is asked.
+    local(&["tag", "v0"]);
+    local(&["tag", "-a", "v0a", "-m", "Not there"]);
+    refused(&["origin", "v0"], "GitHub does not have that commit: push its branch first");
+    refused(&["origin", "v0a"], "GitHub does not have that commit: push its branch first");
+
+    // One without a text, and one with it.
+    local(&["tag", "v1", "origin/main"]);
+    let asked = self::asked(&w, &["origin", "v1"]);
+    let request = seen(&asked);
+    assert_eq!(
+        (&request["branch"], &request["new"], &request["old"]),
+        (&"refs/tags/v1".into(), &new.clone().into(), &serde_json::Value::Null)
+    );
+    assert_eq!((&request["look"]["tip"], &request["look"]["commits_total"]), (&"main".into(), &1.into()));
+    assert_eq!((request["look"]["commits"][0]["id"].as_str(), there("refs/tags/v1")), (Some(new.as_str()), String::new()));
+    yes(asked);
+    assert_eq!(there("refs/tags/v1"), new);
+    local(&["tag", "-a", "v2", "-m", "Second <b>version</b>", "origin/main"]);
+    let asked = self::asked(&w, &["origin", "v2"]);
+    let request = seen(&asked);
+    assert_eq!((&request["look"]["message"], &request["look"]["tip"]), (&"Second <b>version</b>".into(), &"main".into()));
+    assert_eq!(request["look"]["commits"][0]["id"], new.as_str());
+    yes(asked);
+    assert_eq!(there("refs/tags/v2^{commit}"), new);
+
+    // A commit that is not the last one of any branch: it says so.
+    commit(&w, "Another one", "another");
+    yes(self::asked(&w, &["origin", "HEAD:bot/x"]));
+    local(&["tag", "v3", "HEAD~1"]);
+    let asked = self::asked(&w, &["origin", "v3"]);
+    assert_eq!(seen(&asked)["look"].get("tip"), None);
+    w.deny(&asked.id);
+    assert_ne!(asked.end().code, 0);
+    assert_eq!(there("refs/tags/v3"), "");
+
+    // Nobody moves or deletes one, and the name inside is the name outside.
+    refused(&["--force", "origin", "HEAD:refs/tags/v1"], "a tag cannot be moved or deleted through Nedry");
+    refused(&["origin", ":refs/tags/v1"], "a tag cannot be moved or deleted through Nedry");
+    refused(&["origin", "refs/tags/v2:refs/tags/v9"], "that is not a commit: make the tag again");
+    assert_eq!((there("refs/tags/v1"), there("refs/tags/v9")), (new, String::new()));
+
+    // A branch: denied, moved in between, and deleted.
+    let last = at(&w, "bot/x");
+    let asked = self::asked(&w, &["origin", "--delete", "bot/x"]);
+    let request = seen(&asked);
+    assert_eq!((&request["old"], request.get("new")), (&last.clone().into(), Some(&serde_json::Value::Null)));
+    assert_eq!((&request["look"]["advances"], &request["look"]["commits"][0]["id"]), (&false.into(), &last.clone().into()));
+    w.deny(&asked.id);
+    assert_ne!(asked.end().code, 0);
+    assert_eq!(at(&w, "bot/x"), last);
+
+    let asked = self::asked(&w, &["origin", "--delete", "bot/x"]);
+    sh(&format!("git -c safe.directory='*' -C {0} update-ref refs/heads/bot/x main && chown -R git {0}", web.display()));
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("the server refused it"), "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/x"), at(&w, "main"));
+
+    assert!(git(&w, "bot", BOT, &["-C", "web", "fetch", "-q"]).status.success());
+    yes(self::asked(&w, &["origin", "--delete", "bot/x"]));
+    assert_eq!(at(&w, "bot/x"), "");
+    refused(&["origin", ":bot/x"], "");
 }

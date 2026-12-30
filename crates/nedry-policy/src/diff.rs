@@ -73,9 +73,10 @@ fn pushes(policy: &Policy) -> BTreeSet<(String, String, String, String)> {
     let one = |r: &crate::Rule| {
         let mut found = Vec::new();
         for repo in &r.repos {
-            for branches in &r.branches {
+            let tags = r.tags.iter().map(|t| format!("refs/tags/{}", t.text));
+            for branches in r.branches.iter().map(|b| b.text.clone()).chain(tags) {
                 for approver in &r.approvers {
-                    found.push((r.who.clone(), repo.to_string(), branches.text.clone(), approver.clone()));
+                    found.push((r.who.clone(), repo.to_string(), branches.clone(), approver.clone()));
                 }
             }
         }

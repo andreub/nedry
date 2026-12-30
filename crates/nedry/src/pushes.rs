@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 
 use nedry_approval::{AuthorizedPush, Site, authorize_push};
 use nedry_core::{
-    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, MAX_REASON_CHARS, PendingPush, PushFacts, Requester, push_code,
-    sha256_of,
+    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, Look, MAX_REASON_CHARS, PendingPush, PushFacts, Requester,
+    push_code, sha256_of,
 };
 
 use crate::config::{self, Runner};
 use crate::daemon::{Daemon, Out, Question, Reading, Stop, audit, now, state_of};
 use crate::hub::{Answer, Kind};
-use crate::look::MAX_PACK_BYTES;
+use crate::look::{MAX_PACK_BYTES, Tag};
 use crate::{keys, runner};
 
 /// Of one requester, waiting or on its way. Each one takes room on the disk.
@@ -49,6 +49,12 @@ impl Daemon {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
         let AskPush { git_push: repo, branch, old, new, pack_bytes, reason } = ask;
+        if branch.tag().is_some() && (old.is_some() || new.is_none()) {
+            return Err(refuse("a tag cannot be moved or deleted through Nedry".into()));
+        }
+        if new.is_none() && (old.is_none() || pack_bytes > 0) {
+            return Err(refuse("there is nothing to delete".into()));
+        }
         // Policy first: nothing is read, and GitHub is not asked, for what it does not allow.
         let policy = self.policy_for(who).map_err(refuse)?;
         let rule = policy
@@ -94,23 +100,45 @@ impl Daemon {
         let nedry = std::env::current_exe().map_err(|e| missing(e.to_string()))?;
         let id = nedry_core::random_id().ok_or_else(|| missing("no randomness available".into()))?;
         let how = runner::GitRead { id: &id, key: &read_key, github: &self.config.github, v2: true };
-        let theirs = runner::theirs(&nedry, &read, &branch, &how, unnamed(&folder).map_err(disk)?).map_err(missing)?;
+        // `PACK`, the version and the number of objects.
+        let mut head = [0u8; 12];
+        let whole = pack.read_exact(&mut head).is_ok();
+        pack.rewind().map_err(disk)?;
+        let empty = whole && head.ends_with(&[0; 4]);
+        // For a tag, the commit that it names, and what it says.
+        let tag = match (branch.tag(), &new) {
+            (Some(_), Some(new)) if empty => Some(Tag { commit: new.clone(), message: String::new() }),
+            // More than the tag itself would be things that nobody sees.
+            (Some(name), Some(new)) if head.ends_with(&[0, 0, 0, 1]) => {
+                let tag = runner::tag(&nedry, &id, new, name, &pack).map_err(refuse)?;
+                pack.rewind().map_err(disk)?;
+                Some(tag)
+            }
+            (Some(_), _) => return Err(refuse("GitHub does not have that commit: push its branch first".into())),
+            (None, _) => None,
+        };
+        let target = tag.as_ref().map(|t| &t.commit);
+        let theirs = runner::theirs(&nedry, &read, &branch, target, &how, unnamed(&folder).map_err(disk)?).map_err(missing)?;
         if theirs.at != old {
             return Err(refuse(format!("{branch} moved at GitHub: fetch and try again")));
         }
-        if theirs.at.as_ref() == Some(&new) {
+        if theirs.at == new {
             return Err(refuse(format!("{branch} is already at that commit")));
         }
-        // `PACK`, the version and the number of objects.
-        let mut head = [0u8; 12];
-        let empty = pack.read_exact(&mut head).is_ok() && head.ends_with(&[0; 4]);
-        pack.rewind().map_err(disk)?;
-        if empty && theirs.base.as_ref() != Some(&new) {
+        if tag.is_none() && empty && theirs.base != new {
             return Err(refuse(
                 "GitHub already has that commit in another branch, so there is nothing to show: add a commit".into(),
             ));
         }
-        let look = runner::look(&nedry, &id, &theirs, &new, &pack).map_err(refuse)?;
+        let look = match (&new, tag) {
+            (_, Some(tag)) => {
+                let message = Some(tag.message).filter(|m| !m.is_empty());
+                let look = runner::last(&nedry, &id, &theirs).map_err(refuse)?;
+                Look { advances: true, tip: theirs.tip.clone(), message, ..look }
+            }
+            (None, None) => runner::last(&nedry, &id, &theirs).map_err(refuse)?,
+            (Some(new), None) => runner::look(&nedry, &id, &theirs, new, &pack).map_err(refuse)?,
+        };
         pack.rewind().map_err(disk)?;
         let (pack_sha256, pack_bytes) = sha256_of(&mut pack).map_err(disk)?;
 

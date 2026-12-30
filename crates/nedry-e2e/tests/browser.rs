@@ -1313,8 +1313,55 @@ fn a_push_shows_its_commits_and_files() {
     assert!(b.text(".target").contains("La rama es nueva") && b.text(".warn").contains("No parte de la rama principal"));
     end(&id);
     b.phase("denied");
+    // A branch that goes away, and a tag: with a branch at that commit, and without one.
+    let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
+        p["new"] = Value::Null;
+        p["look"]["advances"] = json!(false);
+        p["look"]["files"] = json!([]);
+        p["look"]["files_total"] = json!(0);
+        p["look"]["commits_total"] = json!(1);
+        p["look"]["commits"].as_array_mut().unwrap().truncate(1);
+    });
     b.open("/");
-    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(3));
+    assert!(b.text(".item.ask").contains("Borrar una rama en GitHub"));
+    b.click(".item.ask");
+    b.phase("pending");
+    let seen = b.text("main");
+    for part in ["Borrar una rama en GitHub", "bot/acceso", "Su último commit", "La rama desaparece"] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    assert!(!seen.contains("Archivos cambiados") && !seen.contains("No solo añade commits"), "{seen}");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(1));
+    b.shot("g-delete");
+    end(&id);
+    b.phase("denied");
+    assert!(b.text(".status").contains("La rama sigue ahí"));
+    for tip in [json!("main"), Value::Null] {
+        let id = show_push(&w, &w.key.id, "refs/tags/v1.2.0", |p| {
+            p["old"] = Value::Null;
+            p["look"]["commits_total"] = json!(1);
+            p["look"]["commits"].as_array_mut().unwrap().truncate(1);
+            p["look"]["message"] = json!("Primera <b>versión</b>");
+            if !tip.is_null() {
+                p["look"]["tip"] = tip.clone();
+            }
+        });
+        b.open(&format!("/r/{id}"));
+        b.phase("pending");
+        let seen = b.text("main");
+        for part in ["Etiqueta nueva en GitHub", "v1.2.0", "El commit de la etiqueta", "Primera <b>versión</b>"] {
+            assert!(seen.contains(part), "{part:?} is not in {seen}");
+        }
+        assert!(!seen.contains("refs/tags") && !seen.contains("La rama es nueva"), "{seen}");
+        assert_eq!(seen.contains("Es el último commit de main"), !tip.is_null(), "{seen}");
+        assert_eq!(seen.contains("No es el último commit de ninguna rama"), tip.is_null(), "{seen}");
+        assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(u8::from(tip.is_null())));
+        b.shot(if tip.is_null() { "g-tag-old" } else { "g-tag" });
+        end(&id);
+        b.phase("denied");
+    }
+    b.open("/");
+    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(6));
     b.shot("g-history");
 
     // The signature of the page, with the passkey of this browser, is the one that the host asks for.

@@ -13,7 +13,8 @@ export function dangerous(request) {
   // A new policy that gives anything to anybody. One that only takes away needs one tap.
   if (request.changes) return request.changes.some((c) => c.gain);
   // A push that takes commits away from a branch, or that changes what runs with the secrets of the repository.
-  if (request.look) return !request.look.advances || request.look.workflows;
+  // A tag usually makes a version, so it has to be of a commit that a branch shows now.
+  if (request.look) return !request.look.advances || request.look.workflows || (request.branch.startsWith('refs/tags/') && !request.look.tip);
   return Boolean(request.steps) && (request.run_as === 'root' || (request.flags ?? []).some((f) => SERIOUS.includes(f)));
 }
 

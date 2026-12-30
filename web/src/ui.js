@@ -48,6 +48,7 @@ export const TONE = { pending: 'wait', answered: 'yes', running: 'yes', succeede
 const round = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
 const PATHS = {
   back: 'M15 5l-7 7 7 7', next: 'M4 12h15M13 6l6 6-6 6', page: 'M6 3h8l4 4v14H6zM14 3v4h4', sliders: `M4 8h7M17 8h3M4 16h3M13 16h7${round(14, 8, 2.6)}${round(10, 16, 2.6)}`,
+  tag: `M4 4h7.500l8.500 8.500-7.500 7.500L4 11.500z${round(8.500, 8.500, 1.200)}`,
   branch: `M6 8.500v7M18 8.500c0 4-6 3-11 7${round(6, 6, 2.5)}${round(6, 18, 2.5)}${round(18, 6, 2.5)}`,
   term: 'M5 7l5 5-5 5M12 18h7', up: 'M12 20V9M7 13l5-5 5 5M5 4h14', shield: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4',
   server: 'M6 4h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 13h12a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2zM8 7.5h.01M8 16.500h.01', key: `${round(8, 15, 4)}M11 12l8-8M16 7l3 3`,

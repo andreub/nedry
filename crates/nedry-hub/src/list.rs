@@ -37,7 +37,7 @@ pub struct Summary {
     pub policy: bool,
     /// It is a push, and has no command: the repository and the branch.
     #[serde(default)]
-    pub push: Option<(String, String)>,
+    pub push: Option<(String, String, bool)>,
     /// What the thing that it updates had when it was asked: the hub, or that host.
     pub host_version: Option<String>,
 }
@@ -109,7 +109,7 @@ impl Summary {
             expires_at: push.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
-            push: Some((cut(&push.repo.to_string()), cut(push.branch.as_str()))),
+            push: Some((cut(&push.repo.to_string()), cut(push.branch.as_str()), push.new.is_none())),
             host_version: None,
         }
     }

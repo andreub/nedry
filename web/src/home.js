@@ -1,7 +1,7 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
 import { refreshPush, tidyNotifications } from './settings.js';
-import { cell, clocks, pushCell, repository, heading, kindOf, lamp, mark, panel, tag, target, asker, update, versions, whereCell, whoCell, whyCell } from './panel.js';
+import { cell, clocks, pushCell, pushes, repository, heading, kindOf, lamp, mark, panel, tag, target, asker, update, versions, whereCell, whoCell, whyCell } from './panel.js';
 import { TONE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
@@ -31,7 +31,7 @@ const dot = (state, text) => el('span', { class: 'dot', title: text }, mark(stat
 /** One that ended. The square is how, and the small icon is what it was. */
 function ended(item) {
   const kind = kindOf(item), to = kind === 'update' && update(item.command, item.more_steps);
-  const words = item.policy ? [T.newPolicy] : to ? [`${heading(item)}: ${to.to}`] : item.reason ? safe(item.reason) : item.push ? [T.pushTo] : [command(item.command)];
+  const words = item.policy ? [T.newPolicy] : to ? [`${heading(item)}: ${to.to}`] : item.push?.[2] ? [T.deletes] : item.reason ? safe(item.reason) : item.push ? [pushes(item.push)] : [command(item.command)];
   return el('a', { class: `item old k-${kind} ${TONE[item.phase] ?? 'off'}`, href: `/r/${item.id}` }, dot(item.phase, T.short[item.phase]), tag(kind), when(item.created_at),
     el('div', { class: 'clamp' }, ...words), small(...(item.policy ? safe(item.host) : [...asker(item.requester, item.host), ' → ', ...(item.push ? repository(...item.push) : target(item.run_as, item.host))])));
 }

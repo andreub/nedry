@@ -10,7 +10,7 @@ agent() {
   docker exec "$tty" -u bot -w /home/bot/web -e HOME=/home/bot nedry-demo-host-git sh -c "$1" || echo "(exit code $?)"
 }
 rules() {
-  printf 'version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-read\n    who: bot\n    can: git-read\n    repos: ["%s"]\n    approval: never\n  - id: bot-push\n    who: bot\n    can: git-push\n    repos: ["%s"]\n    branches: ["bot/*"]\n    approval: required\n    approvers: [admin]\n' "$1" "$1"
+  printf 'version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-read\n    who: bot\n    can: git-read\n    repos: ["%s"]\n    approval: never\n  - id: bot-push\n    who: bot\n    can: git-push\n    repos: ["%s"]\n    branches: ["bot/*"]\n    tags: ["v*"]\n    approval: required\n    approvers: [admin]\n' "$1" "$1"
 }
 connected() {
   tries=0
@@ -50,30 +50,38 @@ fi
 say "One more host, with a pretend GitHub inside: nothing leaves this machine until the last step"
 git_host
 
-step "1/5  Reading does not ask"
+step "1/6  Reading does not ask"
 echo "The policy says which repositories the agent may read. It has no key: Nedry uses it for the agent."
 agent 'git clone -q git@github.com:example/web.git . && git log --oneline'
 enter
 
-step "2/5  A push asks"
+step "2/6  A push asks"
 echo "Open it on the phone: the repository, the branch, the commits and the files, as the host saw them. Approve it."
 agent 'git switch -qc bot/title && echo "<h1>Hello</h1>" > index.html && git commit -qam "A better title" && nedry push --reason "The title you asked for" origin bot/title'
 echo "What is there now:"; root github.sh log bot/title
 enter
 
-step "3/5  Only the branches of the policy"
+step "3/6  Only the branches of the policy"
 echo "The policy says bot/*, so this one is refused at once, and your phone does not ring."
 agent 'nedry push --reason "Straight to main" origin HEAD:main'
 enter
 
-step "4/5  Red when it matters"
+step "4/6  Red when it matters"
 echo "This one replaces a commit that is already there, and adds a workflow, which can run with the secrets of the repository."
 echo "It is red, and Approve has to be held. Deny it."
 agent 'mkdir -p .github/workflows && echo "on: push" > .github/workflows/ci.yml && git add . && git commit -q --amend -m "Another title" && nedry push --reason "Deny this one" --force origin bot/title'
 echo "Nothing changed there:"; root github.sh log bot/title
 enter
 
-step "5/5  With a repository of yours, at the real GitHub (optional)"
+step "5/6  A tag, and a branch that goes away"
+echo "A new tag, of what main has now. Approve it."
+agent 'git tag -a v1.0.0 -m "First version" origin/main && nedry push --reason "The first version" origin v1.0.0'
+echo "And the branch is not needed any more. It is always red, and shows what it had. Approve it, holding the button."
+agent 'nedry push --reason "It was only a trial" origin --delete bot/title'
+echo "What is there now, main and the tag:"; root github.sh log --all
+enter
+
+step "6/6  With a repository of yours, at the real GitHub (optional)"
 echo "The agent only makes a new branch, bot/nedry-demo, with one empty commit. You delete it afterwards."
 # As people write it: owner/name, with github: or the address of the page.
 while :; do

@@ -15,7 +15,8 @@ pub struct Move<'a> {
     pub branch: &'a Branch,
     /// Where the other side has to have the branch now. `None`: it must not exist.
     pub old: Option<&'a Commit>,
-    pub new: &'a Commit,
+    /// `None`: it is deleted.
+    pub new: Option<&'a Commit>,
 }
 
 /// One line of the protocol: four hexadecimal digits with its length, and the text. `None` is the end of a list.
@@ -38,7 +39,7 @@ pub fn line(from: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Moves one branch, and nothing else. `from` and `to` are the ends of `git-receive-pack` on the other side.
+/// Moves, makes or deletes one branch or tag, and nothing else. `from` and `to` are the ends of `git-receive-pack` on the other side.
 ///
 /// That side changes the branch only if it is still at `old`, so nobody else's commit is lost in between.
 pub fn send(from: impl Read, mut to: impl Write, pack: &mut impl Read, change: &Move) -> Result<()> {
@@ -61,19 +62,28 @@ pub fn send(from: impl Read, mut to: impl Write, pack: &mut impl Read, change: &
     if !has("report-status") {
         return Err(Error::other("the server does not say how a push ends"));
     }
-    let new = change.new.as_str();
-    let format = if new.len() == 64 { "object-format=sha256" } else { "object-format=sha1" };
+    let Some(length) = change.new.or(change.old).map(|c| c.as_str().len()) else {
+        return Err(Error::other("there is nothing to push"));
+    };
+    if change.new.is_none() && !has("delete-refs") {
+        return Err(Error::other("the server does not delete branches"));
+    }
+    let format = if length == 64 { "object-format=sha256" } else { "object-format=sha1" };
     // An older server only knows sha1, and does not say it.
-    let known = has(format) || (new.len() == 40 && !offers.contains("object-format="));
-    if !known || change.old.is_some_and(|old| old.as_str().len() != new.len()) {
+    let known = has(format) || (length == 40 && !offers.contains("object-format="));
+    if !known || change.old.is_some_and(|old| old.as_str().len() != length) {
         return Err(Error::other("the repository uses another kind of commit names"));
     }
-    let none = "0".repeat(new.len());
-    let old = change.old.map_or(none.as_str(), Commit::as_str);
+    let (none, name) = ("0".repeat(length), change.branch.full());
+    let [old, new] = [change.old, change.new].map(|c| c.map_or(none.as_str(), Commit::as_str));
     let format = if has(format) { format!(" {format}") } else { String::new() };
-    let order = format!("{old} {new} refs/heads/{}\0 report-status{format} agent=nedry", change.branch);
+    let delete = if change.new.is_none() { " delete-refs" } else { "" };
+    let order = format!("{old} {new} {name}\0 report-status{format}{delete} agent=nedry");
     write!(to, "{:04x}{order}0000", order.len().saturating_add(4))?;
-    std::io::copy(pack, &mut to)?;
+    // The server does not wait for a pack when there is nothing but a deletion.
+    if change.new.is_some() {
+        std::io::copy(pack, &mut to)?;
+    }
     to.flush()?;
     // Otherwise, with half a pack, the server would wait for the rest and this for the server.
     drop(to);
@@ -84,7 +94,7 @@ pub fn send(from: impl Read, mut to: impl Write, pack: &mut impl Read, change: &
         return Err(refused(&unpacked));
     }
     let moved = line(&mut from)?.map(said).unwrap_or_default();
-    if moved != format!("ok refs/heads/{}", change.branch) {
+    if moved != format!("ok {name}") {
         return Err(refused(&moved));
     }
     match line(&mut from)? {
@@ -107,8 +117,8 @@ pub fn main(args: &[String]) -> i32 {
 fn pushed(args: &[String]) -> std::result::Result<(), String> {
     let [branch, old, new, ssh, rest @ ..] = args else { return Err("only nedryd uses this".into()) };
     let branch = Branch::try_from(branch.clone())?;
-    let old = if old == "none" { None } else { Some(Commit::try_from(old.clone())?) };
-    let new = Commit::try_from(new.clone())?;
+    let commit = |c: &String| if c == "none" { Ok(None) } else { Commit::try_from(c.clone()).map(Some) };
+    let (old, new) = (commit(old)?, commit(new)?);
     let mut child = Command::new(ssh)
         .args(rest)
         .stdin(Stdio::piped())
@@ -126,7 +136,7 @@ fn pushed(args: &[String]) -> std::result::Result<(), String> {
         let _ = std::io::copy(&mut errors, &mut std::io::sink());
         String::from_utf8_lossy(&said).into_owned()
     });
-    let change = Move { branch: &branch, old: old.as_ref(), new: &new };
+    let change = Move { branch: &branch, old: old.as_ref(), new: new.as_ref() };
     let sent = send(from, to, &mut std::io::stdin().lock(), &change);
     if sent.is_err() {
         // It may still be waiting for something.
@@ -207,10 +217,10 @@ mod tests {
             let bot = branch("bot/x");
 
             // Half a pack, or a commit that is not in it, move nothing.
-            let change = Move { branch: &bot, old: Some(&one), new: &two };
+            let change = Move { branch: &bot, old: Some(&one), new: Some(&two) };
             assert!(push(dir, "hub", &change, pack.get(..pack.len() / 2).unwrap()).is_err());
             let ghost = commit(&"a".repeat(one.as_str().len()));
-            assert!(push(dir, "hub", &Move { new: &ghost, ..change }, &pack).is_err());
+            assert!(push(dir, "hub", &Move { new: Some(&ghost), ..change }, &pack).is_err());
             assert_eq!(at("bot/x"), one.as_str());
 
             push(dir, "hub", &change, &pack).unwrap();
@@ -218,16 +228,28 @@ mod tests {
             // It is not at `one` any more, and a branch that has to be new cannot be there.
             assert!(push(dir, "hub", &change, &pack).unwrap_err().to_string().contains("refused"));
             let main = branch("main");
-            assert!(push(dir, "hub", &Move { branch: &main, old: None, new: &two }, &pack).is_err());
+            assert!(push(dir, "hub", &Move { branch: &main, old: None, new: Some(&two) }, &pack).is_err());
             assert_eq!(at("main"), one.as_str());
 
             let fresh = branch("bot/new");
-            push(dir, "hub", &Move { branch: &fresh, old: None, new: &two }, &pack).unwrap();
+            push(dir, "hub", &Move { branch: &fresh, old: None, new: Some(&two) }, &pack).unwrap();
             assert_eq!(at("bot/new"), two.as_str());
+
+            // A tag of what is there: a pack without anything in it. And a branch is deleted only from where it was seen.
+            let nothing = sh(dir, "git -C work pack-objects --stdout -q < /dev/null > none; echo none");
+            let nothing = std::fs::read(dir.join(nothing)).unwrap();
+            let tag = branch("refs/tags/v1");
+            push(dir, "hub", &Move { branch: &tag, old: None, new: Some(&two) }, &nothing).unwrap();
+            assert_eq!(sh(dir, "git -C hub rev-parse refs/tags/v1"), two.as_str());
+            assert!(push(dir, "hub", &Move { branch: &tag, old: None, new: Some(&one) }, &nothing).is_err());
+            assert!(push(dir, "hub", &Move { branch: &fresh, old: Some(&one), new: None }, b"").is_err());
+            assert_eq!(at("bot/new"), two.as_str());
+            push(dir, "hub", &Move { branch: &fresh, old: Some(&two), new: None }, b"").unwrap();
+            assert_eq!((at("bot/new"), at("bot/x")), (String::new(), two.as_str().to_owned()));
 
             // The rules of the server win.
             sh(dir, "printf '#!/bin/sh\nexit 1\n' > hub/hooks/pre-receive; chmod +x hub/hooks/pre-receive");
-            assert!(push(dir, "hub", &Move { branch: &main, old: Some(&one), new: &two }, &pack).is_err());
+            assert!(push(dir, "hub", &Move { branch: &main, old: Some(&one), new: Some(&two) }, &pack).is_err());
             assert_eq!(at("main"), one.as_str());
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -236,7 +258,7 @@ mod tests {
     #[test]
     fn a_strange_server_is_an_error_and_never_a_success() {
         let (one, two, branch) = (commit(&"1".repeat(40)), commit(&"2".repeat(40)), Branch::try_from("x".to_owned()).unwrap());
-        let change = Move { branch: &branch, old: Some(&one), new: &two };
+        let change = Move { branch: &branch, old: Some(&one), new: Some(&two) };
         let packet = |text: &str| format!("{:04x}{text}", text.len() + 4);
         let hello = packet(&format!("{} refs/heads/x\0report-status delete-refs", "1".repeat(40))) + "0000";
         let good = hello.clone() + &packet("unpack ok\n") + &packet("ok refs/heads/x\n") + "0000";
@@ -246,6 +268,8 @@ mod tests {
         };
         let order = format!("{} {} refs/heads/x\0 report-status agent=nedry", "1".repeat(40), "2".repeat(40));
         assert_eq!(try_it(&good).unwrap(), format!("{}0000PACK", packet(&order)));
+        let gone = Move { new: None, ..change };
+        assert!(send(good.replace("delete-refs", "nothing").as_bytes(), Vec::new(), &mut &b""[..], &gone).is_err());
         for (from, to) in [
             ("unpack ok", "unpack no"),
             ("ok refs/heads/x", "ok refs/heads/y"),

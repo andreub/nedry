@@ -18,10 +18,12 @@ use crate::{cli, pushes};
 
 pub const USAGE: &str = "\
 nedry push [--reason TEXT] [ARGUMENTS OF GIT PUSH]
-Push one branch to GitHub, once a person has seen the commits and approved it. Example:
+Push, make or delete one branch at GitHub, or make one tag, once a person has seen it and approved it. Examples:
   nedry push --reason 'Fixes the login' origin bot/login
+  nedry push --reason 'It is merged' origin --delete bot/login
+  nedry push --reason 'New version' origin v1.2.0
 After nedry git setup, a plain git push does the same, with the reason in $NEDRY_REASON.
-Tags and deletions do not work yet.";
+A tag is only for a commit that GitHub has, and nobody moves or deletes one.";
 const REASON: &str = "NEDRY_REASON";
 
 /// `nedry push`: Git with the helper, even if it is not set up.
@@ -134,9 +136,9 @@ pub fn serve(repo: Repo) -> i32 {
     let done = (|| {
         let known = branches(&repo)?;
         let mut out = std::io::stdout().lock();
-        // Without `delete-refs`, Git does not even ask. The pack has to be whole: `no-thin`.
+        // The pack has to be whole: `no-thin`.
         let format = if known.first().is_some_and(|k| k.find(' ') == Some(64)) { "sha256" } else { "sha1" };
-        let offers = format!("report-status no-thin ofs-delta object-format={format} agent=nedry");
+        let offers = format!("report-status delete-refs no-thin ofs-delta object-format={format} agent=nedry");
         if known.is_empty() {
             packet(&mut out, &format!("{} capabilities^{{}}\0{offers}\n", "0".repeat(40)))?;
         }
@@ -152,12 +154,16 @@ pub fn serve(repo: Repo) -> i32 {
             return Ok(());
         }
         let mut pack = pushes::unnamed(&std::env::temp_dir())?;
-        let bytes = std::io::copy(&mut input.by_ref().take(MAX_PACK_BYTES.saturating_add(1)), &mut pack)?;
-        std::io::copy(&mut input, &mut std::io::sink())?;
+        // Git sends no pack if it only deletes, and waits for the answer.
+        let max = if orders.iter().all(|o| o.new.is_none()) { 0 } else { MAX_PACK_BYTES.saturating_add(1) };
+        let bytes = std::io::copy(&mut input.by_ref().take(max), &mut pack)?;
+        if max > 0 {
+            std::io::copy(&mut input, &mut std::io::sink())?;
+        }
         pack.rewind()?;
         let result = match orders.as_slice() {
             [order] => ask(&repo, order, pack, bytes),
-            _ => Err("push one branch at a time".to_owned()),
+            _ => Err("push one branch or tag at a time".to_owned()),
         };
         packet(&mut out, "unpack ok\n")?;
         for order in &orders {
@@ -179,12 +185,17 @@ pub fn serve(repo: Repo) -> i32 {
 }
 
 fn ask(repo: &Repo, order: &Order, mut pack: File, pack_bytes: u64) -> std::result::Result<(), String> {
-    let branch = order.name.strip_prefix("refs/heads/").ok_or("only branches can be pushed through Nedry")?;
+    // A branch goes with its short name, and a tag with the whole one.
+    let name = order.name.strip_prefix("refs/heads/").or(order.name.starts_with("refs/tags/").then_some(&order.name));
+    let branch = Branch::try_from(name.ok_or("only branches and tags can be pushed through Nedry")?.to_owned())?;
+    if branch.full() != order.name {
+        return Err("a branch with that name cannot be pushed through Nedry".into());
+    }
     let push = AskPush {
         git_push: repo.clone(),
-        branch: Branch::try_from(branch.to_owned())?,
+        branch,
         old: order.old.clone(),
-        new: order.new.clone().ok_or("deleting a branch through Nedry does not work yet")?,
+        new: order.new.clone(),
         pack_bytes,
         reason: std::env::var(REASON).unwrap_or_default(),
     };

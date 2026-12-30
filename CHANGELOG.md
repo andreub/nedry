@@ -7,7 +7,8 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 ### New
 
 - **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
-- **`git push` with your approval**: the agent uses `nedry push`, or a normal `git push`, and the phone shows the repository, the branch, the commits and the files, as the host saw them. Only that push goes to GitHub, with a key that the agent never has. It needs a rule with `can: git-push`, which says the branches, and `sudo nedry key add REQUESTER REPO --write`. One that does not only add commits, or that changes the workflows of GitHub, is red and has to be held. Tags and deletions do not work yet.
+- **`git push` with your approval**: the agent uses `nedry push`, or a normal `git push`, and the phone shows the repository, the branch, the commits and the files, as the host saw them. Only that push goes to GitHub, with a key that the agent never has. It needs a rule with `can: git-push`, which says the branches, and `sudo nedry key add REQUESTER REPO --write`. One that does not only add commits, or that changes the workflows of GitHub, is red and has to be held.
+- **Delete a branch, or make a tag**, in the same way. A deletion is always red, and shows the last commit that the branch had. A tag needs `tags` in the rule and has to be of a commit that GitHub already has; the page says which branch has it as its last commit, or warns if none does. Nobody moves or deletes a tag through Nedry.
 
 To explore it, with a pretend GitHub: `demo/demo.sh tour 0.6`.
 

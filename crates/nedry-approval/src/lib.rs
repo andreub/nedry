@@ -469,6 +469,8 @@ mod tests {
                 advances: true,
                 older_missing: false,
                 workflows: false,
+                tip: None,
+                message: None,
             };
             let facts = PushFacts {
                 host: "host-a".into(),
@@ -476,7 +478,7 @@ mod tests {
                 repo: "github:example/web".parse().unwrap(),
                 branch: Branch::try_from(branch.to_owned()).unwrap(),
                 old: Some(commit("1")),
-                new: commit("2"),
+                new: Some(commit("2")),
                 pack_sha256: hex(&sha256(&[b"PACK"])),
                 pack_bytes: 4,
                 look,

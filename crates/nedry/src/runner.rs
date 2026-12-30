@@ -22,7 +22,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::config::{self, GitHub, Runner};
 use crate::git;
-use crate::look::{self, Theirs};
+use crate::look::{self, Tag, Theirs};
 
 pub const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// Same code as a shell gives for a killed program.
@@ -228,7 +228,16 @@ pub fn read(job: &AllowedRead, how: &GitRead, limit: Duration, from: UnixStream,
 
 /// Before a push: where the branch is at GitHub, with the key that only reads.
 /// `nedry` is this program, which runs `look::theirs` inside of the unit. The answer goes to `file`.
-pub fn theirs(nedry: &Path, job: &AllowedRead, branch: &Branch, how: &GitRead, mut file: File) -> Result<Theirs, String> {
+///
+/// `target` is the commit of a new tag.
+pub fn theirs(
+    nedry: &Path,
+    job: &AllowedRead,
+    branch: &Branch,
+    target: Option<&Commit>,
+    how: &GitRead,
+    mut file: File,
+) -> Result<Theirs, String> {
     let exchange = key_exchange()?;
     let unit = format!("nedry-theirs-{}.service", how.id);
     let mut command = with_key(&unit, &format!("looks at {}", job.repo()), how.key, how.github, LOOK_TIME);
@@ -236,6 +245,7 @@ pub fn theirs(nedry: &Path, job: &AllowedRead, branch: &Branch, how: &GitRead, m
     command.arg(format!("--setenv=GIT_SSH_COMMAND={SSH} {}", ssh_options(&unit, how.github, &exchange).join(" ")));
     command.arg("--").arg(nedry).args(["git-look", "theirs"]);
     command.arg(format!("git@{}:{}/{}.git", how.github.host, job.repo().owner(), job.repo().name())).arg(branch.as_str());
+    command.args(target.map(Commit::as_str));
     collect(command, std::io::empty(), &mut file, look::MAX_PACK_BYTES.saturating_add(1024))?;
     Theirs::read(file)
 }
@@ -243,6 +253,25 @@ pub fn theirs(nedry: &Path, job: &AllowedRead, branch: &Branch, how: &GitRead, m
 /// Before a push: what the pack of the requester brings. It is the dangerous one, so it has no network, no key, and a user that
 /// nothing else has: as `nedry-ext` it could reach the programs that have a key at that moment.
 pub fn look(nedry: &Path, id: &str, theirs: &Theirs, new: &Commit, pack: impl Read + Send) -> Result<Look, String> {
+    let length = theirs.pack_bytes.to_string();
+    let mut args = vec!["pack", new.as_str()];
+    args.extend(theirs.base.iter().flat_map(|base| [base.as_str(), length.as_str()]));
+    let first = theirs.pack().map_err(|e| e.to_string())?;
+    apart(nedry, id, &args, first.chain(pack))
+}
+
+/// Only the last commit of what GitHub sent: of a branch that goes away, or of a new tag.
+pub fn last(nedry: &Path, id: &str, theirs: &Theirs) -> Result<Look, String> {
+    let commit = theirs.base.as_ref().ok_or("GitHub does not have that commit")?;
+    apart(nedry, id, &["last", commit.as_str()], theirs.pack().map_err(|e| e.to_string())?)
+}
+
+/// Which commit a tag with a text names.
+pub fn tag(nedry: &Path, id: &str, new: &Commit, name: &str, pack: impl Read + Send) -> Result<Tag, String> {
+    apart(nedry, &format!("{id}-tag"), &["tag", new.as_str(), name], pack)
+}
+
+fn apart<T: serde::de::DeserializeOwned>(nedry: &Path, id: &str, args: &[&str], input: impl Read + Send) -> Result<T, String> {
     let mut command = Command::new(SYSTEMD_RUN);
     command.env_clear().args(["--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--expand-environment=no"]);
     command.arg(format!("--unit=nedry-look-{id}.service")).arg("--description=Nedry: opens what is pushed");
@@ -252,13 +281,9 @@ pub fn look(nedry: &Path, id: &str, theirs: &Theirs, new: &Commit, pack: impl Re
     command.args(SANDBOX.map(|p| format!("--property={p}")));
     // Not even to the sockets of this machine. After the list of `SANDBOX`, from which it takes away.
     command.args(["--property=SystemCallFilter=~@network-io", "--property=SystemCallErrorNumber=EPERM"]);
-    command.arg("--").arg(nedry).args(["git-look", "pack", new.as_str()]);
-    if let Some(base) = &theirs.base {
-        command.arg(base.as_str()).arg(theirs.pack_bytes.to_string());
-    }
-    let first = theirs.pack().map_err(|e| e.to_string())?;
+    command.arg("--").arg(nedry).arg("git-look").args(args);
     let mut said = Vec::new();
-    collect(command, first.chain(pack), &mut said, 4 * 1024 * 1024)?;
+    collect(command, input, &mut said, 4 * 1024 * 1024)?;
     serde_json::from_slice(&said).map_err(|_| "what is pushed could not be read".to_owned())
 }
 
@@ -270,7 +295,7 @@ pub fn push(nedry: &Path, job: &AuthorizedPush<File>, key: &Path, github: &GitHu
     let unit = format!("nedry-push-{}.service", push.id);
     let mut command = with_key(&unit, &format!("pushes to {}", push.repo), key, github, LOOK_TIME);
     command.arg("--").arg(nedry).args(["git-push", push.branch.as_str()]);
-    command.args([push.old.as_ref().map_or("none", Commit::as_str), push.new.as_str(), SSH]);
+    command.args([push.old.as_ref().map_or("none", Commit::as_str), push.new.as_ref().map_or("none", Commit::as_str), SSH]);
     command.args(ssh_options(&unit, github, &exchange)).arg(format!("git@{}", github.host));
     command.arg(format!("git-receive-pack '{}/{}.git'", push.repo.owner(), push.repo.name()));
     collect(command, job.pack(), &mut Vec::new(), 1024)
@@ -514,7 +539,7 @@ mod tests {
         let key = w.dir.join("key");
         let ask = |id: &str, repo: &str, branch: &str| {
             let how = GitRead { id, key: &key, github: &w.github, v2: true };
-            theirs(&nedry, &allowed(repo), &Branch::try_from(branch.to_owned()).unwrap(), &how, tempfile())
+            theirs(&nedry, &allowed(repo), &Branch::try_from(branch.to_owned()).unwrap(), None, &how, tempfile())
         };
         let commit = |name: &str| Commit::try_from(text(&w.dir, &format!("git -C work rev-parse {name}"))).unwrap();
         let (one, two) = (commit("HEAD~1"), commit("HEAD"));

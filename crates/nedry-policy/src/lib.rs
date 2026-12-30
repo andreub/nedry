@@ -46,6 +46,9 @@ struct Rule {
     /// Only for `git-push`.
     #[serde(default)]
     branches: Vec<Branches>,
+    /// Only for `git-push`: names of new tags. Nobody moves or deletes one through Nedry.
+    #[serde(default)]
+    tags: Vec<Branches>,
     approval: Approval,
     #[serde(default)]
     approvers: Vec<String>,
@@ -70,7 +73,7 @@ impl Can {
     }
 }
 
-/// One branch, or all that start in the same way: `bot/*`. Nothing else is a pattern.
+/// One branch or tag, or all that start in the same way: `bot/*`. Nothing else is a pattern.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 struct Branches {
@@ -85,7 +88,9 @@ impl TryFrom<String> for Branches {
         let (start, all) = text.strip_suffix('*').map_or((text.as_str(), false), |start| (start, true));
         // With any letter in place of the `*` it has to be a branch.
         let example = if all { format!("{start}x") } else { start.to_owned() };
-        Branch::try_from(example).map_err(|_| format!("not a branch, or a start followed by *: {text:?}"))?;
+        if !Branch::try_from(example).is_ok_and(|b| b.tag().is_none()) {
+            return Err(format!("not a name, or a start followed by *: {text:?}"));
+        }
         Ok(Branches { start: start.to_owned(), all, text })
     }
 }
@@ -188,16 +193,23 @@ impl Policy {
                     return Err(format!("rule {}: git-read only works with approval: never", rule.id));
                 }
                 (Can::GitPush, Approval::Required) => {
-                    if rule.repos.is_empty() || rule.branches.is_empty() || rule.approvers.is_empty() || !rule.run_as.is_empty() {
-                        return Err(format!("rule {}: git-push needs repos, branches and approvers, and has no run_as", rule.id));
+                    if rule.repos.is_empty()
+                        || (rule.branches.is_empty() && rule.tags.is_empty())
+                        || rule.approvers.is_empty()
+                        || !rule.run_as.is_empty()
+                    {
+                        return Err(format!(
+                            "rule {}: git-push needs repos, branches or tags, and approvers, and has no run_as",
+                            rule.id
+                        ));
                     }
                 }
                 (Can::GitPush, Approval::Never) => {
                     return Err(format!("rule {}: a push always needs approval: required", rule.id));
                 }
             }
-            if rule.can != Can::GitPush && !rule.branches.is_empty() {
-                return Err(format!("rule {}: branches is only for git-push", rule.id));
+            if rule.can != Can::GitPush && !(rule.branches.is_empty() && rule.tags.is_empty()) {
+                return Err(format!("rule {}: branches and tags are only for git-push", rule.id));
             }
             if rule.can != Can::Any && rule.from.is_some() {
                 return Err(format!("rule {}: {} is only for requesters of this host, without from", rule.id, rule.can.name()));
@@ -222,18 +234,26 @@ impl Policy {
     /// Each branch has one rule at most, so the order of the rules never decides who approves a push. And nobody pushes to what
     /// it cannot read: Nedry looks at the repository, with the key that only reads, before it asks.
     fn check_pushes(&self) -> Result<(), String> {
-        let mut seen: Vec<(&str, &Repo, &Branches)> = Vec::new();
+        let mut seen: Vec<(&str, &Repo, bool, &Branches)> = Vec::new();
         for rule in self.rules.iter().filter(|r| r.can == Can::GitPush) {
             for repo in &rule.repos {
                 if self.read(&rule.who, repo).is_none() {
                     return Err(format!("rule {}: {} needs a git-read rule for {repo} too", rule.id, rule.who));
                 }
-                for branches in &rule.branches {
-                    if let Some((.., other)) = seen.iter().find(|(w, r, b)| *w == rule.who && *r == repo && b.meets(branches)) {
+                let all = rule.branches.iter().map(|b| (false, b)).chain(rule.tags.iter().map(|b| (true, b)));
+                for (tag, branches) in all {
+                    let same = |(w, r, t, b): &&(&str, &Repo, bool, &Branches)| {
+                        *w == rule.who && *r == repo && *t == tag && b.meets(branches)
+                    };
+                    if let Some((.., other)) = seen.iter().find(same) {
                         let (a, b) = (&other.text, &branches.text);
-                        return Err(format!("rule {}: {b:?} and {a:?} have branches in common in {repo}", rule.id));
+                        return Err(format!(
+                            "rule {}: {b:?} and {a:?} have {} in common in {repo}",
+                            rule.id,
+                            if tag { "tags" } else { "branches" }
+                        ));
                     }
-                    seen.push((&rule.who, repo, branches));
+                    seen.push((&rule.who, repo, tag, branches));
                 }
             }
         }
@@ -252,7 +272,10 @@ impl Policy {
                 && r.from.is_none()
                 && r.who == requester
                 && r.repos.contains(repo)
-                && r.branches.iter().any(|b| b.has(branch.as_str()))
+                && match branch.tag() {
+                    Some(tag) => r.tags.iter().any(|t| t.has(tag)),
+                    None => r.branches.iter().any(|b| b.has(branch.as_str())),
+                }
         })?;
         Some(PushRule { rule: rule.id.clone(), approvers: rule.approvers.clone() })
     }
@@ -289,6 +312,7 @@ impl Policy {
                     run_as,
                     repos: r.repos.clone(),
                     branches: r.branches.iter().map(|b| b.text.clone()).collect(),
+                    tags: r.tags.iter().map(|b| b.text.clone()).collect(),
                     approvers: r.approvers.clone(),
                 });
             }
@@ -726,6 +750,23 @@ rules:
     }
 
     #[test]
+    fn tags_and_branches_never_mix() {
+        let with = |list: &str| Policy::parse(&PUSH.replace("branches: [\"bot/*\", next]", list));
+        let may = |policy: &Policy, name: &str| {
+            policy.push("bot", &"github:a/web".parse().unwrap(), &Branch::try_from(name.to_owned()).unwrap()).is_some()
+        };
+        let policy = with("branches: [\"*\"]").unwrap();
+        assert!(may(&policy, "v1") && !may(&policy, "refs/tags/v1"), "every branch, and no tag");
+        let policy = with("tags: [\"v*\"]").unwrap();
+        assert!(may(&policy, "refs/tags/v1") && !may(&policy, "refs/tags/x") && !may(&policy, "v1"));
+        assert_eq!(policy.permissions("bot")[1].tags, ["v*"]);
+        assert!(with("branches: [v1]\n    tags: [v1]").is_ok(), "the same name, but two things");
+        assert!(with("tags: [v1, \"v*\"]").unwrap_err().contains("have tags in common"));
+        assert!(with("tags: [\"refs/tags/v*\"]").is_err());
+        assert!(Policy::parse(&PUSH.replace("approval: never", "approval: never\n    tags: [v1]")).is_err());
+    }
+
+    #[test]
     fn a_push_rule_that_is_not_clear_is_refused() {
         for (from, to) in [
             ("approval: required", "approval: never"),
@@ -736,6 +777,7 @@ rules:
             ("can: git-push", "can: git-read"),
             // Nothing to read there, so Nedry could not look.
             ("repos: [\"github:a/web\"]", "repos: [\"github:a/other\"]"),
+            ("next]", "\"refs/tags/v1\"]"),
             // Two that share branches.
             ("next]", "bot/x]"),
             ("next]", "\"bot/x*\"]"),
