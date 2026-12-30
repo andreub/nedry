@@ -267,7 +267,7 @@ fn denying_and_failing_are_shown_in_english() {
     let mut b = Browser::new(&w, "en-GB", true);
     b.act(json!({ "op": "dark" }));
     enroll(&w, &mut b);
-    let asked = w.ask("host-a", &["--", "touch", "/etc/sudoers.d/x"]);
+    let asked = w.ask("host-a", &["--", "sh", "-c", "./touch /etc/sudoers.d/x"]);
     b.open(&format!("/r/{}", asked.id));
     assert!(b.text("main").contains("It touches the security of the machine"));
     let main = b.text("main");
@@ -860,6 +860,13 @@ fn each_kind_of_request_says_what_it_is() {
     assert!(b.text(".what .cmd").ends_with("/nedry-update 9.8.7"));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".below:not([hidden])" })), json!(0), "everything is in view");
     b.shot("k-update");
+    b.click(".fold summary");
+    let details = b.text(".facts");
+    for part in ["Carpeta:", w.home(BOT).to_str().unwrap(), "quien lo pide puede cambiarla", "Variables:", "ninguna", "Regla:"] {
+        assert!(details.contains(part), "{part:?} is not in {details}");
+    }
+    assert!(!b.text(".warn").contains("Quien lo pide"), "nothing reads that folder");
+    b.shot("k-details");
     w.deny(&update.id);
     update.end();
     for other in [&[fake.to_str().unwrap(), "9.8.7"][..], &["/usr/local/sbin/nedry-update", "9.8.7", "--undo"]] {
@@ -888,7 +895,7 @@ fn each_kind_of_request_says_what_it_is() {
 #[test]
 #[ignore = "needs the browser image"]
 fn the_history_can_be_filtered_and_opened() {
-    let w = with_list();
+    let mut w = with_list();
     let mut b = Browser::new(&w, "es-ES", true);
     let run = |command: &str, reason: &str, yes: bool| {
         let asked = w.ask("host-a", &["--reason", reason, "--", command]);
@@ -912,13 +919,27 @@ fn the_history_can_be_filtered_and_opened() {
         assert!(b.text(&format!("[data-filter={filter}]")).starts_with('1'));
     }
     b.shot("k-filter");
+    b.no_problems();
+    // It is still there after the hub restarts, for its owner only, and a broken file does not stop it.
+    let folder = w.dir.join("data/requests");
+    w.stop_hub();
+    let mode =
+        |p: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777;
+    let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!((mode(&folder), files.len()), (0o700, 3));
+    assert!(files.iter().all(|f| mode(f) == 0o600));
+    std::fs::write(folder.join(format!("{}.json", "A".repeat(43))), "{").unwrap();
+    w.start_hub();
+    w.connected();
+    b.open("/");
+    assert_eq!(rows(&mut b), 3);
+    b.click("[data-filter=no]");
     b.click("a.old");
     b.phase("denied");
     assert!(b.text("main").contains("no la quiero") && b.text(".lamp").contains("Rechazada"));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".dock:not([hidden])" })), json!(0), "nothing to press");
     b.click(".brand");
     b.act(json!({ "op": "text", "at": ".filters" }));
-    b.no_problems();
 }
 
 /// The page says where it runs, and where somebody asked for it.

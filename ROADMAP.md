@@ -14,22 +14,17 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 7 | Native app | ⬜ Only if push falls short |
 | – | Automatic approval | ⬜ No date, on purpose |
 
-## Next: 0.4.1
-
-1. ✅ An update of a host waits until its answer has reached the host that asked.
-2. ✅ A new policy that gives more permissions has to be held to approve it.
-
-**Done when** the owner's servers run it, updated by hand from 0.3.1. The update from the phone that [0.4.0](CHANGELOG.md) brought is used for the first time with the version after this one.
-
-## After that: 0.5.0
+## Next: 0.5.0
 
 A clearer page for the phone, for the list with its history and for one request:
 
-1. **Who, what, why and where** seen at once, with an icon and few colours, and compact names such as `user@host`.
-2. The details below, each kind in its own area, and what only helps to look into a problem, such as the code, at the end.
-3. Every page says clearly which one it is.
+1. ✅ **Who, where, why and what** seen at once, with an icon and few colours, and compact names such as `user@host`.
+2. ✅ The details below, each kind in its own area, and what only helps to look into a problem, such as the code, at the end.
+3. ✅ Every page says clearly which one it is, and each kind of request has its own icon and colour.
+4. ✅ The history stays after the hub restarts.
+5. ✅ The folder of the requester is a warning only when the command reads it.
 
-**Done when** the owner has chosen one of the proposals and approves a real request with it.
+**Done when** the owner approves a real request with it, on their servers. The update from the phone is used for the first time to install it.
 
 ## Later: 0.6.0
 

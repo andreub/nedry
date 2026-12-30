@@ -27,14 +27,13 @@ async function approvalPage() {
 
   const steps = r.steps.map((s) => command(s.argv));
   const folders = [...new Set(r.steps.map((s) => s.cwd))];
-  const env = Object.entries(r.env).map(([k, v]) => el('p', { class: 'cmd' }, ...safe(`${k}=${quoted(v)}`)));
+  const env = Object.entries(r.env).map(([k, v]) => el('p', {}, ...safe(`${k}=${quoted(v)}`)));
   const files = r.files.map(fileCard);
   const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
   // As the list and the policy name it. The host does not know who asked on another one: the hub says it.
   const requester = r.requester.from ? `${r.requester.name}@${r.requester.from}` : r.requester.name;
   const cells = [whoCell(requester, r.host, ...(r.requester.from ? [el('p', { class: 'small', id: 'from' }, T.hubSays)] : [])), whereCell(target(r.run_as, r.host))];
-  const places = folders.map((f) => el('p', { class: 'cmd' }, ...safe(f)));
-  const flags = [...(oddSeen ? ['odd'] : []), ...r.flags];
+  const flags = [...(oddSeen ? ['odd'] : []), ...r.flags.filter((f) => f !== 'mutable-folder')];
   // `mutable-input:/some/path` says where, below its warning.
   const about = (f) => flags.filter((x) => x.startsWith(`${f}:`)), kinds = flags.filter((f) => !flags.some((x) => x !== f && f.startsWith(`${x}:`)));
   const paths = (f) => about(f).map((x) => el('p', { class: 'cmd' }, ...safe(x.slice(f.length + 1))));
@@ -42,11 +41,16 @@ async function approvalPage() {
 
   const what = cell(null, 'wide what', ...(kind === 'update' ? [versions(data.host_version, update(item.command, 0).to)] : []),
     steps.length > 1 ? el('ol', { class: 'steps' }, steps.map((s, i) => el('li', {}, s, ...(folders.length > 1 ? [small(`${T.inDir} `, ...safe(r.steps[i].cwd))] : [])))) : steps[0]);
-  const body = panel(kind, heading(item), ...cells, what, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)), ...warnings);
+  const body = panel(kind, heading(item), ...cells, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)), what, ...warnings);
   const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/approve', phases: T.phases, panel: body });
   // Variables change what a command does, so they are never behind a tap.
-  const details = fold(T.details, safe(folders.length > 1 ? '' : `${T.inDir} ${folders[0]}`), env.length > 0,
-    el('h3', {}, T.folder), ...places, ...(env.length ? [el('h3', {}, T.env), ...env] : []), ...(flags.length ? [] : [small(T.none)]));
+  const fact = (name, ...is) => el('div', {}, el('dt', {}, `${name}:`), el('dd', {}, ...is));
+  const details = fold(T.details, safe(folders.length > 1 ? '' : folders[0]), env.length > 0,
+    el('dl', { class: 'facts' },
+      fact(T.folder, ...folders.map((f) => el('p', {}, ...safe(f))), ...(r.flags.includes('mutable-folder') ? [small(T.canChange)] : [])),
+      fact(T.env, ...(env.length ? env : [T.noEnv])),
+      fact(T.rule, ...safe(r.rule))),
+    ...(flags.length ? [] : [small(T.none)]));
   details.classList.add('first');
   app.replaceChildren(bar(title(T.request)), body, ...(files.length ? [section(T.files, small(T.filesNote), ...files)] : []), details, pageFoot(code, r), ...controls);
   start();

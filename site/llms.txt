@@ -9,7 +9,7 @@ Things to know before you help somebody with it:
 - **Requester**: a Unix user without privileges that asks with `nedry run`. It must not have `sudo`, nor be in the `docker` group, because both are root without asking.
 - The order is: first the hub, then each host. When you update, too.
 - From 0.4.0 on, both can be updated with an approved request, and go back by themselves if the new version does not work: `nedry-hub-update` and `nedry-update`, in the README.
-- The images are `ghcr.io/andreub/nedry-hub:0.4.1` and `ghcr.io/andreub/nedry-host:0.4.1`, for amd64 and arm64. The README says how to check who made them, and how to build them instead.
+- The images are `ghcr.io/andreub/nedry-hub:0.5.0` and `ghcr.io/andreub/nedry-host:0.5.0`, for amd64 and arm64. The README says how to check who made them, and how to build them instead.
 
 What only the person can do, so stop and ask them:
 

@@ -12,8 +12,8 @@ function asking(item) {
   const kind = kindOf(item);
   const what = kind === 'policy' ? [] : [cell(null, 'wide', ...(kind === 'update' ? [versions(item.host_version, update(item.command, item.more_steps).to)] : [command(item.command)]), ...(item.more_steps ? [small(T.moreSteps(item.more_steps))] : []))];
   return el('a', { class: 'item ask', href: `/r/${item.id}` }, lamp(item.phase, item.expires_at, item.phase === 'pending' ? T.yourTurn : T.short[item.phase]),
-    panel(kind, heading(item), ...(item.policy ? [whereCell(safe(item.host), 'wide')] : [whoCell(item.requester, item.host), whereCell(target(item.run_as, item.host))]), ...what,
-      ...(item.reason ? [whyCell(el('p', { class: 'clamp' }, ...safe(item.reason)))] : [])));
+    panel(kind, heading(item), ...(item.policy ? [whereCell(safe(item.host), 'wide')] : [whoCell(item.requester, item.host), whereCell(target(item.run_as, item.host))]),
+      ...(item.reason ? [whyCell(el('p', { class: 'clamp' }, ...safe(item.reason)))] : []), ...what));
 }
 
 /** A host that shows its QR code. It opens nothing: the secret of the link is only in that terminal. */

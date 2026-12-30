@@ -16,11 +16,11 @@ use tokio_stream::wrappers::WatchStream;
 use crate::identity::{Device, Peer};
 use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, pairings, passkeys, push, removals};
 
-const MAX_FINISHED: usize = 20;
+const MAX_FINISHED: usize = 50;
 const MAX_TEXT: usize = 200;
 
 /// What the list shows of a request. The page of the request has everything.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Summary {
     host: String,
     requester: String,
