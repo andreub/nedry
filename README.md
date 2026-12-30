@@ -40,7 +40,7 @@ Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificat
 
 ```bash
 demo/demo.sh tour      # about 5 minutes: it guides you step by step
-demo/demo.sh tour 0.3  # what is new in 0.3, step by step
+demo/demo.sh tour 0.4  # what is new in 0.4, step by step
 demo/demo.sh up        # update it later, keeping your hosts and passkeys
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
 demo/demo.sh down      # removes everything here, and says what to delete in Tailscale and on your phone

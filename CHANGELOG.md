@@ -10,6 +10,8 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 - **Update the hub from the phone**: `nedry-hub-update`, a script for its machine. If the new version does not work, the one before comes back by itself, with its data. The README says how to install it.
 - **Update a host from the phone**: `nedry-update`, which `nedry install` puts on each host. It goes back by itself too.
 
+To explore it: `demo/demo.sh tour 0.4`.
+
 ### When you update
 
 - `nedry-update` comes with 0.4.0, so the update to 0.4.0 itself is still by hand.
