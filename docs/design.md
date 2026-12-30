@@ -474,6 +474,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `GET /r/{id}` | phone | Approval page |
 | `GET /r/{id}/stream` | phone | Outcome, pushed to the page |
 | `POST /api/v1/requests/{id}/assertion`, `/deny` | phone | Answer |
+| `GET /api/v1/waiting` | phone, `viewer` | Id and host of the requests that wait, for a push. It was `/api/v1/pending`, without the id, until 0.3.1 |
 | `GET /passkey`, `POST /api/v1/passkeys` | phone | Create a passkey, once for every host ([section 11](#enrollment)) |
 | `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
 | `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
@@ -640,8 +641,13 @@ would run unreviewed code next to the tokens.
 
 - **It also tells that a host shows its QR code**, so that the admin knows which one is waiting, on the home page too. It cannot open the link: the secret is only in that terminal, and the hub does not have it. Any device that reaches the hub can cause it, so it rings once every 5 seconds at most.
 - **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for 5 minutes. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
-- **It has no content.** The phone asks the hub which hosts are waiting, and what came in or left, over its own private connection, and shows that; without an answer it shows a fixed text ("there is something new"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
-  only learns the moment.
+- **It also tells that a request does not wait any more**, because somebody answered on another device, it was cancelled or it expired. The phone then removes its notification, or corrects it without a sound if others still wait.
+  - iOS takes the permission away from a page that gets a push and shows nothing. So the phone says "Already handled", without a sound, and removes that after 3 seconds. If the system stops the worker before, it stays until Nedry is opened.
+  - The page that answers sends its push address with the answer (header `Nedry-Push`), so it does not get that push: it removes its own notification. It is not decided by device, because on an iPhone Safari and the installed app are the same device with separate notifications. The header is only a hint: a false one leaves an old notification on one device.
+  - Opening the list or a finished request removes old notifications too, without a push. The push service keeps this one for an hour, as long as the longest request.
+  - A phone that gets the push but cannot reach the hub does not know what it is about, so it sounds with the fixed text. An extra sound is better than a request that nobody hears.
+- **It has no content.** The phone asks the hub which requests are waiting, and what came in or left, over its own private connection, and shows that; without an answer it shows a fixed text ("there is something new"). Touching it asks the hub what is pending: a single request opens directly, several open the live list. So there is nothing to encrypt with the classical P-256 of RFC 8291, and the push service
+  only learns the moment, and from how long it has to keep it and its urgency, which kind it is.
 - The connection to the push service requires X25519MLKEM768: Apple, Google and Mozilla negotiate it (checked 2026-12-28), Windows does not and is refused.
 - The hub only calls the services in its configuration. Otherwise, a device could make it call any address.
 - The token for the push service (RFC 8292) is signed with ES256, the only option of the standard. Forging it only allows sending an empty notification.

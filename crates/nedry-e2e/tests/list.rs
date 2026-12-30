@@ -47,7 +47,7 @@ fn only_the_devices_of_the_configuration_see_the_list() {
         for action in ["on", "off", "test"] {
             assert_eq!(push(&w, action, ORIGIN, &endpoint), 403);
         }
-        assert_eq!((w.call(None, "GET", "/settings", b"").0, w.call(None, "GET", "/api/v1/pending", b"").0), (403, 403));
+        assert_eq!((w.call(None, "GET", "/settings", b"").0, w.call(None, "GET", "/api/v1/waiting", b"").0), (403, 403));
     }
     // The link to one request still works for everybody.
     assert_eq!(w.look(&asked.id).0, "pending");
@@ -101,10 +101,11 @@ fn push_says_nothing_and_goes_only_to_known_services() {
     assert_eq!(claims["aud"], format!("https://localhost:{}", push.port));
     w.deny(&asked.id);
     asked.end();
+    push.wait(2);
 
     // The person removed the page: the service says so, and the hub forgets the address.
     push.answers.lock().unwrap().push_back((410, String::new()));
-    for calls in [2, 2] {
+    for calls in [3, 3] {
         let asked = w.ask("host-a", &["--", "true"]);
         push.wait(calls);
         std::thread::sleep(Duration::from_millis(300));
@@ -131,10 +132,11 @@ fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
     assert!(platform.wait(2).remove(1).0.contains("TTL: 300\r\n"));
     w.deny(&asked.id);
     asked.end();
+    platform.wait(3);
     // A host that shows its QR code rings too, and the secret of the link is nowhere in the hub.
     std::fs::write(w.dir.join("host-a/approvers.yaml"), "{}\n").unwrap();
     let terminal = Terminal::add(&w, "host-a");
-    assert!(platform.wait(3).remove(2).0.contains("TTL: 900\r\n"));
+    assert!(platform.wait(4).remove(3).0.contains("TTL: 900\r\n"));
     let joining = || w.call(None, "GET", "/api/v1/joining", b"");
     let text = String::from_utf8(joining().1).unwrap();
     assert!(text.contains(r#""host":"host-a""#) && !text.contains(&terminal.secret), "{text}");
@@ -143,6 +145,73 @@ fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
     assert!(terminal.end().0);
     *w.device.lock().unwrap() = Some("another-id");
     assert_eq!((news().0, joining().0), (403, 403));
+}
+
+/// The other devices remove the notification of a request that does not wait any more.
+#[test]
+fn a_push_tells_that_a_request_does_not_wait_any_more() {
+    let w = world();
+    let platform = w.push.as_ref().unwrap();
+    let address = |device: &str| format!("https://localhost:{}/{device}", platform.port);
+    assert_eq!((subscribe(&w, ORIGIN, &address("phone")), subscribe(&w, ORIGIN, &address("tablet"))), (200, 200));
+    let mut before = 0;
+    let mut next = |count: usize| {
+        let calls = platform.wait(before + count);
+        // And no more than those.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(platform.calls.lock().unwrap().len(), before + count);
+        let heads: Vec<String> = calls
+            .into_iter()
+            .skip(before)
+            .map(|(head, body)| {
+                assert!(head.contains("Content-Length: 0\r\n") && body.is_null(), "{head}");
+                head
+            })
+            .collect();
+        before += count;
+        heads
+    };
+    let waiting = || String::from_utf8(w.call(None, "GET", "/api/v1/waiting", b"").1).unwrap();
+
+    let asked = w.ask("host-a", &["--", "true"]);
+    assert!(next(2).iter().all(|h| h.contains("TTL: 300\r\n") && h.contains("Urgency: high\r\n")));
+    assert_eq!(waiting(), format!(r#"[{{"id":"{}","host":"host-a"}}]"#, asked.id));
+    // The page that answers says its address, and only the other device gets the push.
+    let deny = |id: &str, from: &str| {
+        let client = w.client(None);
+        let mut conn = client.connect(Duration::from_secs(5)).unwrap();
+        let path = format!("/api/v1/requests/{id}/deny");
+        client.send_with(&mut conn, "POST", &path, &[("Nedry-Push", from)], b"", 1 << 20).unwrap().status
+    };
+    assert_eq!(deny(&asked.id, &address("phone")), 200);
+    asked.end();
+    let heads = next(1);
+    assert!(
+        heads[0].starts_with("POST /tablet ") && heads[0].contains("TTL: 3600\r\n") && heads[0].contains("Urgency: normal\r\n")
+    );
+    assert_eq!(waiting(), "[]");
+
+    // An address that nobody turned on changes nothing: it is told to all, and nothing is sent there.
+    let asked = w.ask("host-a", &["--", "true"]);
+    next(2);
+    assert_eq!(deny(&asked.id, &address("stranger")), 200);
+    asked.end();
+    assert!(next(2).iter().all(|h| !h.contains("stranger")));
+
+    // An approval is told once, not again when the command starts and ends.
+    let asked = w.ask("host-a", &["--", "true"]);
+    next(2);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+    next(2);
+
+    // The program that asked leaves.
+    let mut asked = w.ask("host-a", &["--", "true"]);
+    next(2);
+    asked.child.kill().unwrap();
+    asked.child.wait().unwrap();
+    next(2);
+    assert_eq!(waiting(), "[]");
 }
 
 #[test]

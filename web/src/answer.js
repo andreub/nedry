@@ -1,6 +1,7 @@
 // The buttons of a request, and what happened with it. The same for a command and for a new policy.
 import { T } from './texts.js';
 import { confirmed, dangerous, way } from './confirm.js';
+import { pushAddress, tidyNotifications } from './settings.js';
 import { NoPrf, sign } from './sign.js';
 import { TONE, card, el, follow, post } from './ui.js';
 
@@ -15,10 +16,13 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
   const status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
   help.hidden = Boolean(window.PublicKeyCredential);
   const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
-  let phase = 'pending';
+  let phase = 'pending', from = {};
+  // This device removes its own notification, so the hub does not send it the push for the others. Answering never waits for this.
+  pushAddress().then((address) => { if (address) from = { 'Nedry-Push': address }; }, () => {});
   const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
   const lock = (on) => { approve.disabled = deny.disabled = on; };
   const show = (s) => {
+    if (phase === 'pending' && s.phase !== 'pending') tidyNotifications();
     phase = s.phase;
     document.body.dataset.phase = phase;
     header.className = `ask ${TONE[phase]}`;
@@ -48,9 +52,9 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
     say(T.signing);
     const { assertion } = await sign(context, bytes, data.credentials);
     say(T.sending);
-    return post(`/api/v1/requests/${request.id}/assertion`, assertion);
+    return post(`/api/v1/requests/${request.id}/assertion`, assertion, from);
   }));
-  deny.onclick = () => send(() => post(`/api/v1/requests/${request.id}/deny`));
+  deny.onclick = () => send(() => post(`/api/v1/requests/${request.id}/deny`, undefined, from));
 
   // Only for display: the host decides with its own clock.
   const tick = () => {

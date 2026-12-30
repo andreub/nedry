@@ -21,6 +21,18 @@ async function joining() {
   const remember = () => box.put('/joining', new Response(JSON.stringify(hosts.map((h) => h.id))));
   return { all: names(hosts), fresh: names(hosts.filter((h) => !told.includes(h.id))), done: remember };
 }
+/** Requests that wait for an answer, and if one of them was not notified yet. */
+async function waiting() {
+  const all = await ask('/api/v1/waiting'), box = await caches.open('news');
+  const told = JSON.parse((await (await box.match('/told'))?.text()) ?? '[]');
+  const write = (list) => box.put('/told', new Response(JSON.stringify(list.map((r) => r.id))));
+  const old = all.filter((r) => told.includes(r.id));
+  return { hosts: all.map((r) => r.host), fresh: old.length < all.length, done: () => write(all), forget: () => write(old) };
+}
+/** The settings write this mark before they ask for a test, because the push does not say that it is one. */
+async function isTest() {
+  return (await caches.open('news')).delete('/test');
+}
 const joinText = (hosts) => (es ? [`¿Añadir ${hosts.join(', ')}?`, 'Escanea el QR de su terminal. Hasta entonces no se añade.'] : [`Add ${hosts.join(', ')}?`, 'Scan the QR code in its terminal. It is not added until then.']);
 /** Hosts and passkeys that came in or left and were not notified yet. The settings write the first mark; without one,
  * it is not known what is new, so nothing old is told as if it were. */
@@ -43,26 +55,54 @@ function pendingText(hosts) {
   if (hosts.length > 1) return es ? [`${hosts.length} peticiones`, 'Esperan tu respuesta.'] : [`${hosts.length} requests`, 'They are waiting for your answer.'];
   return es ? [`${hosts[0]} pide permiso`, 'Espera tu respuesta.'] : [`${hosts[0]} asks for permission`, 'It is waiting for your answer.'];
 }
-const show = (tag, [title, body], renotify) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify });
-/** Always shows something, because iOS takes the permission away from a page that does not. */
+const HANDLED = es ? ['Ya gestionada', 'No queda nada pendiente.'] : ['Already handled', 'Nothing is waiting any more.'];
+const show = (tag, [title, body], renotify, silent = false) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify, silent });
+/** Not every phone replaces a notification with the same tag, so the old one is closed first. */
+async function close(tag, title) {
+  for (const old of await self.registration.getNotifications({ tag })) if (!title || old.title === title) old.close();
+}
+/** Always shows something, because iOS takes the permission away from a page that does not. True if it only says that
+ * nothing is left to do. */
 async function notify() {
   try {
     const none = () => {};
-    const [{ news, done }, joins, hosts] = await Promise.all([unseen().catch(() => ({ news: [], done: none })), joining().catch(() => ({ all: [], fresh: [], done: none })), ask('/api/v1/pending')]);
+    const [{ news, done }, joins, { hosts, fresh, done: told }, test] = await Promise.all([unseen().catch(() => ({ news: [], done: none })), joining().catch(() => ({ all: [], fresh: [], done: none })), waiting(), isTest().catch(() => false)]);
     const quiet = !news.length && !hosts.length && joins.all.length;
-    if (joins.fresh.length || quiet) await show('join', joinText(joins.all), joins.fresh.length > 0);
+    if (joins.fresh.length || quiet) await show('join', joinText(joins.all), joins.fresh.length > 0, !joins.fresh.length);
     await joins.done();
     if (news.length) {
-      for (const old of joins.all.length ? [] : await self.registration.getNotifications({ tag: 'join' })) old.close();
+      if (!joins.all.length) await close('join');
       await show('news', newsText(news), true);
     }
     await done();
     const other = news.length || joins.fresh.length || quiet;
     // One push may be about everything.
-    if (hosts.length || !other) await show('pending', pendingText(hosts), !other);
-  } catch { await show('pending', es ? ['Hay algo nuevo', 'Ábrelo para verlo.'] : ['There is something new', 'Open it to see it.'], true); }
+    const loud = fresh || test, handled = !hosts.length && !other && !test;
+    await close('pending');
+    if (handled) await show('pending', HANDLED, false, true);
+    else if (hosts.length || !other) await show('pending', pendingText(hosts), loud && !other, !loud);
+    await told();
+    return handled;
+  } catch { await show('pending', es ? ['Hay algo nuevo', 'Ábrelo para verlo.'] : ['There is something new', 'Open it to see it.'], true); return false; }
 }
-self.addEventListener('push', (e) => e.waitUntil(notify()));
+/** A page of this device says that something was answered. No push came, so nothing has to be shown. */
+async function tidy() {
+  const [{ hosts, forget }, { news }, shown] = await Promise.all([waiting(), unseen(), self.registration.getNotifications({ tag: 'pending' })]);
+  await forget();
+  const text = pendingText(hosts);
+  // Without an answer of the hub, the notification may be about news that nobody was told yet.
+  if (!hosts.length) { if (!news.length) await close('pending'); return; }
+  if (!shown.length || shown.every((n) => n.title === text[0])) return;
+  await close('pending');
+  await show('pending', text, false, true);
+}
+self.addEventListener('push', (e) => {
+  const work = notify();
+  e.waitUntil(work);
+  // Later and outside of the event: a browser looks at its end if there is a notification. If the worker stops before, it stays, without a sound.
+  work.then((handled) => { if (handled) setTimeout(() => close('pending', HANDLED[0]).catch(() => {}), 3000); }, () => {});
+});
+self.addEventListener('message', (e) => { if (e.data === 'tidy') e.waitUntil(tidy().catch(() => {})); });
 // The notification does not know which request it is about, so the home page decides: /?next opens the only one waiting.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();

@@ -2,6 +2,16 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.4.0 (not published yet)
+
+### Better
+
+- **A notification goes away when the request does not wait any more**: answered on another device, cancelled or expired. The iPhone does not allow a push that shows nothing, so for a moment it may say "Already handled", without a sound.
+
+### When you update
+
+- After updating the hub, open Nedry once on each device with notifications. Until then, they may say "There is something new" instead of which host asks.
+
 ## 0.3.1 (2026-12-29)
 
 ### New
