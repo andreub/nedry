@@ -2,6 +2,10 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.4.1 (not published yet)
+
+- **An update of a host never loses its own answer** when another host asked for it and the hub is slow: it waits until the hub has it, for up to a minute. `sudo nedry status` says how many are left.
+
 ## 0.4.0 (2026-12-30)
 
 ### New

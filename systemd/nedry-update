@@ -65,14 +65,14 @@ idle() {
     sleep 1
     waited=$((waited + 1))
   done
-  # The answer to whoever asked goes out before the restart. To another host it needs the hub, so a hub that is away has a
-  # minute to come back.
-  hub=0
-  until nedry status > /dev/null 2>&1 || [ "$hub" -ge 30 ]; do
-    sleep 2
-    hub=$((hub + 1))
+  # Whoever asked from another host gets the answer before the restart: nedryd counts what the hub does not have yet. With
+  # a hub that does not come back in a minute, that answer is lost.
+  sleep 1
+  owes=0
+  until nedry status --json 2> /dev/null | grep -qE '"undelivered": 0(,|$)' || [ "$owes" -ge 60 ]; do
+    sleep 1
+    owes=$((owes + 1))
   done
-  sleep 2
 }
 
 finish() {

@@ -110,6 +110,12 @@ impl Outbox {
         }
     }
 
+    /// It runs or has run, and somebody waits to know how it ends.
+    fn owes(&self) -> bool {
+        let state = lock(&self.state);
+        !state.gone && state.events.iter().any(|(_, e)| matches!(e, CliEvent::Started))
+    }
+
     fn closed(&self) -> bool {
         lock(&self.state).gone
     }
@@ -168,6 +174,13 @@ fn note(text: &str) -> CliEvent {
 /// The requests of other hosts that are here now.
 #[derive(Default)]
 pub struct Far(Mutex<BTreeMap<String, Arc<Outbox>>>);
+
+impl Far {
+    /// A request leaves the list when the hub has all of it.
+    pub fn undelivered(&self) -> usize {
+        lock(&self.0).values().filter(|o| o.owes()).count()
+    }
+}
 
 fn path(id: &str, what: &str) -> String {
     format!("/api/v1/asks/{id}{what}")
