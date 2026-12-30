@@ -6,6 +6,7 @@ import { card, command, el, icon, oddSeen, quoted, safe, section, small, bar, ti
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
 import { pageFoot, policyPage, policyRequestPage } from './policy.js';
+import { pushRequestPage } from './push.js';
 import { settingsPage } from './settings.js';
 
 const app = document.getElementById('app');
@@ -66,4 +67,5 @@ else if (data.kind === 'policy') policyPage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
 else if (!data.request) app.replaceChildren(bar(title(T.gone)));
 else if (data.policy) policyRequestPage(app, data);
+else if (data.push) pushRequestPage(app, data);
 else approvalPage();

@@ -1,7 +1,7 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
 import { refreshPush, tidyNotifications } from './settings.js';
-import { cell, clocks, heading, kindOf, lamp, mark, panel, tag, target, asker, update, versions, whereCell, whoCell, whyCell } from './panel.js';
+import { cell, clocks, pushCell, repository, heading, kindOf, lamp, mark, panel, tag, target, asker, update, versions, whereCell, whoCell, whyCell } from './panel.js';
 import { TONE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
@@ -10,9 +10,9 @@ const quiet = (text) => el('span', { class: 'quiet' }, text);
 /** One that waits, with everything that matters to decide if it is worth to open it. */
 function asking(item) {
   const kind = kindOf(item);
-  const what = kind === 'policy' ? [] : [cell(null, 'wide', ...(kind === 'update' ? [versions(item.host_version, update(item.command, item.more_steps).to)] : [command(item.command)]), ...(item.more_steps ? [small(T.moreSteps(item.more_steps))] : []))];
+  const what = ['policy', 'git'].includes(kind) ? [] : [cell(null, 'wide', ...(kind === 'update' ? [versions(item.host_version, update(item.command, item.more_steps).to)] : [command(item.command)]), ...(item.more_steps ? [small(T.moreSteps(item.more_steps))] : []))];
   return el('a', { class: 'item ask', href: `/r/${item.id}` }, lamp(item.phase, item.expires_at, item.phase === 'pending' ? T.yourTurn : T.short[item.phase]),
-    panel(kind, heading(item), ...(item.policy ? [whereCell(safe(item.host), 'wide')] : [whoCell(item.requester, item.host), whereCell(target(item.run_as, item.host))]),
+    panel(kind, heading(item), ...(item.policy ? [whereCell(safe(item.host), 'wide')] : [whoCell(item.requester, item.host), item.push ? pushCell(item.push) : whereCell(target(item.run_as, item.host))]),
       ...(item.reason ? [whyCell(el('p', { class: 'clamp' }, ...safe(item.reason)))] : []), ...what));
 }
 
@@ -31,9 +31,9 @@ const dot = (state, text) => el('span', { class: 'dot', title: text }, mark(stat
 /** One that ended. The square is how, and the small icon is what it was. */
 function ended(item) {
   const kind = kindOf(item), to = kind === 'update' && update(item.command, item.more_steps);
-  const words = item.policy ? [T.newPolicy] : to ? [`${heading(item)}: ${to.to}`] : item.reason ? safe(item.reason) : [command(item.command)];
+  const words = item.policy ? [T.newPolicy] : to ? [`${heading(item)}: ${to.to}`] : item.reason ? safe(item.reason) : item.push ? [T.pushTo] : [command(item.command)];
   return el('a', { class: `item old k-${kind} ${TONE[item.phase] ?? 'off'}`, href: `/r/${item.id}` }, dot(item.phase, T.short[item.phase]), tag(kind), when(item.created_at),
-    el('div', { class: 'clamp' }, ...words), small(...(item.policy ? safe(item.host) : [...asker(item.requester, item.host), ' → ', ...target(item.run_as, item.host)])));
+    el('div', { class: 'clamp' }, ...words), small(...(item.policy ? safe(item.host) : [...asker(item.requester, item.host), ' → ', ...(item.push ? repository(...item.push) : target(item.run_as, item.host))])));
 }
 
 /** A host or a passkey that came in or left. */
@@ -84,7 +84,8 @@ export async function homePage(app, data) {
   };
   show(data);
   setInterval(clocks, 1000);
-  follow('/api/v1/list/stream', (live) => { status.textContent = ''; show(live); }, () => { status.textContent = T.lost; });
+  // After an update of the hub, a phone that kept this page open would go on with the old one for days.
+  follow('/api/v1/list/stream', (live) => { if (live.page !== data.page) { location.reload(); return; } status.textContent = ''; show(live); }, () => { status.textContent = T.lost; });
   if (data.push_key) refreshPush();
   // iOS freezes the page in the background and may show an old one later.
   addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });

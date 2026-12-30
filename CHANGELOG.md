@@ -6,6 +6,22 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
 
+## 0.5.1 (not published yet)
+
+### Better
+
+- **News that the browser loses are told again**: if the notification of a new host or passkey is not there after it was shown, the next push tells it once more.
+- **An iPhone removes the notification of what was answered.** It ignores that during the first 30 seconds of a notification, so Nedry asks again later. On another iPhone, "Already handled" takes its place until Nedry is opened.
+- **A Mac with Safari does not get "Already handled" any more**: Safari cannot remove the old notification there, so it was one more. The old one has to be closed by hand.
+- **After an update of the hub, an open list loads itself again**, so a phone does not go on with the old page.
+- **The settings say which version the hub has.**
+- **"There is more below" never skips a part**, not even in a very low window: it goes on by less than what is in view.
+
+### When you update
+
+- Works together with 0.5.0, in both directions.
+- The notifications of an iPhone or a Mac change the next time that Nedry is opened there. This one time, load the page again by hand: the list of 0.5.0 does not do it alone.
+
 ## 0.5.0 (2026-12-30)
 
 ### New

@@ -8,10 +8,12 @@ const WAYS = ['hold', 'twice', 'once'], HOLD = 1000, TOO_SOON = 400, FORGET = 60
 // Warnings that make a command dangerous for any user, not only for root.
 const SERIOUS = ['guardrail', 'network-exec', 'docker-privileged'];
 
-/** The only place that says what is dangerous. New kinds of requests, such as a push, add their case here. */
+/** The only place that says what is dangerous. New kinds of requests add their case here. */
 export function dangerous(request) {
   // A new policy that gives anything to anybody. One that only takes away needs one tap.
   if (request.changes) return request.changes.some((c) => c.gain);
+  // A push that takes commits away from a branch, or that changes what runs with the secrets of the repository.
+  if (request.look) return !request.look.advances || request.look.workflows;
   return Boolean(request.steps) && (request.run_as === 'root' || (request.flags ?? []).some((f) => SERIOUS.includes(f)));
 }
 

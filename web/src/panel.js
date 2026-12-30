@@ -8,6 +8,8 @@ const address = (user, host) => [...safe(user), el('wbr'), '@', ...safe(host)];
 /** A requester of another host already says from where: `bot@web`. One of this host does not. */
 export const asker = (requester, host) => { const at = requester.lastIndexOf('@'); return at < 0 ? address(requester, host) : address(requester.slice(0, at), requester.slice(at + 1)); };
 export const target = (user, host) => address(user, host);
+/** The repository, without the name of the site, and the branch. */
+export const repository = (repo, branch) => [...safe(repo.replace(/^github:/, '')), el('wbr'), ' ', el('span', { class: 'branch' }, icon('branch'), ...safe(branch))];
 
 const UPDATE = /^\/usr\/local\/sbin\/nedry-(hub-)?update$/, VERSION = /^(\d+\.\d+\.\d+)(@sha256:[0-9a-f]{64})?$/;
 /** Only the updater itself, with one version and nothing else, is called an update. The whole command is shown as well. */
@@ -16,11 +18,11 @@ export function update(argv, more) {
   return hub !== null && to && argv.length === 2 && !more ? { hub: Boolean(hub), to } : undefined;
 }
 
-const ICONS = { run: 'term', update: 'up', policy: 'shield', host: 'server', passkey: 'key' };
-export const kindOf = ({ policy, command: argv, more_steps: more }) => (policy ? 'policy' : update(argv, more) ? 'update' : 'run');
+const ICONS = { run: 'term', git: 'branch', update: 'up', policy: 'shield', host: 'server', passkey: 'key' };
+export const kindOf = ({ policy, push, command: argv, more_steps: more }) => (policy ? 'policy' : push ? 'git' : update(argv, more) ? 'update' : 'run');
 export function heading(item) {
   const what = kindOf(item);
-  return what === 'update' ? (update(item.command, item.more_steps).hub ? T.updateHub : T.updateHost) : what === 'policy' ? T.changePolicy : T.runs(item.more_steps + 1);
+  return what === 'update' ? (update(item.command, item.more_steps).hub ? T.updateHub : T.updateHost) : what === 'policy' ? T.changePolicy : what === 'git' ? T.pushTo : T.runs(item.more_steps + 1);
 }
 export const tile = (kind) => el('span', { class: 'tile' }, icon(ICONS[kind]));
 export const tag = (kind) => el('p', { class: 'tag' }, tile(kind), T.kinds[kind]);
@@ -44,6 +46,7 @@ export const cell = (name, extra, ...children) => el('section', { class: `cell $
 export const panel = (kind, title, ...cells) => el('div', { class: `panel k-${kind}` }, el('div', { class: 'kind' }, tile(kind), el('h2', {}, title)), ...cells);
 export const whoCell = (requester, host, ...note) => cell(['person', T.who], 'who', el('p', { class: 'name' }, ...asker(requester, host)), ...note);
 export const whereCell = (nodes, extra = '') => cell(['server', T.where], `target ${extra}`, el('p', { class: 'name' }, ...nodes));
+export const pushCell = ([repo, branch], ...note) => cell(['branch', T.where], 'wide target', el('p', { class: 'name' }, ...repository(repo, branch)), ...note);
 export const whyCell = (...children) => cell(['speech', T.why], 'wide why', ...children);
 /** From which version to which one. `from` is what the hub knew when it was asked. */
 export const versions = (from, to) => el('p', { class: 'versions' }, ...(from && from !== to ? [el('span', {}, ...safe(from)), icon('next')] : []), el('b', {}, to));

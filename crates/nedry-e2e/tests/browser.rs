@@ -238,7 +238,7 @@ fn from_a_new_passkey_to_an_approved_command() {
     std::fs::write(w.home(BOT).join("deploy.sh"), "#!/bin/bash\nset -eu\necho \"Desplegando $1\"\n").unwrap();
     let asked = w.ask("host-a", &["--reason", "Publicar la corrección", "--", "bash", "deploy.sh", "web app"]);
     let page = b.open(&format!("/r/{}", asked.id));
-    assert!(page["bytes"].as_u64().unwrap() < 100_000, "{page}");
+    assert!(page["bytes"].as_u64().unwrap() < 110_000, "{page}");
     assert_eq!(b.text("h1"), "Petición");
     let seen = b.text("main");
     for part in [
@@ -725,6 +725,18 @@ fn the_settings_say_where_nobody_can_approve() {
     b.no_problems();
 }
 
+/// A phone keeps a page open for days, also while the hub is updated.
+#[test]
+#[ignore = "needs the browser image"]
+fn an_open_list_of_an_older_hub_loads_itself_again() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    b.open("/");
+    assert_eq!(b.act(json!({ "op": "oldPage" })), 2, "the old one, the new one, and no more");
+    assert!(b.text("main").contains("Nothing is waiting"));
+    b.no_problems();
+}
+
 /// The hub restarts while the pages are open on the phone.
 #[test]
 #[ignore = "needs the browser image"]
@@ -898,6 +910,22 @@ fn each_kind_of_request_says_what_it_is() {
         }
     }
     b.act(json!({ "op": "gone", "at": ".below:not([hidden])" }));
+    // In a very low window it goes on in small steps, and each one starts before the last one ended.
+    for height in [420, 330] {
+        b.act(json!({ "op": "height", "is": height }));
+        b.open(&format!("/r/{}", asked.id));
+        let mut steps = 0;
+        while b.act(json!({ "op": "elements", "at": ".below:not([hidden])" })) == json!(1) {
+            let step = b.act(json!({ "op": "further" }));
+            let (moved, view) = (step["moved"].as_f64().unwrap(), step["view"].as_f64().unwrap());
+            assert!(moved > 0.0, "it stays in the same place: {step}");
+            assert!(step["red"] == json!(true) || moved < view.max(2.0), "it skips a part: {step}");
+            steps += 1;
+            assert!(steps < 300, "it never ends");
+        }
+        assert!(steps > 1, "the window is not low enough to try it");
+    }
+    b.act(json!({ "op": "height", "is": 852 }));
     w.deny(&asked.id);
     asked.end();
 
@@ -1116,6 +1144,42 @@ fn a_policy_with_its_requesters_in_it_is_changed_from_the_phone() {
     assert!(!etc.join("requesters.yaml").exists());
 }
 
+/// An iPhone does not remove a new notification, so the page asks again. The hub hears what each browser can do.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_removes_the_notification_later_too() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    b.act(json!({ "op": "countTidy" }));
+    let push = w.push.as_ref().unwrap();
+    b.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{}/sub", push.port) }));
+    b.open("/settings");
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    let asked = w.ask("host-a", &["--", "true"]);
+    b.open(&format!("/r/{}", asked.id));
+    assert_eq!(b.act(json!({ "op": "tidied" })), json!([0, 0]), "nothing was answered yet");
+    b.click("button.no");
+    b.phase("denied");
+    asked.end();
+    // Right after the answer, 31 seconds later, and each time that the page comes back.
+    assert_eq!(b.act(json!({ "op": "tidied" })), json!([2, 3]));
+
+    let mac =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
+    let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+    let apple = "https://web.push.apple.com/x";
+    for (agent, touch, endpoint, closes) in [
+        (mac, 0, apple, "never"),
+        (mac, 5, apple, "later"),
+        (iphone, 5, apple, "later"),
+        (mac, 0, "https://fcm.googleapis.com/x", "now"),
+    ] {
+        let said = b.act(json!({ "op": "says", "agent": agent, "touch": touch, "endpoint": endpoint }));
+        assert_eq!(said, closes, "{agent} {touch} {endpoint}");
+    }
+}
+
 /// The settings say which version each host has, and what to update when it does not work with the hub.
 #[test]
 #[ignore = "needs the browser image"]
@@ -1133,6 +1197,7 @@ fn the_settings_show_the_version_of_each_host() {
     let mut b = Browser::new(&w, "en-GB", true);
     assert_eq!(say(None), 200);
     b.open("/settings");
+    assert!(b.text("main").contains(&format!("This hub has Nedry {}.", env!("CARGO_PKG_VERSION"))));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".host.nobody" })), 0);
     b.click("[data-name=host-a] summary");
     assert!(b.text("[data-name=host-a]").contains(&format!("Nedry {}", env!("CARGO_PKG_VERSION"))));
@@ -1145,4 +1210,134 @@ fn the_settings_show_the_version_of_each_host() {
     assert!(broken.contains("host-b") && broken.contains("Not compatible") && broken.contains("Nedry 9.0.0"), "{broken}");
     assert!(broken.contains("Update the hub"), "{broken}");
     b.shot("B-versions");
+}
+
+/// In the name of a host that has no systemd here: a request of a push for the page.
+fn show_push(w: &World, passkey: &str, branch: &str, change: impl FnOnce(&mut Value)) -> String {
+    let id = |n: &str| n.repeat(40);
+    let mut push = json!({
+        "v": 1, "id": nedry_core::random_id().unwrap(), "host": "host-b", "requester": { "uid": BOT, "name": "bot" },
+        "repo": "github:example/web", "branch": branch, "old": id("1"), "new": id("2"), "pack_sha256": "00", "pack_bytes": 900,
+        "look": {
+            "commits": [{ "id": id("2"), "author": "Bot", "subject": "Corrige el acceso" }, { "id": id("3"), "author": "Bot", "subject": "Añade una prueba" }],
+            "commits_total": 2,
+            "files": [{ "change": "M", "path": "src/login.js" }, { "change": "A", "path": "test/login.js" }, { "change": "D", "path": "old.js" }],
+            "files_total": 3, "advances": true, "older_missing": false, "workflows": false
+        },
+        "reason": "El acceso falla con espacios", "rule": "bot-push", "created_at": now(), "expires_at": now() + 200
+    });
+    change(&mut push);
+    let client = w.client(Some(w.token("host-b")));
+    let mut conn = client.connect(std::time::Duration::from_secs(5)).unwrap();
+    let credentials = [(nedry_core::CREDENTIALS_HEADER, passkey)];
+    let body = serde_json::to_vec(&push).unwrap();
+    let answer = client.send_with(&mut conn, "POST", "/api/v1/pushes", &credentials, &body, 1024).unwrap();
+    assert_eq!(answer.status, 200);
+    push["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "needs the browser image"]
+fn a_push_shows_its_commits_and_files() {
+    let mut w = with_list();
+    w.connected();
+    w.stop_host("host-b");
+    // What a host does all the time: without it there is nobody to give the answer to.
+    let client = w.client(Some(w.token("host-b")));
+    let (_, mut stream) =
+        client.open_stream(client.connect(std::time::Duration::from_secs(30)).unwrap(), "/api/v1/stream?started=true").unwrap();
+    let mut b = Browser::new(&w, "es-ES", true);
+
+    let token = w.token("host-b");
+    let end = |id: &str| {
+        w.deny(id);
+        let said =
+            w.call(Some(token.clone()), "POST", &format!("/api/v1/requests/{id}/result"), br#"{"state":"denied","exit":null}"#);
+        assert_eq!(said.0, 200);
+    };
+
+    let id = show_push(&w, &w.key.id, "bot/acceso", |_| {});
+    b.open("/");
+    let seen = b.text(".item.ask");
+    for part in ["Subir a GitHub", "bot@host-b", "example/web", "bot/acceso", "El acceso falla con espacios"] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    b.shot("g-list");
+    b.click(".item.ask");
+    b.phase("pending");
+    let seen = b.text("main");
+    for part in [
+        "Subir a GitHub",
+        "2 commits",
+        "Corrige el acceso",
+        "Añade una prueba",
+        "src/login.js",
+        "borrado",
+        "example/web",
+        "bot/acceso",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    assert!(!seen.contains("github:") && !seen.contains("La rama es nueva"), "{seen}");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".warn, .hold" })), json!(0), "nothing special, so a tap is enough");
+    b.shot("g-push");
+    end(&id);
+    b.phase("denied");
+    assert!(b.text(".status").contains("No se ha subido nada"));
+
+    // What deserves a second look is red, and has to be held.
+    let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
+        p["look"]["advances"] = json!(false);
+        p["look"]["workflows"] = json!(true);
+        p["look"]["files_total"] = json!(1500);
+        p["look"]["commits"][0]["subject"] = json!("<img src=x onerror=alert(1)> a\u{202e}b");
+        p["reason"] = json!("");
+    });
+    b.open(&format!("/r/{id}"));
+    let warned = b.text(".warn");
+    for part in ["puede perderse parte de la rama", "workflows de GitHub", "demasiado grande", "caracteres invisibles"] {
+        assert!(warned.contains(part), "{part:?} is not in {warned}");
+    }
+    assert!(b.text(".commits").contains("<img src=x onerror=alert(1)> aU+202Eb"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "main img:not([alt])" })), json!(0));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(1));
+    b.shot("g-warnings");
+    end(&id);
+    b.phase("denied");
+
+    let id = show_push(&w, &w.key.id, "bot/nueva", |p| {
+        p["old"] = Value::Null;
+        p["look"]["advances"] = json!(false);
+    });
+    b.open(&format!("/r/{id}"));
+    assert!(b.text(".target").contains("La rama es nueva") && b.text(".warn").contains("No parte de la rama principal"));
+    end(&id);
+    b.phase("denied");
+    b.open("/");
+    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(3));
+    b.shot("g-history");
+
+    // The signature of the page, with the passkey of this browser, is the one that the host asks for.
+    enroll(&w, &mut b);
+    let asked = w.ask("host-a", &["--", "id"]);
+    let view: Value = serde_json::from_slice(&w.call(None, "GET", &format!("/api/v1/requests/{}", asked.id), b"").1).unwrap();
+    let known: Vec<_> = view["credentials"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+    w.deny(&asked.id);
+    asked.end();
+    let id = show_push(&w, &known.join(","), "bot/acceso", |_| {});
+    b.open(&format!("/r/{id}"));
+    b.click("button.go");
+    b.phase("answered");
+    let answer = loop {
+        let line = stream.read_line().unwrap();
+        if line.contains("es256") && line.contains(&id) {
+            break line;
+        }
+    };
+    let bytes = w.look(&id).1;
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let client_data = nedry_core::unb64(answer.pointer("/assertion/client_data").unwrap().as_str().unwrap()).unwrap();
+    let challenge = serde_json::from_slice::<Value>(&client_data).unwrap()["challenge"].clone();
+    assert_eq!(challenge, json!(nedry_core::b64(&nedry_core::challenge(nedry_core::PUSH_CONTEXT, &bytes))));
+    b.no_problems();
 }

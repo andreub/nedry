@@ -19,6 +19,8 @@ pub struct Page {
     before: String,
     after: String,
     policy: String,
+    /// Changes when the page does, so that an open one knows that it is old.
+    id: String,
 }
 
 fn source(code: &str) -> String {
@@ -36,7 +38,12 @@ impl Page {
                 source(SCRIPT),
                 source(STYLE)
             ),
+            id: nedry_core::b64(&sha256(&[PAGE.as_bytes(), SCRIPT.as_bytes(), STYLE.as_bytes()])),
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// `None` shows that the request does not exist.

@@ -5,16 +5,16 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use axum::http::StatusCode;
 use nedry_core::b64;
 use nedry_http::{Client, ClientTls, Connection, parse_url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::lock;
 
@@ -27,6 +27,8 @@ const SETTLED_LASTS: u32 = 3600;
 const JOINING_LASTS: u32 = 900;
 /// Somebody has to know that a host or a passkey came in, also after a night without the phone.
 const NEWS_LASTS: u32 = 86_400;
+/// An iPhone does not close a notification in its first 30 seconds, so the push that asks for it waits a bit more.
+const CLOSES_AFTER: Duration = Duration::from_secs(35);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,10 +57,49 @@ fn system_ca() -> String {
 #[derive(Deserialize)]
 pub struct Wanted {
     endpoint: String,
+    #[serde(default)]
+    closes: Closes,
 }
 
-/// Address of the push service, and the device that asked.
-type Subscriptions = BTreeMap<String, String>;
+/// When a browser can remove a notification. The page says it, because it knows its browser. A false one only leaves old
+/// notifications on that device.
+#[derive(Deserialize, Serialize, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum Closes {
+    #[default]
+    Now,
+    /// Safari on a phone or tablet: not in the first 30 seconds.
+    Later,
+    /// Safari on a Mac: what it closes stays on the screen, and a push has to show something, so it would be one more.
+    Never,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(from = "Stored")]
+struct Subscriber {
+    device: String,
+    closes: Closes,
+}
+
+/// Until 0.5.0 there was only the device.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Stored {
+    Device(String),
+    Both { device: String, closes: Closes },
+}
+
+impl From<Stored> for Subscriber {
+    fn from(stored: Stored) -> Self {
+        match stored {
+            Stored::Device(device) => Subscriber { device, closes: Closes::Now },
+            Stored::Both { device, closes } => Subscriber { device, closes },
+        }
+    }
+}
+
+/// By address of the push service.
+type Subscriptions = BTreeMap<String, Subscriber>;
 
 pub struct Push {
     public_key: String,
@@ -91,15 +132,78 @@ impl Owed {
         self.settled = Some(Settled { except });
     }
 
-    /// How long the push lasts, if it is urgent, and the address that does not need it.
-    fn take(&mut self) -> Option<(u32, bool, Option<String>)> {
+    fn take(&mut self) -> Option<Next> {
         let Owed { lasts, settled } = std::mem::take(self);
         match settled {
             // Something new goes to everybody, and the phone asks for all of it at once.
-            Some(_) if lasts > 0 => Some((lasts.max(SETTLED_LASTS), true, None)),
-            Some(s) => Some((SETTLED_LASTS, false, s.except)),
-            None => (lasts > 0).then_some((lasts, true, None)),
+            Some(_) if lasts > 0 => Some(Next::New { lasts: lasts.max(SETTLED_LASTS), settled: true }),
+            Some(s) => Some(Next::Settled { except: s.except }),
+            None => (lasts > 0).then_some(Next::New { lasts, settled: false }),
         }
+    }
+}
+
+#[derive(PartialEq, Debug)]
+enum Next {
+    /// `settled`: something else does not wait any more.
+    New { lasts: u32, settled: bool },
+    /// `except` is the address that does not need it.
+    Settled { except: Option<String> },
+}
+
+/// The push for the browsers that cannot remove a notification yet.
+#[derive(Default)]
+struct Late {
+    /// When the last notification was sent.
+    rang: Option<Instant>,
+    due: Option<(Instant, Option<String>)>,
+}
+
+impl Late {
+    /// What a hub that stopped still had to send. It is not known when the last notification was sent, so it waits all the time.
+    fn read(file: &std::path::Path, now: Instant) -> Self {
+        let except = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok());
+        Late { rang: None, due: except.map(|e| (now.checked_add(CLOSES_AFTER).unwrap_or(now), e)) }
+    }
+
+    fn keep(&self, file: &std::path::Path) {
+        let done = match &self.due {
+            Some((_, except)) => {
+                serde_json::to_vec(except).map_err(std::io::Error::other).and_then(|bytes| write_private(file, &bytes))
+            }
+            None => {
+                std::fs::remove_file(file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            }
+        };
+        if let Err(e) = done {
+            eprintln!("nedry-hub: {}: {e}", file.display());
+        }
+    }
+
+    fn sent(&mut self, next: &Next, now: Instant) {
+        let except = match next {
+            Next::New { settled, .. } => {
+                self.rang = Some(now);
+                // What it could not remove goes with the next one.
+                if !settled && self.due.is_none() {
+                    return;
+                }
+                None
+            }
+            Next::Settled { except } if self.due.as_ref().is_none_or(|(_, e)| e == except) => except.clone(),
+            Next::Settled { .. } => None,
+        };
+        let free = self.rang.and_then(|r| r.checked_add(CLOSES_AFTER)).unwrap_or(now);
+        self.due = Some((free.max(now), except));
+    }
+
+    fn left(&self, now: Instant) -> Option<Duration> {
+        self.due.as_ref().map(|(at, _)| at.saturating_duration_since(now))
+    }
+
+    /// The address that does not need it, if it is time.
+    fn take(&mut self, now: Instant) -> Option<Option<String>> {
+        self.due.take_if(|(at, _)| *at <= now).map(|(_, except)| except)
     }
 }
 
@@ -128,7 +232,7 @@ impl Push {
             Err(_) => BTreeMap::new(),
         };
         // A device that is no longer a viewer stops getting them.
-        known.retain(|_, device| viewers.contains(device));
+        known.retain(|_, s| viewers.contains(&s.device));
         let subscriptions = Arc::new(Mutex::new(known));
         let (bell, rings) = sync_channel(4);
         let owed = Arc::new(Mutex::new(Owed::default()));
@@ -185,7 +289,7 @@ impl Push {
 
     /// Only an address that this device turned on before.
     pub fn test(&self, device: &str, wanted: Wanted) -> StatusCode {
-        if lock(&self.subscriptions).get(&wanted.endpoint).is_none_or(|d| d != device) {
+        if lock(&self.subscriptions).get(&wanted.endpoint).is_none_or(|s| s.device != device) {
             return StatusCode::NOT_FOUND;
         }
         self.bell.try_send(Some(wanted.endpoint)).map_or(StatusCode::TOO_MANY_REQUESTS, |()| StatusCode::OK)
@@ -193,7 +297,7 @@ impl Push {
 
     pub fn unsubscribe(&self, device: &str, wanted: &Wanted) -> StatusCode {
         let mut all = lock(&self.subscriptions);
-        if all.get(&wanted.endpoint).is_some_and(|d| d == device) {
+        if all.get(&wanted.endpoint).is_some_and(|s| s.device == device) {
             all.remove(&wanted.endpoint);
         }
         save(&self.file, &all)
@@ -209,7 +313,7 @@ impl Push {
         if all.len() >= MAX_SUBSCRIPTIONS && !all.contains_key(&wanted.endpoint) {
             return StatusCode::INSUFFICIENT_STORAGE;
         }
-        all.insert(wanted.endpoint, device);
+        all.insert(wanted.endpoint, Subscriber { device, closes: wanted.closes });
         save(&self.file, &all)
     }
 }
@@ -241,17 +345,50 @@ impl Sender {
         subscriptions: &Mutex<Subscriptions>,
         file: &std::path::Path,
     ) {
-        while let Ok(only) = rings.recv() {
-            if let Some(endpoint) = only {
-                self.push(&endpoint, REQUEST_LASTS, true, subscriptions, file);
+        // On the disk, because the approved command may be the one that updates this hub, and that is quicker.
+        let kept = file.with_file_name("push-late.json");
+        let mut late = Late::read(&kept, Instant::now());
+        loop {
+            let ring = match late.left(Instant::now()) {
+                Some(left) => rings.recv_timeout(left),
+                None => rings.recv().map_err(RecvTimeoutError::from),
+            };
+            match ring {
+                Ok(Some(endpoint)) => self.push(&endpoint, REQUEST_LASTS, true, subscriptions, file),
+                Ok(None) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
             let next = lock(owed).take();
-            if let Some((lasts, urgent, except)) = next {
-                let endpoints: Vec<String> =
-                    lock(subscriptions).keys().filter(|e| Some(*e) != except.as_ref()).cloned().collect();
-                endpoints.iter().for_each(|e| self.push(e, lasts, urgent, subscriptions, file));
+            if let Some(next) = next {
+                let all = |_| true;
+                match &next {
+                    Next::New { lasts, .. } => self.push_to(all, None, *lasts, true, subscriptions, file),
+                    Next::Settled { except } => {
+                        self.push_to(|c| c == Closes::Now, except.as_ref(), SETTLED_LASTS, false, subscriptions, file);
+                    }
+                }
+                late.sent(&next, Instant::now());
+                late.keep(&kept);
+            }
+            if let Some(except) = late.take(Instant::now()) {
+                late.keep(&kept);
+                self.push_to(|c| c == Closes::Later, except.as_ref(), SETTLED_LASTS, false, subscriptions, file);
             }
         }
+    }
+
+    fn push_to(
+        &mut self,
+        who: impl Fn(Closes) -> bool,
+        except: Option<&String>,
+        lasts: u32,
+        urgent: bool,
+        subscriptions: &Mutex<Subscriptions>,
+        file: &std::path::Path,
+    ) {
+        let endpoints: Vec<String> =
+            lock(subscriptions).iter().filter(|(e, s)| who(s.closes) && Some(*e) != except).map(|(e, _)| e.clone()).collect();
+        endpoints.iter().for_each(|e| self.push(e, lasts, urgent, subscriptions, file));
     }
 
     fn push(&mut self, endpoint: &str, lasts: u32, urgent: bool, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
@@ -299,20 +436,63 @@ mod tests {
         assert_eq!(owed.take(), None);
         owed.settle(phone());
         owed.settle(phone());
-        assert_eq!(owed.take(), Some((SETTLED_LASTS, false, phone())));
+        assert_eq!(owed.take(), Some(Next::Settled { except: phone() }));
         assert_eq!(owed.take(), None);
         // Answered in two places, in any order: both have something to remove.
         for (one, other) in [(phone(), Some("tablet".to_owned())), (phone(), None), (None, phone())] {
             owed.settle(one);
             owed.settle(other);
-            assert_eq!(owed.take(), Some((SETTLED_LASTS, false, None)));
+            assert_eq!(owed.take(), Some(Next::Settled { except: None }));
         }
         // A new request is for everybody, also where somebody has just answered another one.
         owed.settle(phone());
         owed.lasts = REQUEST_LASTS;
-        assert_eq!(owed.take(), Some((SETTLED_LASTS, true, None)));
+        assert_eq!(owed.take(), Some(Next::New { lasts: SETTLED_LASTS, settled: true }));
         owed.settle(phone());
         owed.lasts = NEWS_LASTS;
-        assert_eq!(owed.take(), Some((NEWS_LASTS, true, None)));
+        assert_eq!(owed.take(), Some(Next::New { lasts: NEWS_LASTS, settled: true }));
+    }
+
+    #[test]
+    fn an_iphone_is_told_when_it_can_remove_it() {
+        let phone = || Some("phone".to_owned());
+        let start = Instant::now();
+        let at = |s: u64| start.checked_add(Duration::from_secs(s)).unwrap();
+        let new = |settled| Next::New { lasts: REQUEST_LASTS, settled };
+        let settled = |except| Next::Settled { except };
+        let mut late = Late::default();
+        late.sent(&new(false), at(0));
+        assert_eq!(late.left(at(0)), None);
+        late.sent(&settled(phone()), at(10));
+        assert_eq!(late.left(at(10)), Some(Duration::from_secs(25)));
+        assert_eq!(late.take(at(34)), None);
+        assert_eq!(late.take(at(35)), Some(phone()));
+        assert_eq!(late.take(at(36)), None, "only once");
+        // The notification is old enough.
+        late.sent(&settled(None), at(60));
+        assert_eq!(late.take(at(60)), Some(None));
+        // Another request arrives before: its notification has to be old enough too, and everybody has something to remove.
+        late.sent(&new(false), at(100));
+        late.sent(&settled(phone()), at(110));
+        late.sent(&new(false), at(120));
+        assert_eq!(late.take(at(154)), None);
+        assert_eq!(late.take(at(155)), Some(None));
+        // Answered in two places.
+        late.sent(&settled(phone()), at(200));
+        late.sent(&settled(Some("tablet".to_owned())), at(200));
+        assert_eq!(late.take(at(200)), Some(None));
+        // Both at once.
+        late.sent(&new(true), at(300));
+        assert_eq!(late.left(at(300)), Some(CLOSES_AFTER));
+    }
+
+    #[test]
+    fn the_file_of_an_older_hub_is_read() {
+        let old: Subscriptions = serde_json::from_str(r#"{"https://a/1":"phone"}"#).unwrap();
+        assert!(old["https://a/1"].device == "phone" && old["https://a/1"].closes == Closes::Now);
+        let new: Subscriptions = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(new["https://a/1"].device, "phone");
+        let odd = serde_json::from_str::<Wanted>(r#"{"endpoint":"x","closes":"never"}"#).unwrap();
+        assert_eq!(odd.closes, Closes::Never);
     }
 }

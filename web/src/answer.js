@@ -65,10 +65,12 @@ export function answer({ data, bytes, request, context, phases, panel }) {
   // Open details are to be read too: that is how variables are shown.
   const end = () => { const fold = last.nextElementSibling; return fold?.open ? fold.lastElementChild : last; };
   const hides = (node) => Boolean(node) && node.getBoundingClientRect().bottom > dock.getBoundingClientRect().top + 8;
-  // To where it starts, or one screen further if it does not fit, so that nothing is skipped.
+  // To the start of the warning. Anything else goes on by less than what is in view, however little that is, so that nothing is
+  // skipped.
   const next = (node) => {
     const { top: from, bottom: to } = node.getBoundingClientRect(), edge = dock.getBoundingClientRect().top;
-    scrollBy({ top: Math.min(to - edge + 16, Math.max(from - 80, edge - 100, 40)) });
+    const view = edge - document.querySelector('.bar').getBoundingClientRect().bottom, step = Math.max(view - 40, view / 2, 1);
+    scrollBy({ top: Math.min(to - edge + 16, node === bad ? Math.max(from - 80, step) : step) });
   };
   const look = () => {
     const warning = hides(bad);

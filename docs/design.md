@@ -205,7 +205,7 @@ How it is achieved:
 - **A host is added only when its terminal says so.** It checks the answer and reports `added`, `known` (it had that passkey, so nothing changed and nothing is notified) or `refused`, and the phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. `approver add` for somebody who can approve there already ends with an error; a second passkey needs `--another`. The QR code survives a restart of the hub, because its secret is in the terminal.
   publish again.
 - **Notifications never block.** They are handed over after the hub acknowledges, so the link always works, and nobody waits for the channel.
-- **The page is one small response**: request, styles and script included, below 100 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
+- **The page is one small response**: request, styles and script included, below 110 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
   53-57 ms in JavaScript on the approver's phone (measured 2026-12-28). The result is pushed to the page.
 - **Every check still runs.** Speed comes from removing waits, never from skipping verification. The local audit line is written before the command starts.
 
@@ -373,7 +373,7 @@ nedry ssh backup-host -- systemctl status restic
 
 ### How a push works
 
-Built, except for the page that shows it (`crates/nedry/src/pushes.rs` joins the pieces). What is decided, so that what is approved is exactly what reaches GitHub:
+Built (`crates/nedry/src/pushes.rs` joins the pieces, and `web/src/push.js` is the page). The page shows the repository, the branch, the commits and the files as the host saw them. A push that does not only add commits, or that changes the workflows, is red and has to be held. What is decided, so that what is approved is exactly what reaches GitHub:
 
 1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. The helper of `git push` makes it (`crates/nedry/src/git_push.rs`): Git believes that it talks to GitHub, and the branches that it sees come from a read. `nedry push` is `git push` with a reason. The pack waits on the disk of the host, in a file without a name, because `nedryd` has 64 MB of memory: up to 100 MB each, and two for each requester.
 2. **The policy first.** The repository and the branch have to match a `git-push` rule, and the requester needs a `git-read` rule for the same repository. A pattern is a whole name, or a start followed by `*`. Tags, deletions, several branches at once, and a new branch at a commit that GitHub already has in another one (unless it is the main one) are refused in the first version.
@@ -498,7 +498,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 ### Updating the hub
 
-[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update 0.5.0@sha256:…`.
+[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update 0.5.1@sha256:…`.
 
 - **Only the version is chosen by whoever asks.** The image, the folder and the service are in `/etc/nedry-hub-update.conf`, which only root may change. With the digest, the phone shows exactly which image it is.
 - **Before the hub stops**, the image is downloaded, and it has to start and say that version. Otherwise nothing changes.
@@ -509,7 +509,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 ### Updating a host
 
-`nedry-update 0.5.0@sha256:…` is installed with `nedry`, and asked for like any other command.
+`nedry-update 0.5.1@sha256:…` is installed with `nedry`, and asked for like any other command.
 
 - **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart. For another host, `nedryd` counts the results that the hub does not have yet (`undelivered` in `nedry status --json`, for root), and the unit waits until there are none. If the hub does not come back in a minute, the requester reads that nobody knows how it ended, and `nedry status` says the version.
 - **Another unit does the rest**, `nedryd-update`: it waits until no approved command runs, keeps the programs and services of now, installs the new ones and looks if they work.
@@ -706,7 +706,9 @@ would run unreviewed code next to the tokens.
 - **It also tells that a host shows its QR code**, so that the admin knows which one is waiting, on the home page too. It cannot open the link: the secret is only in that terminal, and the hub does not have it. Any device that reaches the hub can cause it, so it rings once every 5 seconds at most.
 - **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for 5 minutes. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
 - **It also tells that a request does not wait any more**, because somebody answered on another device, it was cancelled or it expired. The phone then removes its notification, or corrects it without a sound if others still wait.
-  - iOS takes the permission away from a page that gets a push and shows nothing. So the phone says "Already handled", without a sound, and removes that after 3 seconds. If the system stops the worker before, it stays until Nedry is opened.
+  - iOS takes the permission away from a page that gets a push and shows nothing. So the phone says "Already handled", without a sound, and removes that after 3 seconds, or when Nedry is opened.
+  - Safari ignores the closing of a notification in its first 30 seconds (seen in the source of WebKit and on an iPhone, 2026-12-30). So the page that answered asks again after 31 seconds and each time it comes to the front, and the hub sends that push to an iPhone or iPad only 35 seconds after the last new one, also if it restarts in between (`data/push-late.json`). There "Already handled" stays until Nedry is opened or another push comes.
+  - On a Mac, Safari removes it from the list of the page but not from the screen ([WebKit 321668](https://bugs.webkit.org/show_bug.cgi?id=321668)). The push would only add another one, so it is not sent there, and the old one stays until the person closes it. The page tells the hub which kind of browser it is (`closes`: `now`, `later` or `never`).
   - The page that answers sends its push address with the answer (header `Nedry-Push`), so it does not get that push: it removes its own notification. It is not decided by device, because on an iPhone Safari and the installed app are the same device with separate notifications. The header is only a hint: a false one leaves an old notification on one device.
   - Opening the list or a finished request removes old notifications too, without a push. The push service keeps this one for an hour, as long as the longest request.
   - A phone that gets the push but cannot reach the hub does not know what it is about, so it sounds with the fixed text. An extra sound is better than a request that nobody hears.
