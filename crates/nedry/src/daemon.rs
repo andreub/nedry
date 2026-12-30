@@ -449,6 +449,7 @@ impl Daemon {
             host: self.config.host.clone(),
             version: env!("CARGO_PKG_VERSION").into(),
             hub: self.hub.link(),
+            undelivered: if who.is_none() { self.far.undelivered() } else { 0 },
             requester: who.cloned(),
             ..Report::default()
         };

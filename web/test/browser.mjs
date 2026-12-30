@@ -58,7 +58,7 @@ const operations = {
   fill: async ({ at, text }) => { await page.waitForSelector(at, { timeout: 5000 }); await page.$eval(at, (e, t) => { e.value = t; e.dispatchEvent(new Event('input')); }, text); },
   value: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.value); },
   attribute: async ({ at, name }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e, n) => e.getAttribute(n), name); },
-  text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => e.innerText); },
+  text: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('the page is wider than the screen'); return page.$eval(at, (e) => e.innerText); },
   phase: async ({ is }) => { await page.waitForFunction((p) => document.body.dataset.phase === p, { timeout: 5000 }, is); },
   status: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 5000 }, has); },
   slowStatus: async ({ has }) => { await page.waitForFunction((t) => document.querySelector('.status').innerText.includes(t), { timeout: 12000 }, has); },
@@ -72,6 +72,8 @@ const operations = {
     };
   }, after),
   has: async ({ at, text }) => { await page.waitForFunction((a, t) => document.querySelector(a)?.innerText.includes(t), { timeout: 5000 }, at, text); },
+  focus: async ({ at }) => { await page.focus(at); },
+  focused: async () => page.evaluate(() => `${document.activeElement.dataset.filter ?? document.activeElement.getAttribute('href')} ${Math.round(scrollY)}`),
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },
   colour: async ({ at }) => { await page.waitForSelector(at, { timeout: 5000 }); return page.$eval(at, (e) => getComputedStyle(e).backgroundColor); },
   elements: async ({ at }) => (await page.$$(at)).length,

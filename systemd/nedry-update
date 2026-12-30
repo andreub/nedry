@@ -1,7 +1,7 @@
 #!/bin/sh
 # Changes the version of Nedry on this host, and goes back to the one before if the new one does not work:
 #
-#   nedry run --reason "Update Nedry" -- nedry-update 0.4.1@sha256:...
+#   nedry run --reason "Update Nedry" -- nedry-update 0.5.0@sha256:...
 #
 # nedryd cannot restart while an approved command runs, and this is one. So this one gets the new version, checks it, and
 # ends; another unit waits for that, installs it and looks if it works. `nedry status` says the version afterwards, and
@@ -65,14 +65,14 @@ idle() {
     sleep 1
     waited=$((waited + 1))
   done
-  # The answer to whoever asked goes out before the restart. To another host it needs the hub, so a hub that is away has a
-  # minute to come back.
-  hub=0
-  until nedry status > /dev/null 2>&1 || [ "$hub" -ge 30 ]; do
-    sleep 2
-    hub=$((hub + 1))
+  # Whoever asked from another host gets the answer before the restart: nedryd counts what the hub does not have yet. With
+  # a hub that does not come back in a minute, that answer is lost.
+  sleep 1
+  owes=0
+  until nedry status --json 2> /dev/null | grep -qE '"undelivered": 0(,|$)' || [ "$owes" -ge 60 ]; do
+    sleep 1
+    owes=$((owes + 1))
   done
-  sleep 2
 }
 
 finish() {
@@ -99,9 +99,9 @@ finish() {
 
 [ "$(id -u)" = 0 ] || no "only root can do this"
 if [ "$#" = 2 ] && [ "$1" = --finish ]; then finish "$2"; exit; fi
-[ "$#" = 1 ] || no "it needs one version, such as 0.4.1 or 0.4.1@sha256:..."
+[ "$#" = 1 ] || no "it needs one version, such as 0.5.0 or 0.5.0@sha256:..."
 # Only a version: which image it is, is not for whoever asks to choose.
-echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.4.1 or 0.4.1@sha256:..."
+echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.5.0 or 0.5.0@sha256:..."
 version=${1%%@*}
 command -v docker > /dev/null || no "it needs Docker to get the image. Without it, get the program by hand and run: sudo ./nedry install"
 # Until the other unit runs: two approved ones at once would prepare the same folder.

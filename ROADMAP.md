@@ -14,18 +14,24 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 7 | Native app | ⬜ Only if push falls short |
 | – | Automatic approval | ⬜ No date, on purpose |
 
-## Next: 0.4.0
+## Next: 0.5.0
 
-In this order:
+A clearer page for the phone, for the list with its history and for one request:
 
-1. ✅ **Ask from one host for another** (`nedry run --on`), so that nobody needs a laptop with SSH keys to update a server. [Design](docs/design.md#asking-for-another-host).
-2. ✅ **Update the hub that way**, with a fixed script on its host that goes back to the last version if the new hub does not answer.
-3. ✅ **`nedryd` updates itself** with an approved request, and goes back if the new version does not work. [Design](docs/design.md#updating-a-host).
-4. **Read private GitHub repositories without asking**, only the ones in the policy (phase 4). It is written, in its own branch: it needs a trial with a real private repository.
-5. **`git push` with approval** (phase 4).
-6. ✅ **One file for the policy**: `requesters.yaml`, which only says which Unix user is behind each name, becomes a `requesters:` section of `policy.yaml`. Hosts with the two files keep working, `nedry policy set` accepts either form, and a host with both the section and the file refuses to load them instead of choosing one. `llms.txt` and the examples teach the new form.
+1. ✅ **Who, where, why and what** seen at once, with an icon and few colours, and compact names such as `user@host`.
+2. ✅ The details below, each kind in its own area, and what only helps to look into a problem, such as the code, at the end.
+3. ✅ Every page says clearly which one it is, and each kind of request has its own icon and colour.
+4. ✅ The history stays after the hub restarts.
+5. ✅ The folder of the requester is a warning only when the command reads it.
 
-**Done when** the hub and a `nedryd` are updated with an approval from the phone, asked from another host, a version that does not start is undone without anybody, a host with the two old files updates without touching them, and an assistant that only gets the address of `llms.txt` sets up a hub and a host, updates them, and explains what `nedry verify` says.
+**Done when** the owner approves a real request with it, on their servers. The update from the phone is used for the first time to install it.
+
+## Later: 0.6.0
+
+GitHub without credentials in the hands of the requesters (phase 4):
+
+1. **Read private repositories without asking**, only the ones in the policy. It is written, in [#38](https://github.com/andreub/nedry/pull/38): it needs a trial with a real private repository.
+2. **`git push` with approval**, with the commits on the page.
 
 ## 1. First version
 

@@ -6,6 +6,31 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
 
+## 0.5.0 (2026-12-30)
+
+### New
+
+- **New pages for the phone**, on their whole width. Who asks, where it runs, why and what are seen at once, with names such as `bot@web`. The details are below, short, and the code of the request is at the end.
+- **Each kind of request has its icon and colour**: run a command, update Nedry (from which version to which one), change the policy. Only the updater itself is called an update.
+- **The buttons are always in view**, and they say so when there is a warning further down that has not been on the screen.
+- **The history stays after the hub restarts or is updated**: the last 200 requests, up to 32 MiB. It can be filtered, and each row opens its whole request. The hub keeps them in `data/requests`, with everything they had, also the reason, the variables and the attached files: only the user of the hub can read that folder, and a backup of `data` includes it.
+
+### Better
+
+- **Less red**: the folder of the requester is a warning only when the command reads it, as with `make`, `docker compose`, `npm` or `git`. If not, it is in the details. A file of the requester that the command names is still a warning.
+
+To explore it: `demo/demo.sh tour 0.5`.
+
+### When you update
+
+- Works together with 0.4.1, in both directions. A host with 0.4 still shows the old warning about its folder until it is updated.
+- The requests that the hub had before the update are not in the new history: older versions only had them in memory.
+
+## 0.4.1 (2026-12-30)
+
+- **An update of a host never loses its own answer** when another host asked for it and the hub is slow: it waits until the hub has it, for up to a minute. `sudo nedry status` says how many are left.
+- **A new policy that gives more permissions has to be held to approve it**, like a command as root, or as each device chose in the settings. One that only takes permissions away still needs one tap.
+
 ## 0.4.0 (2026-12-30)
 
 ### New

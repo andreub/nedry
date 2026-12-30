@@ -1,5 +1,6 @@
 //! The hub: shows requests and relays answers. It holds no key that can approve anything.
 
+mod archive;
 mod asks;
 mod certificate;
 mod held;
@@ -92,7 +93,7 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Status {
     phase: Phase,
     exit: Option<i32>,
@@ -122,6 +123,7 @@ impl Entry {
 
 struct Hub {
     page: page::Page,
+    archive: archive::Archive,
     hosts: hosts::Hosts,
     passkeys: passkeys::Passkeys,
     removals: removals::Removals,
@@ -152,16 +154,21 @@ impl Hub {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
-        self.set_from(entry, phase, exit, None);
+    fn set(&self, id: &str, entry: &Entry, phase: Phase, exit: Option<i32>) {
+        self.set_from(id, entry, phase, exit, None);
     }
 
     /// `from` is the push address of the page that did it, if it said so.
-    fn set_from(&self, entry: &Entry, phase: Phase, exit: Option<i32>, from: Option<String>) {
-        let before = entry.status.send_replace(Status { phase, exit }).phase;
+    fn set_from(&self, id: &str, entry: &Entry, phase: Phase, exit: Option<i32>, from: Option<String>) {
+        let status = Status { phase, exit };
+        let before = entry.status.send_replace(status);
+        // Also while it runs: the command may be the one that updates this hub. One that waits is published again by its host.
+        if phase != Phase::Pending && before != status {
+            self.archive.keep(id, entry, status);
+        }
         self.refresh();
         if let Some(push) = &self.push {
-            match (before, phase) {
+            match (before.phase, phase) {
                 (Phase::Pending, Phase::Pending) => {}
                 (Phase::Pending, _) => push.settled(from),
                 // The answer was lost on its way to the host, so it waits again, and its notification is gone.
@@ -184,7 +191,7 @@ impl Hub {
         if !sent {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        self.set_from(entry, Phase::Answered, None, from);
+        self.set_from(id, entry, Phase::Answered, None, from);
         StatusCode::OK
     }
 }
@@ -204,20 +211,47 @@ impl Hub {
             // Another one may have taken its place.
             if let Some(entry) = lock(&hub.requests).get(&id).filter(|e| e.expires_at == expires_at) {
                 match entry.phase() {
-                    Phase::Pending => hub.set(entry, Phase::Expired, None),
-                    Phase::Answered => hub.set(entry, Phase::Lost, None),
+                    Phase::Pending => hub.set(&id, entry, Phase::Expired, None),
+                    Phase::Answered => hub.set(&id, entry, Phase::Lost, None),
                     _ => {}
                 }
             }
         });
     }
 
+    /// What was running when this hub stopped. Its host says how it ended, however long it takes, unless that host is gone.
+    fn close_old(self: &Arc<Self>) {
+        let hub = Arc::clone(self);
+        let mut old: Vec<String> =
+            lock(&self.requests).iter().filter(|(_, e)| !e.phase().is_final()).map(|(id, _)| id.clone()).collect();
+        tokio::spawn(async move {
+            // The host says the end again until this hub has it. An older host does not, so a day is enough.
+            for hour in 1..=24 {
+                if old.is_empty() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
+                let requests = lock(&hub.requests);
+                old.retain(|id| {
+                    let Some(entry) = requests.get(id).filter(|e| matches!(e.phase(), Phase::Answered | Phase::Running)) else {
+                        return false;
+                    };
+                    let connected = lock(&hub.streams).get(&entry.host).is_some_and(|s| !s.is_closed());
+                    if !connected || hour == 24 {
+                        hub.set(id, entry, Phase::Lost, None);
+                    }
+                    connected
+                });
+            }
+        });
+    }
+
     /// `nedryd` has just started, so what it had before is over. It publishes again what it has now.
     fn host_started(&self, host: &str) {
-        for entry in lock(&self.requests).values().filter(|e| e.host == host) {
+        for (id, entry) in lock(&self.requests).iter().filter(|(_, e)| e.host == host) {
             match entry.phase() {
-                Phase::Pending => self.set(entry, Phase::Cancelled, None),
-                Phase::Answered | Phase::Running => self.set(entry, Phase::Lost, None),
+                Phase::Pending => self.set(id, entry, Phase::Cancelled, None),
+                Phase::Answered | Phase::Running => self.set(id, entry, Phase::Lost, None),
                 _ => {}
             }
         }
@@ -239,7 +273,8 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     if request.host != host {
         return StatusCode::FORBIDDEN;
     }
-    let summary = list::Summary::new(&request, &bytes);
+    let mut summary = list::Summary::new(&request, &bytes);
+    summary.host_version = hub.version_before(&request);
     let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials(&headers), summary));
     if status == StatusCode::OK {
         hub.close_in_time(request.id, request.expires_at);
@@ -251,12 +286,14 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
 impl Hub {
     fn store(&self, id: String, new: Entry) -> StatusCode {
         let mut requests = lock(&self.requests);
-        if let Some(old) = requests.get(&id) {
+        if let Some(old) = requests.get_mut(&id) {
             if old.host != new.host || old.bytes != new.bytes {
                 return StatusCode::CONFLICT;
             }
+            // One that comes from the disk does not have them.
+            old.credentials = new.credentials;
             // Keeps the pages that are following it.
-            self.set(old, Phase::Pending, None);
+            self.set(&id, old, Phase::Pending, None);
             return StatusCode::OK;
         }
         if requests.len() >= MAX_REQUESTS {
@@ -296,7 +333,7 @@ async fn result(
     };
     match lock(&hub.requests).get_mut(&id) {
         Some(entry) if entry.host == host => {
-            hub.set(entry, outcome.state, outcome.exit);
+            hub.set(&id, entry, outcome.state, outcome.exit);
             StatusCode::OK
         }
         _ => StatusCode::NOT_FOUND,
@@ -344,6 +381,7 @@ struct View {
     credentials: Vec<String>,
     /// It is a new policy, not a command.
     policy: bool,
+    host_version: Option<String>,
 }
 
 /// The id has 256 random bits, so whoever has it received the link.
@@ -356,7 +394,13 @@ impl Hub {
         let requests = lock(&self.requests);
         let entry = requests.get(id)?;
         let status = *entry.status.borrow();
-        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone(), policy: entry.summary.policy })
+        Some(View {
+            status,
+            request: b64(&entry.bytes),
+            credentials: entry.credentials.clone(),
+            policy: entry.summary.policy,
+            host_version: entry.summary.host_version.clone(),
+        })
     }
 }
 
@@ -462,8 +506,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .push
         .map(|c| push::Push::start(c, config.data.as_deref().ok_or("push needs a `data` folder")?, &config.viewers))
         .transpose()?;
+    let (archive, old) = archive::Archive::load(config.data.as_deref())?;
     let hub = Arc::new(Hub {
         page: page::Page::new(),
+        archive,
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
         removals: removals::Removals::load(config.data.as_deref())?,
@@ -472,13 +518,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         history: history::History::load(config.data.as_deref()),
         policies: policies::Policies::load(config.data.as_deref()),
         asks: asks::Asks::default(),
-        requests: Mutex::default(),
+        requests: Mutex::new(old.into_iter().collect()),
         streams: Mutex::default(),
         changes: watch::Sender::new(0),
         identity: config.identity,
         viewers: config.viewers,
         push,
     });
+    hub.close_old();
     if let Some(data) = &config.data {
         hosts::admin(hub.clone(), data)?;
     }

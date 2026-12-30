@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nedry_core::{ActivePolicy, Assertion, CREDENTIALS_HEADER, HubMessage, HubReport, PROTOCOL_HEADER, PolicyRefused, Speaks};
 use nedry_http::{Client, Connection, Head};
@@ -34,6 +34,9 @@ struct Waiting {
     credentials: String,
     answer: Sender<Answer>,
 }
+
+/// How long a report waits for a hub that is away.
+const KEEP_REPORT: Duration = Duration::from_secs(3600);
 
 type Slot = Mutex<Option<Connection>>;
 
@@ -81,13 +84,22 @@ impl Hub {
         std::thread::spawn(move || {
             let slot = Slot::default();
             for report in queue {
+                let keep = matches!(report, Report::State { .. });
                 let (path, body) = match report {
                     Report::State { id, state, exit } => {
                         (format!("/api/v1/requests/{id}/result"), serde_json::json!({ "state": state, "exit": exit }))
                     }
                     Report::PolicyRefused(why) => ("/api/v1/policies/refused".into(), serde_json::json!(why)),
                 };
-                let _ = post(&sender, &slot, &path, &[], body.to_string().as_bytes());
+                let (body, since, mut wait) = (body.to_string(), Instant::now(), Duration::from_millis(500));
+                // The command may be the one that updates the hub, so its end is told again until the hub is back.
+                while !matches!(post(&sender, &slot, &path, &[], body.as_bytes()), Ok(status) if status < 500)
+                    && keep
+                    && since.elapsed() < KEEP_REPORT
+                {
+                    std::thread::sleep(wait);
+                    wait = wait.saturating_mul(2).min(Duration::from_secs(10));
+                }
             }
         });
         hub
@@ -148,7 +160,7 @@ impl Hub {
         lock(&self.waiting).remove(id);
     }
 
-    /// Tells the hub what is happening. Only for display, so it does not wait and errors are ignored.
+    /// Tells the hub what is happening. Only for display, so nobody waits for it.
     pub fn report(&self, id: &str, state: &'static str, exit: Option<i32>) {
         let _ = self.reports.send(Report::State { id: id.to_owned(), state, exit });
     }

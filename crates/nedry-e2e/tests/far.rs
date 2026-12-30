@@ -203,13 +203,26 @@ fn the_hub_can_start_again_while_the_command_runs() {
     let asked = on_b(&w, &["--", "sh", "-c", &line]);
     w.approve(&asked.id);
     w.reaches(&asked.id, "running");
+    // An update of host B waits for this before it restarts nedryd.
+    let socket = w.dir.join("run-host-b/root.sock");
+    let undelivered = || {
+        let out = Command::new(binary("nedry")).args(["status", "--json"]).env("NEDRY_SOCKET", &socket).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["undelivered"].as_u64().unwrap()
+    };
+    assert_eq!(undelivered(), 1);
     w.stop_hub();
     // It ends while there is no hub.
     std::fs::write(&go, "").unwrap();
     std::thread::sleep(Duration::from_millis(700));
+    assert!(w.log("host-b").contains("\"audit\":\"done\"") && undelivered() == 1);
     w.start_hub();
     let end = asked.end();
     assert_eq!((end.code, end.stdout.as_str()), (5, "before\nafter\n"), "{}", end.stderr);
+    let start = Instant::now();
+    while undelivered() != 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "it was delivered, and is still counted");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

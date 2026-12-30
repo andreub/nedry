@@ -16,11 +16,11 @@ use tokio_stream::wrappers::WatchStream;
 use crate::identity::{Device, Peer};
 use crate::{HEARTBEAT, Hub, Phase, Shared, Status, history, hosts, lock, pairings, passkeys, push, removals};
 
-const MAX_FINISHED: usize = 20;
+const MAX_FINISHED: usize = 50;
 const MAX_TEXT: usize = 200;
 
 /// What the list shows of a request. The page of the request has everything.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Summary {
     host: String,
     requester: String,
@@ -29,10 +29,23 @@ pub struct Summary {
     /// The first command, cut if it is long.
     command: Vec<String>,
     more_steps: usize,
+    /// Why, in words of the requester, cut if it is long.
+    reason: String,
     expires_at: u64,
     created_at: u64,
     /// It is a new policy, and has no command.
     pub policy: bool,
+    /// What the thing that it updates had when it was asked: the hub, or that host.
+    pub host_version: Option<String>,
+}
+
+/// The first letters of a long text.
+fn cut(text: &str) -> String {
+    let mut short: String = text.chars().take(MAX_TEXT).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
 }
 
 impl Summary {
@@ -55,9 +68,11 @@ impl Summary {
             code: code(bytes),
             command,
             more_steps: request.steps.len().saturating_sub(1),
+            reason: cut(&request.reason),
             expires_at: request.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
+            host_version: None,
         }
     }
 
@@ -69,9 +84,11 @@ impl Summary {
             code: policy_code(bytes),
             command: Vec::new(),
             more_steps: 0,
+            reason: String::new(),
             expires_at: change.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: true,
+            host_version: None,
         }
     }
 }

@@ -103,6 +103,9 @@ fn status(r: &Report, troubles: &[String]) -> String {
         let who = w.requester.as_deref().unwrap_or("a new policy");
         text += &format!("\n  {}  {who}, {}:{:02} left", w.code, seconds / 60, seconds % 60);
     }
+    if r.undelivered > 0 {
+        text += &format!("\nrunning or not delivered yet, for other hosts: {}", r.undelivered);
+    }
     if troubles.is_empty() {
         return text + "\nEverything works.";
     }

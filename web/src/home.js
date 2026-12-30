@@ -1,40 +1,49 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
 import { refreshPush, tidyNotifications } from './settings.js';
+import { cell, clocks, heading, kindOf, lamp, mark, panel, tag, target, asker, update, versions, whereCell, whoCell, whyCell } from './panel.js';
 import { TONE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
+const quiet = (text) => el('span', { class: 'quiet' }, text);
 
-function row(item) {
-  const open = waits(item), href = `/r/${item.id}`;
-  const state = el('span', { class: 'clock state', 'data-expires': item.phase === 'pending' ? item.expires_at : '' }, T.short[item.phase]);
-  if (!open) return el('a', { class: `item ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', {}, ...safe(item.host)), state), item.policy ? small(T.newPolicy) : command(item.command));
-  return el('a', { class: `item ask ${TONE[item.phase] ?? ''}`, href }, el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(item.host)), state),
-    el('div', { class: 'run' }, item.policy ? el('p', {}, T.newPolicy) : command(item.command), ...(item.more_steps ? [el('p', { class: 'where' }, T.moreSteps(item.more_steps))] : [])),
-    el('div', { class: 'foot' }, el('span', {}, ...(item.policy ? [] : [...safe(item.requester), ` ${T.as} `, ...safe(item.run_as)])), el('span', {}, `${T.code} ${item.code}`)));
+/** One that waits, with everything that matters to decide if it is worth to open it. */
+function asking(item) {
+  const kind = kindOf(item);
+  const what = kind === 'policy' ? [] : [cell(null, 'wide', ...(kind === 'update' ? [versions(item.host_version, update(item.command, item.more_steps).to)] : [command(item.command)]), ...(item.more_steps ? [small(T.moreSteps(item.more_steps))] : []))];
+  return el('a', { class: 'item ask', href: `/r/${item.id}` }, lamp(item.phase, item.expires_at, item.phase === 'pending' ? T.yourTurn : T.short[item.phase]),
+    panel(kind, heading(item), ...(item.policy ? [whereCell(safe(item.host), 'wide')] : [whoCell(item.requester, item.host), whereCell(target(item.run_as, item.host))]),
+      ...(item.reason ? [whyCell(el('p', { class: 'clamp' }, ...safe(item.reason)))] : []), ...what));
 }
 
 /** A host that shows its QR code. It opens nothing: the secret of the link is only in that terminal. */
-const joinCard = ({ host, device, expires_at }) => el('div', { class: 'item ask' },
-  el('div', { class: 'top' }, el('span', { class: 'name' }, ...safe(host)), el('span', { class: 'clock state', 'data-expires': expires_at }, '')),
-  el('div', { class: 'run' }, el('p', {}, T.scan)),
-  // The hub does not know the device of a host without its own Tailscale node.
-  ...(device === 'unknown device' ? [] : [el('div', { class: 'foot' }, el('span', {}, `${T.from} `, ...safe(device)))]));
+const joinCard = ({ host, device, expires_at }) => el('div', { class: 'item ask' }, lamp('pending', expires_at, T.wantsIn),
+  panel('host', safe(host), cell(null, 'wide', el('p', {}, T.scan),
+    // The hub does not know the device of a host without its own Tailscale node.
+    ...(device === 'unknown device' ? [] : [small(`${T.from} `, ...safe(device))]))));
 
-/** A host or a passkey that came in or left, with the same look as a finished request. */
+function when(at) {
+  const date = new Date(at * 1000), today = date.toDateString() === new Date().toDateString();
+  return el('time', {}, date.toLocaleString(spanish ? 'es' : 'en', today ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }));
+}
+const dot = (state, text) => el('span', { class: 'dot', title: text }, mark(state), quiet(text));
+
+/** One that ended. The square is how, and the small icon is what it was. */
+function ended(item) {
+  const kind = kindOf(item), to = kind === 'update' && update(item.command, item.more_steps);
+  const words = item.policy ? [T.newPolicy] : to ? [`${heading(item)}: ${to.to}`] : item.reason ? safe(item.reason) : [command(item.command)];
+  return el('a', { class: `item old k-${kind} ${TONE[item.phase] ?? 'off'}`, href: `/r/${item.id}` }, dot(item.phase, T.short[item.phase]), tag(kind), when(item.created_at),
+    el('div', { class: 'clamp' }, ...words), small(...(item.policy ? safe(item.host) : [...asker(item.requester, item.host), ' → ', ...target(item.run_as, item.host)])));
+}
+
+/** A host or a passkey that came in or left. */
 function eventRow({ at, what, name, from }) {
-  const when = new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
-  return el('div', { class: `item event ${TONE[what] ?? ''}` }, el('div', { class: 'top' }, el('span', {}, ...safe(name)), el('span', { class: 'state' }, T.events[what] ?? what)),
-    small(...(from ? [`${T.from} `, ...safe(from)] : [T.onHub]), `, ${when}`));
+  const kind = what.startsWith('passkey') ? 'passkey' : 'host';
+  return el('div', { class: `item old event k-${kind} ${TONE[what] ?? 'off'}` }, dot(what, T.events[what] ?? what), tag(kind), when(at),
+    el('div', { class: 'clamp' }, `${T.events[what] ?? what}: `, ...safe(name)), small(...(from ? [`${T.from} `, ...safe(from)] : [T.onHub])));
 }
 
-/** Only for display: the host decides with its own clock. */
-function clocks() {
-  for (const state of document.querySelectorAll('.state[data-expires]')) {
-    const left = Number(state.dataset.expires) - Math.floor(Date.now() / 1000);
-    if (state.dataset.expires) state.textContent = left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.short.expired;
-  }
-}
+const FILTERS = { all: () => true, yes: (tone) => tone === 'yes', no: (tone) => tone === 'no', other: (tone) => !['yes', 'no'].includes(tone) };
 
 export async function homePage(app, data) {
   if (location.search === '?next') {
@@ -42,24 +51,32 @@ export async function homePage(app, data) {
     if (pending.length === 1) return location.replace(`/r/${pending[0].id}`);
     history.replaceState(null, '', '/');
   }
-  const waiting = el('div'), recent = el('div'), heading = title(''), status = el('p', { class: 'status', role: 'status' });
-  const old = section(T.recent, recent);
+  const waiting = el('div'), recent = el('div'), filters = el('div', { class: 'filters' }), status = el('p', { class: 'status', role: 'status' });
+  const old = section(T.recent, filters, recent);
   old.classList.add('recent');
   // The first visit: without a passkey nobody can approve.
   const first = data.passkeys.length ? [] : [section(T.firstVisit, el('p', {}, T.createWhy), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/passkey' }, T.create)))];
   first[0]?.classList.add('first');
-  app.replaceChildren(bar(heading), ...first, waiting, status, old);
-  let asked;
-  const show = ({ items, joining, history }) => {
+  app.replaceChildren(bar(title(T.requests), true), ...first, waiting, status, old);
+  let asked, live, filter = 'all';
+  const show = (news) => {
+    live = news;
+    const { items, joining, history } = live;
     const pending = items.filter((i) => i.phase === 'pending').map((i) => i.id).join();
     if (pending !== asked) tidyNotifications();
     asked = pending;
-    const now = [...joining.map(joinCard), ...items.filter(waits).map(row)];
-    const ended = items.filter((i) => !waits(i)).map((i) => [i.created_at, row(i)]);
-    const before = [...ended, ...history.map((e) => [e.at, eventRow(e)])].sort((a, b) => b[0] - a[0]).slice(0, 30).map(([, node]) => node);
-    heading.textContent = now.length ? T.waiting : T.nothing;
-    waiting.replaceChildren(...(now.length ? now : [small(T.appear)]));
-    recent.replaceChildren(...before);
+    const now = [...joining.map(joinCard), ...items.filter(waits).map(asking)];
+    // Hosts and passkeys are not requests, so they are only in the whole list.
+    const before = [...items.filter((i) => !waits(i)).map((i) => [i.created_at, TONE[i.phase], () => ended(i)]), ...history.map((e) => [e.at, null, () => eventRow(e)])].sort((a, b) => b[0] - a[0]);
+    const of = (f) => before.filter(([, tone]) => f === 'all' || (tone !== null && FILTERS[f](tone)));
+    const button = (f) => el('button', { type: 'button', 'aria-pressed': String(f === filter), 'data-filter': f, onclick: () => { filter = f; show(live); filters.querySelector(`[data-filter=${f}]`).focus(); } }, el('b', {}, String(of(f).length)), T.filters[f]);
+    // The rows are new ones each time, so the keyboard goes back to the same place, without moving the page.
+    const place = (node) => node?.dataset.filter ?? node?.getAttribute('href');
+    const was = [filters, waiting, recent].some((n) => n.contains(document.activeElement)) ? place(document.activeElement) : null;
+    filters.replaceChildren(...Object.keys(FILTERS).map(button));
+    waiting.replaceChildren(...(now.length ? now : [el('p', { class: 'calm' }, el('b', {}, T.nothing), ' ', T.appear)]));
+    recent.replaceChildren(...of(filter).map(([, , node]) => node()));
+    if (was) [filters, waiting, recent].flatMap((n) => [...n.querySelectorAll('button, a')]).find((n) => place(n) === was)?.focus({ preventScroll: true });
     old.hidden = !before.length;
     document.title = now.length ? `(${now.length}) Nedry` : 'Nedry';
     document.body.dataset.waiting = now.length;

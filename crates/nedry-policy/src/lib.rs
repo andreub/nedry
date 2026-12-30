@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Branch, Permission, Repo, Requester, Step, label, valid_name, valid_user};
+use nedry_core::{Ask, Branch, Permission, Repo, Requester, Step, label, unb64, valid_name, valid_user};
 use serde::{Deserialize, Deserializer};
 
 mod diff;
@@ -437,11 +437,92 @@ pub fn refused_program(step: &Step) -> Option<String> {
     (INTERACTIVE.contains(&name) || shell_without_script).then(|| format!("{name} would open an uncontrolled root session"))
 }
 
+/// Programs that obey a file of the folder where they run, without naming it.
+const READS_FOLDER: [&str; 35] = [
+    "make",
+    "gmake",
+    "ninja",
+    "cmake",
+    "just",
+    "task",
+    "rake",
+    "bundle",
+    "composer",
+    "gradle",
+    "gradlew",
+    "mvn",
+    "cargo",
+    "go",
+    "npm",
+    "npx",
+    "yarn",
+    "pnpm",
+    "bun",
+    "pip",
+    "pip3",
+    "uv",
+    "tox",
+    "pytest",
+    "git",
+    "docker-compose",
+    "terraform",
+    "tofu",
+    "ansible",
+    "ansible-playbook",
+    "vagrant",
+    "helmfile",
+    "kustomize",
+    "direnv",
+    "mise",
+];
+
+/// The parts of a command or a script that can be a name or a path.
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "._/-+".contains(c))).filter(|w| !w.is_empty())
+}
+
+/// Whether what runs depends on what is in its folder: one of those programs, also inside a script or behind `env` or
+/// `sh -c`, a script that is not attached, or a path that starts there. A wrong yes is one more warning; a wrong no still
+/// leaves the folder in the details.
+fn reads_folder(text: &str) -> bool {
+    // A line that goes on in the next one is one line.
+    text.replace("\\\n", " ").lines().any(|line| {
+        let (mut docker, mut python, mut shell) = (false, false, false);
+        words(line).any(|word| {
+            let name = base_name(word);
+            let short = word.strip_prefix('-').filter(|w| !w.starts_with('-'));
+            let found = READS_FOLDER.contains(&name)
+                || docker && ["compose", "build", "buildx"].contains(&word)
+                || word.starts_with("./")
+                || word.starts_with("../")
+                // A module, or code that can import one.
+                || python && short.is_some_and(|w| w.contains(['m', 'c']))
+                || (python || shell) && !word.starts_with(['-', '/']);
+            docker |= ["docker", "podman", "nerdctl"].contains(&name);
+            // `sh -c` has no script, and an absolute path is looked at as any other argument.
+            shell = SHELLS.contains(&name) || ["source", "."].contains(&word) || shell && short.is_some_and(|w| !w.contains('c'));
+            python = name.starts_with("python") || python && word.starts_with('-');
+            found
+        })
+    })
+}
+
+/// More words than these are not looked at one by one: the folder counts as read.
+const MAX_WORDS: usize = 5000;
+
 /// Warnings for the approver. They can be evaded: no flag never means "safe".
 /// `uid` is the account of the requester, if it has one here.
 pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let names: BTreeSet<String> = ask.files.iter().map(|f| format!("{{{}}}", f.name)).collect();
+    let scripts: String = ask
+        .files
+        .iter()
+        .filter_map(|f| unb64(&f.content))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let in_scripts: BTreeSet<&str> = words(&scripts).collect();
     for step in &ask.steps {
         let line = step.argv.join(" ");
         let program = step.argv.first().map_or("", |p| base_name(p));
@@ -460,7 +541,16 @@ pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
         let guarded = ["nedry", "sudoers", "pam.d", "authorized_keys", "/etc/ssh", "/etc/passwd", "/etc/shadow", "nftables"];
         let user_tools = ["useradd", "usermod", "userdel", "passwd", "chpasswd", "gpasswd"];
         add("guardrail", user_tools.contains(&program) || guarded.iter().any(|g| line.contains(g)));
-        let paths = step.argv.iter().filter(|a| !names.contains(*a)).chain([&step.cwd]);
+        // Every command has a folder, and most of them read nothing there. In red each time, it would teach to ignore the red.
+        let folder = writable_by(Path::new(&step.cwd), uid);
+        // Without the attached files, which are copies.
+        let own = step.argv.iter().filter(|a| !names.contains(*a)).map(String::as_str).collect::<Vec<_>>().join(" ");
+        let named: BTreeSet<&str> = words(&own).chain(in_scripts.iter().copied()).collect();
+        let matters = folder && (named.len() > MAX_WORDS || reads_folder(&own) || reads_folder(&scripts));
+        add("mutable-folder", folder && !matters);
+        let args = step.argv.iter().filter(|a| !names.contains(*a)).map(String::as_str);
+        // Also the ones inside `sh -c` and in the scripts.
+        let paths = args.chain(named.into_iter().take(MAX_WORDS)).chain(matters.then_some(step.cwd.as_str()));
         let open: BTreeSet<_> = paths
             .map(|p| Path::new(&step.cwd).join(p))
             .filter(|p| writable_by(p, uid))
@@ -832,5 +922,71 @@ rules:
         let found = flags(&ask, Some(mine));
         assert!(found.contains("mutable-input") && found.contains(&format!("mutable-input:{}", path.display())), "{found:?}");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_a_warning_only_when_the_command_reads_it() {
+        for reads in [
+            "make install",
+            "/usr/bin/env FOO=1 make",
+            "docker compose up -d",
+            "docker --context x build .",
+            "npm ci",
+            "git pull",
+            "sh -c cd /srv && make",
+            "nice /usr/bin/terraform apply",
+            "python3 -m deploy",
+            "python3 -u -m app",
+            "python3 -B -Im app",
+            "sh -c bash install.sh",
+            "sh -c bash -x install.sh",
+            "sh -c . settings",
+            "env python3 deploy.py",
+            "echo 1\nsource lib.sh",
+            "python3 \\\n  -m app",
+            "#!/usr/bin/env -S bash ./install.sh\necho hello",
+            "#!/usr/bin/make -f",
+            "bash -c . ./settings",
+        ] {
+            assert!(reads_folder(reads), "{reads}");
+        }
+        for not in [
+            "nft delete rule inet x y handle 15",
+            "/usr/bin/id",
+            "docker restart web",
+            "systemctl restart makeup",
+            "sh -c echo hello",
+            "bash -eu /usr/lib/x.sh",
+            "python3 /usr/lib/x.py",
+            "#!/bin/bash\nset -eu",
+            "#!/usr/bin/env python3\nprint(1)",
+        ] {
+            assert!(!reads_folder(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_file_named_inside_a_script_is_a_warning() {
+        let folder = std::env::temp_dir().join(format!("nedry-named-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("install.sh"), "").unwrap();
+        let cwd = folder.to_str().unwrap().to_owned();
+        let me = std::fs::metadata(&folder).unwrap().uid();
+        let ask = |argv: &[&str], script: &str| Ask {
+            steps: vec![Step { argv: argv.iter().map(|a| a.to_string()).collect(), cwd: cwd.clone() }],
+            files: vec![nedry_core::AskFile { name: "a.sh".into(), content: nedry_core::b64(script.as_bytes()) }],
+            ..Ask::default()
+        };
+        let named = format!("mutable-input:{cwd}/install.sh");
+        let red = [
+            ask(&["sh", "-c", "bash install.sh"], ""),
+            ask(&["sh", "-c", "cat install.sh"], ""),
+            ask(&["bash", "{a.sh}"], "#!/bin/bash\ncp install.sh /srv\n"),
+        ];
+        let found: Vec<bool> = red.iter().map(|a| flags(a, Some(me)).contains(&named)).collect();
+        let copy = flags(&ask(&["bash", "{a.sh}"], "echo hello\n"), Some(me));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(found, [true; 3]);
+        assert_eq!(copy, BTreeSet::from(["mutable-folder".to_owned()]));
     }
 }

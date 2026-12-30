@@ -208,9 +208,8 @@
       addLine('$ nedry run ' + (s.runAs === 'root' ? '' : '--as ' + s.runAs + ' ') + '--reason "' + s.reason + '" -- ' + s.argv, 'cmd');
       addLine('nedry: waiting for approval, code ' + s.code, 'dim');
       addLine('nedry: https://nedry.example.com/r/' + s.code, 'dim');
-      fields.host.textContent = s.host;
       fields.who.textContent = s.who;
-      fields.runAs.textContent = s.runAs;
+      fields.where.textContent = s.where;
       fields.argv.textContent = s.argv;
       fields.reason.textContent = s.reason;
       fields.flags.textContent = s.flags;

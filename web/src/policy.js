@@ -2,7 +2,11 @@
 import { T, spanish } from './texts.js';
 import { answer } from './answer.js';
 import { challenge, hex, unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, small, title } from './ui.js';
+import { cell, fold, panel, whereCell } from './panel.js';
+import { bar, card, el, icon, post, safe, section, small, title } from './ui.js';
+
+/** What only helps to look into a problem, at the end of a request. */
+export const pageFoot = (code, { expires_at }) => el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', {}, `${T.expires} ${new Date(expires_at * 1000).toLocaleTimeString(spanish ? 'es' : 'en', { timeStyle: 'short' })}`));
 
 const name = (text) => el('strong', {}, ...safe(text));
 
@@ -21,18 +25,16 @@ export async function policyRequestPage(app, data) {
   const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   const code = hex(await challenge('nedry/v1/policy', bytes)).slice(0, 8);
   document.title = `Nedry: ${r.host}`;
-  const clock = el('span', { class: 'clock' }), top = el('p', { class: 'title' }, T.policyFor), wants = el('span', {}, T.policyWants);
-  const header = el('header', { class: 'ask' }, el('h1', {}, ...safe(r.host)), el('p', { class: 'who' }, wants), el('div', { class: 'foot' }, el('span', {}, `${T.code} ${code}`), clock));
   const list = (gain) => r.changes.filter((c) => c.gain === gain).map(change), gains = list(true), losses = list(false);
   // Only an address of the host's own page: nothing that could run here.
   const view = r.view.startsWith('https://') ? [el('p', { class: 'small' }, T.compare), el('a', { class: 'button no', href: `${r.view}/${r.id}.html`, target: '_blank', rel: 'noreferrer', id: 'view' }, T.openView)] : [];
-  const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/policy', phases: T.policyPhases, header, top, clock, wants, wanted: T.policyWanted });
-  app.replaceChildren(bar(top), header,
-    gains.length ? el('section', { class: 'warn gains' }, el('h2', {}, T.gains), el('ul', {}, gains)) : section(T.gains, small(T.noGains)),
-    ...(losses.length ? [section(T.losses, el('ul', { class: 'losses' }, losses))] : []),
-    ...(!gains.length && !losses.length ? [small(T.onlyText)] : []),
-    section(T.wholePolicy, ...[['policy.yaml', r.policy], ['requesters.yaml', r.requesters]].filter(([, text]) => text).map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n'))))),
-    ...(view.length ? [section(T.secondView, ...view)] : []), ...controls);
+  const body = panel('policy', T.changePolicy, whereCell(safe(r.host), 'wide'),
+    gains.length ? el('section', { class: 'cell wide bad warn gains' }, el('h2', {}, icon('warn'), T.gains), el('ul', {}, gains)) : cell(null, 'wide', el('p', {}, losses.length ? T.noGains : T.onlyText)),
+    ...(losses.length ? [cell(null, 'wide', el('h2', {}, T.losses), el('ul', { class: 'losses' }, losses))] : []));
+  const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/policy', phases: T.policyPhases, panel: body });
+  app.replaceChildren(bar(title(T.request)), body, ...(view.length ? [section(T.secondView, ...view)] : []),
+    ...[['policy.yaml', r.policy], ['requesters.yaml', r.requesters]].filter(([, text]) => text).map(([file, text]) => fold(file, T.whole, false, el('pre', {}, ...safe(text, '\n')))),
+    pageFoot(code, r), ...controls);
   start();
 }
 
