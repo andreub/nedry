@@ -367,6 +367,19 @@ nedry ssh backup-host -- systemctl status restic
   and then gives `api-read` or `api-write` only to the requesters that need it. The SSH keys themselves sign with a classical algorithm.
 - **Before turning it on**: remove the credentials the requester has today and revoke them at the service. A credential it could have copied is not protected by moving the file.
 
+### How a push works
+
+Not built yet. What is decided, so that what is approved is exactly what reaches GitHub:
+
+1. **The requester sends a bundle** with the new commits and the name of the branch: nothing else, no options. `nedry push` makes it; later the helper of `git push` does the same.
+2. **The policy first.** The repository and the branch have to match a `git-push` rule, and the requester needs a `git-read` rule for the same repository. A pattern is a whole name, or a start followed by `*`. Tags and deletions are refused in the first version.
+3. **Nedry looks by itself, with the key that only reads.** A unit as `nedry-ext` asks GitHub for the branch and gets its last commit. Another one, without network and without any key, opens the bundle in an empty repository and lists the commits and the changed files. The bundle comes from the requester, so opening it is the dangerous part: it has limits of size, memory and time, checks every object (`fsck`), and never makes a working copy or runs a hook.
+4. **The person sees** the repository, the branch, both commits, and the commits and files that Nedry computed, never a summary of the requester. In red: a push that is not a plain advance of the branch, and one that changes `.github/workflows`, because it runs with the secrets of the repository. If the lists do not fit whole, the page says how much is missing.
+5. **What is signed** is the repository, the branch, the old and the new commit and the SHA-256 of the bundle, with a context of its own (`nedry/v1/push`): a signature for a push is worthless for a command, and the other way round.
+6. **The write key appears only now**, in a unit that starts after the approval, opens the same bundle again and pushes that one commit to that one branch. It tells GitHub which commit it expects there (`--force-with-lease` with the old one). If somebody moved the branch in between, nothing is pushed and the requester has to ask again.
+
+If Nedry cannot prove that the push only advances the branch, it shows it as forced. The key can write in the whole repository, because a deploy key cannot be limited to a branch: the branch is a limit that Nedry keeps, and GitHub's own branch rules should protect `main` as well.
+
 ### Keys created on demand
 
 Nobody creates deploy keys by hand. When a requester uses a repository that the policy allows but **it** has no key for, Nedry asks to create it, on the phone:
