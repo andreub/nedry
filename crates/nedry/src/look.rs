@@ -2,12 +2,11 @@
 //! its own, in a process without network and without keys, and nothing that the requester says about it is believed.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::io::{BufRead, Error, Read, Result, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use nedry_core::Commit;
+use nedry_core::{Branch, Commit};
 use serde::{Deserialize, Serialize};
 
 const GIT: &str = "/usr/bin/git";
@@ -45,6 +44,109 @@ pub struct File {
     /// `A` new, `M` changed, `D` deleted, `T` of another kind, such as a link.
     pub change: char,
     pub path: String,
+}
+
+/// How the branch is at GitHub.
+#[derive(Debug, PartialEq)]
+pub struct Theirs {
+    /// `None` if GitHub does not have that branch.
+    pub at: Option<Commit>,
+    /// What the new commits are compared with: the branch, or the main one of the repository if the branch is new.
+    pub base: Option<Commit>,
+    /// `base` and its folders, without the files.
+    pub pack: Vec<u8>,
+}
+
+impl Theirs {
+    /// Two words, `none` or a commit, and the pack in the next line.
+    pub fn read(said: &[u8]) -> std::result::Result<Theirs, String> {
+        let bad = || "GitHub's answer could not be read".to_owned();
+        let end = said.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
+        let (head, pack) = said.split_at_checked(end).ok_or_else(bad)?;
+        let words: Vec<_> = std::str::from_utf8(head).map_err(|_| bad())?.split(' ').collect();
+        let commit = |word: &str| if word == "none" { Ok(None) } else { Commit::try_from(word.to_owned()).map(Some) };
+        match words.as_slice() {
+            [at, base] => {
+                let (at, base) = (commit(at)?, commit(base)?);
+                // The only branch that is compared with another one is a new one.
+                if at.is_some() && at != base {
+                    return Err(bad());
+                }
+                Ok(Theirs { at, base, pack: pack.get(1..).unwrap_or_default().to_vec() })
+            }
+            _ => Err(bad()),
+        }
+    }
+}
+
+/// Asks GitHub, through the `ssh` of `$GIT_SSH_COMMAND`. This one has the key that only reads.
+fn theirs(repo: &Path, address: &str, branch: &str, to: &mut impl Write) -> Result<()> {
+    let ssh = std::env::var("GIT_SSH_COMMAND").map_err(Error::other)?;
+    let far = |git: &mut Command| {
+        git.env("GIT_SSH_COMMAND", &ssh).env("GIT_SSH_VARIANT", "ssh").env("GIT_TERMINAL_PROMPT", "0");
+        git.args(["-c", "protocol.version=2", "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always"]);
+    };
+    let name = format!("refs/heads/{branch}");
+    let mut list = Command::new(GIT);
+    list.env_clear()
+        .env("HOME", repo)
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    far(&mut list);
+    let list = good(list.current_dir("/").args(["ls-remote", "--", address, "HEAD", &name]), "GitHub did not answer")?;
+    let list = String::from_utf8_lossy(&list);
+    let find = |name: &str| list.lines().filter_map(|l| l.split_once('\t')).find(|(_, n)| *n == name).map(|(id, _)| id);
+    let commit = |id: Option<&str>| id.map(|id| Commit::try_from(id.to_owned())).transpose().map_err(Error::other);
+    let (at, head) = (commit(find(&name))?, commit(find("HEAD"))?);
+    let base = at.as_ref().or(head.as_ref());
+    let word = |c: Option<&Commit>| c.map_or("none", Commit::as_str).to_owned();
+    writeln!(to, "{} {}", word(at.as_ref()), word(base))?;
+    let Some(base) = base.map(Commit::as_str) else { return to.flush() };
+
+    init(repo, base)?;
+    let mut fetch = git(repo);
+    fetch.env("PATH", "/usr/bin:/bin");
+    far(&mut fetch);
+    fetch.args([
+        "-c",
+        "fetch.fsckObjects=true",
+        "fetch",
+        "-q",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--depth=1",
+        "--filter=blob:none",
+    ]);
+    good(fetch.args(["--", address, base]), "GitHub did not send the branch")?;
+    let folders = good(
+        git(repo).args(["ls-tree", "-r", "-t", "-z", "--format=%(objecttype) %(objectname)", base]),
+        "cannot list the folders",
+    )?;
+    let folders = String::from_utf8_lossy(&folders);
+    let top = good(git(repo).args(["rev-parse", &format!("{base}^{{tree}}")]), "cannot list the folders")?;
+    let mut all: BTreeSet<&str> = folders.split('\0').filter_map(|l| l.strip_prefix("tree ")).collect();
+    let top = String::from_utf8_lossy(&top);
+    all.extend([base, top.trim()]);
+    let list = repo.join("objects.list");
+    std::fs::write(&list, all.iter().flat_map(|o| [o, "\n"]).collect::<String>())?;
+    let mut pack = git(repo);
+    pack.args(["pack-objects", "-q", "--stdout", "--threads=1"]).stdin(std::fs::File::open(&list)?);
+    let pack = pack.output()?;
+    if !pack.status.success() {
+        return Err(because("cannot pack the folders", &pack.stderr));
+    }
+    to.write_all(&pack.stdout)?;
+    to.flush()
+}
+
+/// An empty repository for commits with names like that one.
+fn init(repo: &Path, commit: &str) -> Result<()> {
+    let format = if commit.len() == 64 { "sha256" } else { "sha1" };
+    let mut init = Command::new(GIT);
+    init.env_clear().env("HOME", repo).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
+    init.args(["init", "-q", "--bare", "--template=", &format!("--object-format={format}")]).arg(repo);
+    good(&mut init, "cannot make a repository").map(drop)
 }
 
 fn git(repo: &Path) -> Command {
@@ -95,11 +197,7 @@ fn open(repo: &Path, pack: &mut impl Read, limit: u64, what: &str) -> Result<()>
 /// Looks at `new`, which is in `pack`. `old` is where the branch is now and what GitHub sent about it: that commit and its
 /// folders, without the files. `None` is a repository without commits.
 pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pack: &mut impl Read, limit: u64) -> Result<Look> {
-    let format = if new.as_str().len() == 64 { "sha256" } else { "sha1" };
-    let mut init = Command::new(GIT);
-    init.env_clear().env("HOME", repo).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
-    init.args(["init", "-q", "--bare", "--template=", &format!("--object-format={format}")]).arg(repo);
-    good(&mut init, "cannot make a repository")?;
+    init(repo, new.as_str())?;
     let old = match old {
         Some((commit, mut theirs)) => {
             open(repo, &mut theirs, MAX_PACK_BYTES, "what GitHub sent is not right")?;
@@ -216,31 +314,36 @@ fn fields(text: &[u8]) -> Vec<String> {
     text.split(|b| *b == 0).map(|t| String::from_utf8_lossy(t).into_owned()).collect()
 }
 
-/// `nedry git-look NEW [OLD LENGTH]`, only for `nedryd`: the first `LENGTH` bytes that it reads are what GitHub sent, and the
-/// rest is the pack. It works in `$TMPDIR`, that disappears with it.
+/// Only for `nedryd`, each one in its unit, in a `/tmp` that disappears with it:
+/// - `nedry git-look theirs ADDRESS BRANCH` writes what `Theirs::read` reads.
+/// - `nedry git-look pack NEW [OLD LENGTH]` writes a `Look`. The first `LENGTH` bytes that it reads are what GitHub sent, and
+///   the rest is the pack.
 pub fn main(args: &[String]) -> i32 {
     let commit = |text: &str| Commit::try_from(text.to_owned());
     let done = (|| {
         let mut input = std::io::stdin().lock();
-        let repo = Path::new(std::env::var_os("TMPDIR").as_deref().unwrap_or(OsStr::new("/tmp"))).join("repo");
+        let repo = Path::new("/tmp/nedry-repo");
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let found = match args.as_slice() {
-            [new] => look(&repo, None, &commit(new)?, &mut input, MAX_PACK_BYTES),
-            [new, old, length] => {
+            ["theirs", address, branch] => {
+                Branch::try_from((*branch).to_owned())?;
+                return theirs(repo, address, branch, &mut std::io::stdout().lock()).map_err(|e| e.to_string());
+            }
+            ["pack", new] => look(repo, None, &commit(new)?, &mut input, MAX_PACK_BYTES),
+            ["pack", new, old, length] => {
                 let length: u64 = length.parse().map_err(|_| "not a length".to_owned())?;
                 let mut theirs = Vec::new();
                 input.by_ref().take(length.min(MAX_PACK_BYTES)).read_to_end(&mut theirs).map_err(|e| e.to_string())?;
-                look(&repo, Some((&commit(old)?, &mut theirs.as_slice())), &commit(new)?, &mut input, MAX_PACK_BYTES)
+                look(repo, Some((&commit(old)?, &mut theirs.as_slice())), &commit(new)?, &mut input, MAX_PACK_BYTES)
             }
             _ => return Err("only nedryd uses this".to_owned()),
         };
-        serde_json::to_string(&found.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        let found = serde_json::to_string(&found.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        println!("{found}");
+        Ok(())
     })();
     match done {
-        Ok(found) => {
-            println!("{found}");
-            0
-        }
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
             1
