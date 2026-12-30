@@ -20,8 +20,8 @@ use crate::limiter::lock;
 
 /// Requests of other hosts that this one attends at the same time.
 const MAX_FAR: usize = 32;
-/// Of one request. The hub keeps it in memory too.
-const MAX_OUTPUT: usize = 1024 * 1024;
+/// Of one request, as it is sent: about 1 MiB of what the command prints. The hub keeps it in memory too.
+const MAX_OUTPUT: usize = 1_400_000;
 const MAX_BATCH: usize = 256 * 1024;
 const MAX_WHY: usize = 2000;
 /// The hub removes a request whose host is silent for a minute.
@@ -40,7 +40,8 @@ pub struct Outbox {
 
 #[derive(Default)]
 struct State {
-    events: Vec<CliEvent>,
+    /// Each one with its size as it is sent. Many short pieces weigh more than their text.
+    events: Vec<(usize, CliEvent)>,
     output: usize,
     cut: bool,
     /// The rule keeps the output here.
@@ -55,11 +56,11 @@ impl Outbox {
     pub fn send(&self, event: &CliEvent) {
         let mut state = lock(&self.state);
         let event = match event {
-            CliEvent::Output { data, .. } => {
+            CliEvent::Output { .. } => {
                 if state.gone || state.quiet || state.cut {
                     return;
                 }
-                state.output = state.output.saturating_add(data.len());
+                state.output = state.output.saturating_add(size(event));
                 if state.output > MAX_OUTPUT {
                     state.cut = true;
                     note("nedry: there is more output, which does not fit\n")
@@ -71,7 +72,7 @@ impl Outbox {
             other => other.clone(),
         };
         state.over |= matches!(event, CliEvent::Done { .. } | CliEvent::Refused { .. });
-        state.events.push(event);
+        state.events.push((size(&event), event));
         self.changed.notify_all();
     }
 
@@ -82,13 +83,16 @@ impl Outbox {
     }
 
     fn send_note(&self, text: &str) {
-        lock(&self.state).events.push(note(text));
+        let note = note(text);
+        lock(&self.state).events.push((size(&note), note));
         self.changed.notify_all();
     }
 
     fn hang_up(&self) {
         let mut state = lock(&self.state);
         state.gone = true;
+        // Whoever sends learns it now, and not with the next beat.
+        self.changed.notify_all();
         if let Some(cancel) = state.cancel.take() {
             let _ = cancel.send(Answer::Cancelled);
         }
@@ -106,23 +110,28 @@ impl Outbox {
     /// The next ones after `sent`, and whether they are the last ones. Waits a while if there are none.
     fn after(&self, sent: usize) -> (Vec<CliEvent>, bool) {
         let mut state = lock(&self.state);
-        if state.events.len() <= sent {
+        if state.events.len() <= sent && !state.gone {
             state = self.changed.wait_timeout(state, BEAT).unwrap_or_else(std::sync::PoisonError::into_inner).0;
         }
-        let mut size = 0usize;
+        let mut total = 0usize;
         let next: Vec<CliEvent> = state
             .events
             .iter()
             .skip(sent)
-            .take_while(|event| {
-                size = size.saturating_add(if let CliEvent::Output { data, .. } = event { data.len() } else { 1000 });
-                size <= MAX_BATCH
+            .take_while(|(size, _)| {
+                total = total.saturating_add(*size);
+                total <= MAX_BATCH
             })
-            .cloned()
+            .map(|(_, event)| event.clone())
             .collect();
         let all = state.over && sent.saturating_add(next.len()) >= state.events.len();
         (next, all)
     }
+}
+
+/// With the comma that follows it.
+fn size(event: &CliEvent) -> usize {
+    serde_json::to_vec(event).map_or(usize::MAX, |b| b.len().saturating_add(1))
 }
 
 fn note(text: &str) -> CliEvent {
@@ -204,6 +213,8 @@ impl Daemon {
                 Ok(409) => sent = 0,
                 // Nobody waits for it, or the hub does not let it go back.
                 Ok(400 | 403 | 404 | 410 | 413) => return outbox.hang_up(),
+                // The hub forgets by itself what nobody waits for.
+                _ if last && lock(&outbox.state).gone => return,
                 _ => std::thread::sleep(Duration::from_secs(1)),
             }
             if last && done.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
@@ -336,16 +347,39 @@ mod tests {
         let (mut sent, mut got) = (0, Vec::new());
         loop {
             let (events, last) = outbox.after(sent);
-            let size: usize = events.iter().map(|e| if let CliEvent::Output { data, .. } = e { data.len() } else { 0 }).sum();
-            assert!(size <= MAX_BATCH && !events.is_empty());
+            assert!(events.iter().map(size).sum::<usize>() <= MAX_BATCH && !events.is_empty());
             sent += events.len();
             got.extend(events);
             if last {
                 break;
             }
         }
-        assert_eq!(got.len(), 22, "20 pieces, the note and the end");
+        assert_eq!(got.len(), 21, "19 pieces, the note and the end");
         assert!(matches!(got.last(), Some(CliEvent::Done { exit: 3 })));
+    }
+
+    /// Each one is much bigger as it is sent than its text.
+    #[test]
+    fn many_short_pieces_fit_too() {
+        let outbox = Outbox::default();
+        for _ in 0..200_000 {
+            outbox.send(&output(4));
+        }
+        outbox.send(&CliEvent::Done { exit: 3 });
+        let (events, _) = outbox.after(0);
+        assert!(serde_json::to_vec(&events).unwrap().len() <= MAX_BATCH + 10);
+        let all: Vec<_> = lock(&outbox.state).events.iter().map(|(_, e)| e.clone()).collect();
+        assert!(serde_json::to_vec(&all).unwrap().len() < MAX_OUTPUT + 1000);
+        assert!(matches!(all.last(), Some(CliEvent::Done { exit: 3 })));
+    }
+
+    #[test]
+    fn whoever_sends_does_not_wait_for_somebody_that_left() {
+        let outbox = Outbox::default();
+        outbox.send(&CliEvent::Done { exit: 0 });
+        outbox.hang_up();
+        let start = Instant::now();
+        assert!(outbox.after(1).1 && start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

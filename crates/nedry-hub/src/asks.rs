@@ -19,9 +19,12 @@ use tokio_stream::wrappers::ReceiverStream;
 use crate::identity::Peer;
 use crate::{HEARTBEAT, Hub, Shared, lock};
 
-/// Of all hosts, and of one that asks.
+/// Of all hosts, of one that asks, of one requester there, and for one host (`nedryd` attends as many). So neither a
+/// requester nor a host leaves the others without room. All count until the hub forgets them, also the closed ones.
 const MAX_ASKS: usize = 200;
-const MAX_FROM: usize = 32;
+const MAX_FROM: usize = 24;
+const MAX_WHO: usize = 16;
+const MAX_TO: usize = 32;
 /// What comes back of one request, as text. A host sends less than this.
 const MAX_BACK: usize = 4 * 1024 * 1024;
 /// The other host takes it at once, or not at all.
@@ -34,6 +37,8 @@ const TIDY: Duration = Duration::from_secs(5);
 
 struct Far {
     from: String,
+    /// Empty if the hub started again since then, and only knows it from the host that runs it.
+    who: String,
     to: String,
     /// Until the other host has it.
     asked: Option<FarAsked>,
@@ -44,6 +49,8 @@ struct Far {
     over: bool,
     /// Nobody waits for it, or it cannot go on. It stays until the other host has heard so.
     closed: bool,
+    /// The host that asked has gone, so nothing has to be kept for it.
+    left: bool,
     since: Instant,
     /// When the host that runs it spoke last.
     heard: Instant,
@@ -54,16 +61,18 @@ struct Far {
 }
 
 impl Far {
-    fn new(from: String, to: String, asked: Option<FarAsked>) -> Self {
+    fn new(from: String, who: String, to: String, asked: Option<FarAsked>) -> Self {
         let now = Instant::now();
         Far {
             from,
+            who,
             to,
             asked,
             back: Vec::new(),
             size: 0,
             over: false,
             closed: false,
+            left: false,
             since: now,
             heard: now,
             readers: 0,
@@ -91,10 +100,10 @@ impl Far {
         self.changed.send_replace(());
     }
 
-    /// Nobody waits for it. True if the other host has to know.
+    /// Nobody waits for it. True the first time: then the other host has to know, also when it is over, to forget it.
     fn hang_up(&mut self) -> bool {
-        let first = !self.closed && !self.over;
-        (self.closed, self.asked) = (true, None);
+        let first = !self.left;
+        (self.closed, self.left, self.asked) = (true, true, None);
         self.back.clear();
         self.changed.send_replace(());
         first
@@ -132,7 +141,7 @@ impl Hub {
     }
 
     fn tidy_asks(&self) {
-        self.hang_up_all(|f| f.readers == 0 && !f.over && !f.closed && f.alone.elapsed() > TO_READ);
+        self.hang_up_all(|f| f.readers == 0 && !f.left && f.alone.elapsed() > TO_READ);
         let mut asks = lock(&self.asks.0);
         for far in asks.values_mut().filter(|f| f.asked.is_some() && f.since.elapsed() > TO_TAKE) {
             far.give_up("it did not answer".into());
@@ -178,10 +187,15 @@ pub async fn ask(
             // The same call twice, because its answer was lost.
             return if old.from == from && old.to == on { StatusCode::OK } else { StatusCode::CONFLICT };
         }
-        if asks.len() >= MAX_ASKS || asks.values().filter(|f| f.from == from && !f.closed).count() >= MAX_FROM {
+        let count = |which: &dyn Fn(&Far) -> bool| asks.values().filter(|f| which(f)).count();
+        if asks.len() >= MAX_ASKS
+            || count(&|f| f.from == from && !f.who.is_empty()) >= MAX_FROM
+            || count(&|f| f.from == from && f.who == who) >= MAX_WHO
+            || count(&|f| f.to == on) >= MAX_TO
+        {
             return StatusCode::TOO_MANY_REQUESTS;
         }
-        asks.insert(id.clone(), Far::new(from.clone(), on.clone(), Some(FarAsked { from, who, ask })));
+        asks.insert(id.clone(), Far::new(from.clone(), who.clone(), on.clone(), Some(FarAsked { from, who, ask })));
     }
     if hub.send_to(&on, &HubMessage::Ask { id: id.clone() }) {
         return StatusCode::OK;
@@ -221,10 +235,11 @@ pub async fn tell(
         if !good_id(&id) || !hub.hosts.knows(&from) || from == host {
             return StatusCode::BAD_REQUEST;
         }
-        if asks.len() >= MAX_ASKS {
+        // It counts for the host that says so, whatever other host it names.
+        if asks.len() >= MAX_ASKS || asks.values().filter(|f| f.to == host).count() >= MAX_TO {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        asks.insert(id.clone(), Far::new(from.clone(), host.clone(), None));
+        asks.insert(id.clone(), Far::new(from.clone(), String::new(), host.clone(), None));
     }
     let Some(far) = asks.get_mut(&id) else { return StatusCode::NOT_FOUND };
     if far.to != host || far.from != from {
@@ -232,6 +247,10 @@ pub async fn tell(
     }
     far.heard = Instant::now();
     if far.closed {
+        if far.left {
+            // Both sides know. If this answer is lost, the next call finds nothing, and nobody reads that one either.
+            asks.remove(&id);
+        }
         return StatusCode::GONE;
     }
     far.asked = None;

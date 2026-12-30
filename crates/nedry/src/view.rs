@@ -164,6 +164,10 @@ fn what(what: &What) -> String {
         What::Account { requester, account } => {
             format!("{}: used by the account / lo usa la cuenta {}", b(requester), b(account))
         }
+        What::Output { requester, user } => {
+            let get = "get, through the hub, the output of / recibir, a través del hub, la salida de lo que ejecuta como";
+            format!("{}: {get} {}", b(requester), b(user))
+        }
         What::Approver { requester, user, approver } => {
             format!("{}: approve what / aprobar lo que {} asks as / pide como {}", b(approver), b(requester), b(user))
         }

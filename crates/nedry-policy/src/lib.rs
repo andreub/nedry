@@ -104,9 +104,9 @@ impl Policy {
         Ok(policy)
     }
 
-    /// Whether some rule is for `bot`, or for `bot@host-a`.
+    /// Whether some rule is for `bot@host-a`, or for `bot`, here or on any other host.
     pub fn names(&self, label: &str) -> bool {
-        self.rules.iter().any(|r| r.label() == label)
+        self.rules.iter().any(|r| r.label() == label || r.who == label)
     }
 
     /// The first rule for that requester and that user decides. No rule, no permission.
@@ -318,7 +318,8 @@ mod tests {
         }
         assert_eq!(policy.decide(&far("bot", "host-b"), "www-data"), Decision::Refused);
         assert_eq!(Policy::parse(GOOD).unwrap().decide(&far("bot", "host-b"), "root"), Decision::Refused);
-        assert!(policy.permissions("bot").is_empty() && policy.names("bot@host-b") && !policy.names("bot"));
+        assert!(policy.permissions("bot").is_empty() && policy.names("bot@host-b") && policy.names("bot"));
+        assert!(!policy.names("bot@host-c") && !policy.names("host-b"));
         let gains: Vec<_> = changes(&Policy::parse(GOOD).unwrap(), &policy);
         assert!(gains.iter().any(|c| c.gain && c.what == What::RunAs { requester: "bot@host-b".into(), user: "root".into() }));
     }

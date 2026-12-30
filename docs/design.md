@@ -304,7 +304,7 @@ Each step runs in its own transient systemd unit, `nedry-<short id>-<n>.service`
 - If `nedryd` restarts, a running command goes on, but its output is lost, and a program that cannot write may end. Do not restart Nedry in the middle of an upgrade.
 - Output is streamed to the CLI and kept 24 hours for `nedry logs <id>`, readable only by its requester and root. **The requester sees the
   output**: approving `cat /etc/shadow` hands it over.
-- The hub receives the exit code and the duration, never the output. Notifications only say "done" or "failed".
+- The hub receives the exit code and the duration, and not the output, except for a request from another host ([below](#asking-for-another-host)). Notifications only say "done" or "failed".
 - Resource limits of the requester do not apply, because the unit is not in its slice.
 
 Refused outright, because they would leave root open with no further control: shells without a script, `su`, `sudo -i`, `sudo -s`, `visudo`, editors, `screen` and
@@ -458,9 +458,10 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 - Root on host A gives nothing on B: it can only ask. A checks only that the account may talk to Nedry and is not locked.
 - **It goes no further**: a request that arrives from another host cannot ask on a third one.
 - Scripts attached to the request travel through the hub, as they already do to be shown. Programs, folders and warnings are the ones of B: without `--dir`, it runs in `/`.
-- **The output returns through the hub**, which could read it. It keeps it in memory only while somebody waits for it. At most 1 MiB goes back; the exit code always does. `return_output: false` in the rule returns just the exit code.
+- **The output returns through the hub**, which could read it. It keeps it in memory only while somebody waits for it. At most about 1 MiB goes back; the exit code always does. `return_output: false` in the rule returns just the exit code. The rule in force when it is approved counts, and the differences of a new policy say if output starts to leave the host.
 - **Nobody approves what nobody waits for**: Ctrl+C on A, a `nedryd` of A that starts again, or 30 seconds without A, cancel the request on B and on the phone. As on one host, a command that is already running goes on.
 - **The hub can start again in the middle.** B keeps what happened and sends it again, for up to 10 minutes after the end, and A asks again from where it was. If B starts again, A hears that nobody knows how it ended.
+- **Nobody fills the hub**: at most 16 requests of this kind at once for a requester, 24 for the host that asks and 32 for the one that runs them.
 - **Only the two hosts of a request can touch it**: the hub knows each one by its token, A reads and closes, B fetches and tells.
 - The hub and both hosts need protocol 2 (0.4.0). With an older one, A says at once which one to update.
 - The `ssh` type stays for machines without `nedryd`.

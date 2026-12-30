@@ -327,7 +327,7 @@ impl Daemon {
         // Policy first: what it does not allow never reaches the hub or the phone.
         let policy = self.policy_for(who).map_err(refuse)?;
         let run_as = ask.run_as.clone().unwrap_or_else(|| "root".into());
-        let Decision::Required { rule, approvers, return_output } = policy.decide(who, &run_as) else {
+        let Decision::Required { rule, approvers, .. } = policy.decide(who, &run_as) else {
             return Err(refuse(format!("the policy does not allow it as {}", run_as.escape_debug())));
         };
         let user = config::account(&run_as).map_err(refuse)?;
@@ -370,8 +370,8 @@ impl Daemon {
         drop(shown);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
         drop(slot);
-        let job = match authorized {
-            Ok(job) => job,
+        let (job, return_output) = match authorized {
+            Ok(both) => both,
             Err((exit, why)) => {
                 let (state, kind) = match exit {
                     EXIT_DENIED if why == CANCELLED => ("cancelled", EventKind::Denied),
@@ -498,8 +498,9 @@ impl Daemon {
         })
     }
 
-    /// Checks the answer against the files in force now, not those of when it was asked.
-    fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<AuthorizedRequest, Stop> {
+    /// Checks the answer against the files in force now, not those of when it was asked. Also says if the output may go
+    /// back to another host.
+    fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<(AuthorizedRequest, bool), Stop> {
         let assertion = match answer {
             Answer::Assertion(a) => a,
             Answer::Cancelled => return Err((EXIT_DENIED, CANCELLED.into())),
@@ -509,7 +510,7 @@ impl Daemon {
             }
         };
         let unavailable = |e| (EXIT_UNAVAILABLE, e);
-        let Decision::Required { rule, approvers, .. } =
+        let Decision::Required { rule, approvers, return_output } =
             self.policy_for(who).map_err(unavailable)?.decide(who, &pending.request().run_as)
         else {
             return Err((EXIT_REFUSED, "the policy does not allow it any more".into()));
@@ -523,7 +524,7 @@ impl Daemon {
         match authorize(pending, &assertion, &site, &pinned, &approvers, now()) {
             Ok(job) => {
                 self.limiter.approved(&who.label());
-                Ok(job)
+                Ok((job, return_output))
             }
             Err(reject) => {
                 audit(

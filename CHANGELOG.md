@@ -6,7 +6,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 ### New
 
-- **Ask on one host for another**: `nedry run --on HOST`. Nobody needs SSH keys between them. The other host decides with its own policy, in a rule with `from`, and the output and the exit code come back. It goes on if the hub starts again in the middle.
+- **Ask on one host for another**: `nedry run --on HOST`. Nobody needs SSH keys between them. The other host decides with its own policy, in a rule with `from`, and the exit code comes back, with the output: up to about 1 MiB, through the hub, which could read it. `return_output: false` in the rule keeps the output on its host. It goes on if the hub starts again in the middle.
 
 ### When you update
 

@@ -106,6 +106,11 @@ fn a_locked_host_or_requester_is_refused_on_both_sides() {
     let asked = on_b(&w, &["--", "true"]);
     w.approve(&asked.id);
     assert_eq!(asked.end().code, 0);
+
+    // The name alone is good for a requester that only exists on other hosts.
+    std::fs::write(w.dir.join("host-b/requesters.yaml"), "{}\n").unwrap();
+    nedry("host-b", &["lock", "bot"]);
+    assert!(refused(&w, "host-a", ME, &["--on", "host-b", "--", "true"]).1.contains("locked"));
 }
 
 #[test]
@@ -336,4 +341,55 @@ fn asking_from_another_host_is_fast() {
     }
     eprintln!("from one host for another: {best:?}");
     assert!(best < Duration::from_millis(250), "{best:?}");
+}
+
+/// The policy changes while somebody decides: the one in force when it is approved counts.
+#[test]
+fn output_that_is_closed_while_it_waits_does_not_leave() {
+    let w = world();
+    let asked = on_b(&w, &["--", "echo", "hidden"]);
+    policy(&w, "host-b", &format!("{POLICY}{}", FROM_A.replace("can: any", "can: any, return_output: false")));
+    w.approve(&asked.id);
+    let end = asked.end();
+    assert_eq!((end.code, end.stdout.as_str()), (0, ""), "{}", end.stderr);
+}
+
+/// Each letter arrives as one event, which weighs much more than the letter.
+#[test]
+fn output_in_many_short_pieces_does_not_lose_the_exit_code() {
+    let w = world();
+    let asked = on_b(&w, &["--", "dd", "if=/dev/zero", "bs=1", "count=150000", "status=none"]);
+    w.approve(&asked.id);
+    let end = asked.end();
+    assert_eq!(end.code, 0, "{}", end.stderr);
+    assert!(end.stdout.len() > 1000);
+}
+
+/// More than fit at once, one after another: what is over makes room at once, for this host and for the hub.
+#[test]
+fn finished_requests_make_room_for_the_next_ones() {
+    let w = World::new();
+    for n in 0..70 {
+        let (code, text) = refused(&w, "host-a", ME, &["--on", "host-b", "--", "true"]);
+        assert!(code == 122 && text.contains("the policy does not allow it"), "{n}: {text}");
+    }
+}
+
+#[test]
+fn neither_a_requester_nor_a_host_fills_the_hub() {
+    let mut w = world();
+    w.stop_host("host-a");
+    let ask = |who: &str| call(&w, "host-a", "POST", "/api/v1/asks", &far(&random_id().unwrap(), "host-b", who), None);
+    let taken = (0..30).filter(|_| ask("bot") == 200).count();
+    assert_eq!(taken, 16);
+    assert_eq!((0..30).filter(|_| ask("reviewer") == 200).count(), 8);
+    // Results for requests that the hub does not know: they count for the host that says so.
+    let known = |host: &str, from: &str| {
+        let body = FarEvents { from: from.into(), first: 0, events: Vec::new() };
+        call(&w, host, "POST", &format!("/api/v1/asks/{}/events", random_id().unwrap()), &body, None)
+    };
+    assert_eq!((0..50).filter(|_| known("host-a", "host-b") == 200).count(), 32);
+    assert_eq!(known("host-a", "host-b"), 503);
+    // And the other host still has its own room.
+    assert_eq!(known("host-b", "host-a"), 200);
 }

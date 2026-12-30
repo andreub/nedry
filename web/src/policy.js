@@ -10,6 +10,7 @@ const name = (text) => el('strong', {}, ...safe(text));
 function change({ gain, serious, what }) {
   const say = { requester: () => [name(what.name), ` ${T.hasRules}`], 'run-as': () => [name(what.requester), ` ${T.runsAs} `, name(what.user)],
     account: () => [name(what.requester), ` ${T.isAccount} `, name(what.account)],
+    output: () => [name(what.requester), ` ${T.getsOutput} `, name(what.user)],
     approver: () => [name(what.approver), ` ${T.approvesFor} `, name(what.requester), ` ${T.asksAs} `, name(what.user)] }[what.kind];
   return el('li', { class: gain && serious ? 'serious' : '' }, ...(say ? say() : safe(JSON.stringify(what))));
 }
