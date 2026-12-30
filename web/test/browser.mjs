@@ -86,12 +86,14 @@ const operations = {
   // No real push service here: only what the page does with the answer of the browser.
   pretendPush: async ({ endpoint }) => page.evaluateOnNewDocument((e) => {
     Notification.requestPermission = async () => 'granted';
-    let on = null;
-    PushManager.prototype.subscribe = async () => (on = { endpoint: e, unsubscribe: async () => { on = null; } });
-    PushManager.prototype.getSubscription = async () => on;
+    // Every page of the site sees the same one, like in a real browser.
+    const on = { endpoint: e, unsubscribe: async () => { localStorage.removeItem('pretend-push'); } };
+    PushManager.prototype.subscribe = async () => { localStorage.setItem('pretend-push', 'on'); return on; };
+    PushManager.prototype.getSubscription = async () => (localStorage.getItem('pretend-push') ? on : null);
   }, endpoint),
-  // Delivers a push to the worker, like the browser does, and says which notifications it shows.
-  ring: async () => {
+  // Delivers a push to the worker, like the browser does, and says which notifications it shows. With `keep`, the ones from
+  // before stay, and it waits until something changes.
+  ring: async ({ keep }) => {
     await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
     const worker = await page.createCDPSession();
     const found = new Promise((done) => worker.on('ServiceWorker.workerRegistrationUpdated', ({ registrations: [r] }) => r && done(r.registrationId)));
@@ -100,12 +102,13 @@ const operations = {
       const list = await (await navigator.serviceWorker.ready).getNotifications();
       return list.map((n) => `${n.tag}: ${n.title} | ${n.body.replace(/\d+:\d+\s[AP]M/, "TIME")}`).sort();
     });
-    await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
+    if (!keep) await page.evaluate(async () => { for (const n of await (await navigator.serviceWorker.ready).getNotifications()) n.close(); });
     // A busy browser loses one now and then, so it is delivered again if nothing at all appears. A notification that the worker
     // lost would still be noticed: the second time it would say something else.
     const registrationId = await found;
+    const before = String(await all());
     let shown = [];
-    for (let i = 0; i < 80 && !shown.length; i++) {
+    for (let i = 0; i < 80 && (!shown.length || String(shown) === before); i++) {
       if (i % 40 === 0) await worker.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId, data: '' });
       await new Promise((r) => setTimeout(r, 100));
       shown = await all();
@@ -113,6 +116,9 @@ const operations = {
     await new Promise((r) => setTimeout(r, 300));
     await worker.detach();
     return all();
+  },
+  notifications: async ({ are }) => {
+    await page.waitForFunction(async (n) => (await (await navigator.serviceWorker.ready).getNotifications()).length === n, { timeout: 6000, polling: 100 }, are);
   },
   forgetNews: async () => page.evaluate(() => caches.delete('news')),
   waiting: async ({ is }) => { await page.waitForFunction((n) => document.body.dataset.waiting === n, { timeout: 5000 }, String(is)); },

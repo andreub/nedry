@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +21,8 @@ use crate::lock;
 const MAX_SUBSCRIPTIONS: usize = 50;
 /// How long the push service keeps it for a phone that is off: as long as a request lasts.
 const REQUEST_LASTS: u32 = 300;
+/// A request does not wait any more. As long as the longest request, so that a phone that was off removes it later.
+const SETTLED_LASTS: u32 = 3600;
 /// As long as its QR code works.
 const JOINING_LASTS: u32 = 900;
 /// Somebody has to know that a host or a passkey came in, also after a night without the phone.
@@ -64,11 +65,42 @@ pub struct Push {
     services: Vec<String>,
     file: PathBuf,
     subscriptions: Arc<Mutex<Subscriptions>>,
-    /// How long the next push to every device has to last, in seconds. Zero if there is none to send. Several at once are
-    /// one push, with the longest time.
-    owed: Arc<AtomicU32>,
+    owed: Arc<Mutex<Owed>>,
     /// Wakes the sender: to look at `owed`, or to send a test to one address.
     bell: SyncSender<Option<String>>,
+}
+
+/// The next push to every device. Several at once are one, because it has no content.
+#[derive(Default)]
+struct Owed {
+    /// How long it has to last, in seconds. Zero if there is nothing new to tell.
+    lasts: u32,
+    settled: Option<Settled>,
+}
+
+/// Some request does not wait any more, so its notification has to go.
+struct Settled {
+    /// The address where somebody answered. That page removes its own notification, without a push.
+    except: Option<String>,
+}
+
+impl Owed {
+    fn settle(&mut self, except: Option<String>) {
+        // Answers from two places: each one has to hear of the other.
+        let except = if self.settled.as_ref().is_none_or(|s| s.except == except) { except } else { None };
+        self.settled = Some(Settled { except });
+    }
+
+    /// How long the push lasts, if it is urgent, and the address that does not need it.
+    fn take(&mut self) -> Option<(u32, bool, Option<String>)> {
+        let Owed { lasts, settled } = std::mem::take(self);
+        match settled {
+            // Something new goes to everybody, and the phone asks for all of it at once.
+            Some(_) if lasts > 0 => Some((lasts.max(SETTLED_LASTS), true, None)),
+            Some(s) => Some((SETTLED_LASTS, false, s.except)),
+            None => (lasts > 0).then_some((lasts, true, None)),
+        }
+    }
 }
 
 type Failure = Box<dyn std::error::Error>;
@@ -99,7 +131,7 @@ impl Push {
         known.retain(|_, device| viewers.contains(device));
         let subscriptions = Arc::new(Mutex::new(known));
         let (bell, rings) = sync_channel(4);
-        let owed = Arc::new(AtomicU32::new(0));
+        let owed = Arc::new(Mutex::new(Owed::default()));
         let push = Push {
             public_key: b64(key.public_key().as_ref()),
             services: config.services,
@@ -119,7 +151,13 @@ impl Push {
     }
 
     fn tell_all(&self, lasts: u32) {
-        self.owed.fetch_max(lasts, Ordering::SeqCst);
+        let mut owed = lock(&self.owed);
+        owed.lasts = owed.lasts.max(lasts);
+        drop(owed);
+        self.ring();
+    }
+
+    fn ring(&self) {
         // If it is full, the sender is awake and looks at `owed` after each one.
         let _ = self.bell.try_send(None);
     }
@@ -127,6 +165,12 @@ impl Push {
     /// A request is waiting. Does not wait. Several at once may become one notification.
     pub fn wake(&self) {
         self.tell_all(REQUEST_LASTS);
+    }
+
+    /// A request was answered, cancelled or expired. `except` is the address of the page that answered, if it said so.
+    pub fn settled(&self, except: Option<String>) {
+        lock(&self.owed).settle(except);
+        self.ring();
     }
 
     /// A host shows its QR code.
@@ -193,24 +237,25 @@ impl Sender {
     fn work(
         mut self,
         rings: &Receiver<Option<String>>,
-        owed: &AtomicU32,
+        owed: &Mutex<Owed>,
         subscriptions: &Mutex<Subscriptions>,
         file: &std::path::Path,
     ) {
         while let Ok(only) = rings.recv() {
             if let Some(endpoint) = only {
-                self.push(&endpoint, REQUEST_LASTS, subscriptions, file);
+                self.push(&endpoint, REQUEST_LASTS, true, subscriptions, file);
             }
-            let lasts = owed.swap(0, Ordering::SeqCst);
-            if lasts > 0 {
-                let endpoints: Vec<String> = lock(subscriptions).keys().cloned().collect();
-                endpoints.iter().for_each(|e| self.push(e, lasts, subscriptions, file));
+            let next = lock(owed).take();
+            if let Some((lasts, urgent, except)) = next {
+                let endpoints: Vec<String> =
+                    lock(subscriptions).keys().filter(|e| Some(*e) != except.as_ref()).cloned().collect();
+                endpoints.iter().for_each(|e| self.push(e, lasts, urgent, subscriptions, file));
             }
         }
     }
 
-    fn push(&mut self, endpoint: &str, lasts: u32, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
-        match self.send(endpoint, &lasts.to_string()) {
+    fn push(&mut self, endpoint: &str, lasts: u32, urgent: bool, subscriptions: &Mutex<Subscriptions>, file: &std::path::Path) {
+        match self.send(endpoint, &lasts.to_string(), if urgent { "high" } else { "normal" }) {
             Ok(200..=299) => {}
             // The person removed the page, or the permission.
             Ok(404 | 410) => {
@@ -223,11 +268,11 @@ impl Sender {
         }
     }
 
-    fn send(&mut self, endpoint: &str, lasts: &str) -> Result<u16, Failure> {
+    fn send(&mut self, endpoint: &str, lasts: &str, urgency: &str) -> Result<u16, Failure> {
         let (name, address, path) = parse_url(endpoint)?;
         let audience = endpoint.strip_suffix(path.as_str()).unwrap_or(endpoint);
         let authorization = format!("vapid t={}, k={}", self.token(audience)?, self.public_key);
-        let headers = [("Authorization", authorization.as_str()), ("TTL", lasts), ("Urgency", "high")];
+        let headers = [("Authorization", authorization.as_str()), ("TTL", lasts), ("Urgency", urgency)];
         let client = Client { tls: self.tls.clone(), name, address: address.clone(), token: None, says: None };
         let slot = self.open.entry(address).or_default();
         Ok(client.send_reusing(slot, Duration::from_secs(10), "POST", &path, &headers, b"", 64 * 1024)?.status)
@@ -240,5 +285,34 @@ impl Sender {
         let text = format!("{}.{}", b64(br#"{"typ":"JWT","alg":"ES256"}"#), b64(claims.to_string().as_bytes()));
         let signature = self.key.sign(&SystemRandom::new(), text.as_bytes())?;
         Ok(format!("{text}.{}", b64(signature.as_ref())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_pushes_at_once_are_one() {
+        let phone = || Some("phone".to_owned());
+        let mut owed = Owed::default();
+        assert_eq!(owed.take(), None);
+        owed.settle(phone());
+        owed.settle(phone());
+        assert_eq!(owed.take(), Some((SETTLED_LASTS, false, phone())));
+        assert_eq!(owed.take(), None);
+        // Answered in two places, in any order: both have something to remove.
+        for (one, other) in [(phone(), Some("tablet".to_owned())), (phone(), None), (None, phone())] {
+            owed.settle(one);
+            owed.settle(other);
+            assert_eq!(owed.take(), Some((SETTLED_LASTS, false, None)));
+        }
+        // A new request is for everybody, also where somebody has just answered another one.
+        owed.settle(phone());
+        owed.lasts = REQUEST_LASTS;
+        assert_eq!(owed.take(), Some((SETTLED_LASTS, true, None)));
+        owed.settle(phone());
+        owed.lasts = NEWS_LASTS;
+        assert_eq!(owed.take(), Some((NEWS_LASTS, true, None)));
     }
 }

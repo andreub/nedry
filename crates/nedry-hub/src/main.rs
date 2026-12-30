@@ -153,12 +153,26 @@ impl Hub {
     }
 
     fn set(&self, entry: &Entry, phase: Phase, exit: Option<i32>) {
-        entry.status.send_replace(Status { phase, exit });
+        self.set_from(entry, phase, exit, None);
+    }
+
+    /// `from` is the push address of the page that did it, if it said so.
+    fn set_from(&self, entry: &Entry, phase: Phase, exit: Option<i32>, from: Option<String>) {
+        let before = entry.status.send_replace(Status { phase, exit }).phase;
         self.refresh();
+        if let Some(push) = &self.push {
+            match (before, phase) {
+                (Phase::Pending, Phase::Pending) => {}
+                (Phase::Pending, _) => push.settled(from),
+                // The answer was lost on its way to the host, so it waits again, and its notification is gone.
+                (_, Phase::Pending) => push.wake(),
+                _ => {}
+            }
+        }
     }
 
     /// Hands an answer to the host. The request stays pending if the host is not connected.
-    fn answer(&self, id: &str, message: &HubMessage) -> StatusCode {
+    fn answer(&self, id: &str, message: &HubMessage, from: Option<String>) -> StatusCode {
         let mut requests = lock(&self.requests);
         let Some(entry) = requests.get_mut(id) else { return StatusCode::NOT_FOUND };
         if entry.phase() != Phase::Pending {
@@ -170,7 +184,7 @@ impl Hub {
         if !sent {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        self.set(entry, Phase::Answered, None);
+        self.set_from(entry, Phase::Answered, None, from);
         StatusCode::OK
     }
 }
@@ -358,12 +372,23 @@ async fn follow(State(hub): Shared, Path(id): Path<String>) -> Result<impl IntoR
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(HEARTBEAT)))
 }
 
-async fn assertion(State(hub): Shared, Path(id): Path<String>, Json(assertion): Json<Assertion>) -> StatusCode {
-    hub.answer(&id, &HubMessage::Assertion { id: id.clone(), assertion })
+/// The page that answers says its push address, to not get a push about it. Only a hint: with a false one, one device keeps
+/// an old notification.
+fn push_address(headers: &HeaderMap) -> Option<String> {
+    headers.get("nedry-push").and_then(|v| v.to_str().ok()).map(str::to_owned)
 }
 
-async fn deny(State(hub): Shared, Path(id): Path<String>) -> StatusCode {
-    hub.answer(&id, &HubMessage::Denied { id: id.clone() })
+async fn assertion(
+    State(hub): Shared,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(assertion): Json<Assertion>,
+) -> StatusCode {
+    hub.answer(&id, &HubMessage::Assertion { id: id.clone(), assertion }, push_address(&headers))
+}
+
+async fn deny(State(hub): Shared, Path(id): Path<String>, headers: HeaderMap) -> StatusCode {
+    hub.answer(&id, &HubMessage::Denied { id: id.clone() }, push_address(&headers))
 }
 
 /// Accepts TLS connections. Each handshake has its own task, so a slow client does not stop the others.
@@ -494,7 +519,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/", get(list::home))
         .route("/api/v1/list/stream", get(list::follow))
         .route("/api/v1/push/{action}", post(list::push))
-        .route("/api/v1/pending", get(list::pending))
+        .route("/api/v1/waiting", get(list::waiting))
         .route("/api/v1/news", get(list::news))
         .route("/api/v1/joining", get(list::joining))
         .route("/settings", get(list::settings))

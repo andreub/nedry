@@ -326,11 +326,14 @@ fn the_list_is_live() {
     b.click("button.no:not([hidden])[type=button]");
     b.phase("denied");
     one.end();
+    // The page said its address with the answer, so the hub does not send it a push about it.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(push.calls.lock().unwrap().len(), 2);
     let one = w.ask("host-a", &["--", "echo", "uno<img src=x>"]);
     b.open("/");
     let two = w.ask("host-b", &["--step", "echo dos \u{202e}", "--step", "true"]);
     b.act(json!({ "op": "waiting", "is": 2 }));
-    push.wait(2);
+    push.wait(3);
     b.open("/?next");
     b.act(json!({ "op": "waiting", "is": 2 }));
     let seen = b.text("main");
@@ -419,6 +422,58 @@ fn a_passkey_without_the_second_signature_cannot_be_added() {
     assert!(!w.dir.join("data/passkeys.json").exists());
 }
 
+const HANDLED: &str = "pending: Already handled | Nothing is waiting any more.";
+
+/// A request that was answered on another device does not stay in the notifications of this one.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_notification_goes_when_another_device_answers() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    let push = w.push.as_ref().unwrap();
+    b.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{}/sub", push.port) }));
+    b.open("/settings");
+    b.click("#push");
+    b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    let ring = |b: &mut Browser| b.act(json!({ "op": "ring", "keep": true }));
+    let gone = |b: &mut Browser| b.act(json!({ "op": "notifications", "are": 0 }));
+    let one_waits = "pending: host-a asks for permission | It is waiting for your answer.";
+
+    let one = w.ask("host-a", &["--", "true"]);
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    let two = w.ask("host-b", &["--", "true"]);
+    assert_eq!(ring(&mut b), json!(["pending: 2 requests | They are waiting for your answer."]));
+    // One is left, and then none.
+    w.deny(&two.id);
+    two.end();
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    w.deny(&one.id);
+    one.end();
+    assert_eq!(ring(&mut b), json!([HANDLED]));
+    gone(&mut b);
+
+    // With the list open, the page does it, and no push has to arrive.
+    let one = w.ask("host-a", &["--", "true"]);
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    b.open("/");
+    b.act(json!({ "op": "waiting", "is": 1 }));
+    b.act(json!({ "op": "notifications", "are": 1 }));
+    w.deny(&one.id);
+    one.end();
+    gone(&mut b);
+
+    // The page that answers removes its own.
+    let one = w.ask("host-a", &["--", "true"]);
+    b.open("/settings");
+    assert_eq!(ring(&mut b), json!([one_waits]));
+    b.open(&format!("/r/{}", one.id));
+    b.click("button.no:not([hidden])[type=button]");
+    b.phase("denied");
+    one.end();
+    gone(&mut b);
+    b.no_problems();
+}
+
 /// The push is empty: what it says comes from the hub.
 #[test]
 #[ignore = "needs the browser image"]
@@ -432,11 +487,15 @@ fn a_notification_says_who_came_in() {
     b.open("/settings");
     b.click("#push");
     b.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
-    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]), "before turning them on");
+    assert_eq!(ring(&mut b), json!([HANDLED]), "before turning them on");
+    b.click("#test");
+    push.wait(1);
+    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
+    assert_eq!(ring(&mut b), json!([HANDLED]), "the test is told once");
 
     std::fs::write(w.dir.join("host-a/approvers.yaml"), "{}\n").unwrap();
     let terminal = Terminal::add(&w, "host-a");
-    push.wait(1);
+    push.wait(2);
     assert_eq!(ring(&mut b), json!(["join: Add host-a? | Scan the QR code in its terminal. It is not added until then."]));
     b.open("/");
     b.act(json!({ "op": "waiting", "is": 1 }));
@@ -445,7 +504,7 @@ fn a_notification_says_who_came_in() {
     assert_eq!(w.pair(&terminal.secret, &w.key), 200);
     b.act(json!({ "op": "waiting", "is": 0 }));
     assert!(terminal.end().0);
-    push.wait(2);
+    push.wait(3);
     let asked = w.ask("host-b", &["--", "true"]);
     let waiting = "pending: host-b asks for permission | It is waiting for your answer.";
     let mut told = ring(&mut b);
@@ -465,7 +524,7 @@ fn a_notification_says_who_came_in() {
 
     // A device that turned them on with an older version has no mark: what is old is not told as new.
     b.act(json!({ "op": "forgetNews" }));
-    assert_eq!(ring(&mut b), json!(["pending: Nothing is waiting | Notifications work."]));
+    assert_eq!(ring(&mut b), json!([HANDLED]));
     assert_eq!(w.register(&SoftKey::new()), 200);
     assert_eq!(ring(&mut b), json!(["news: my-phone: passkey created | From my-phone, TIME. Was it not you? Check it now."]));
 }

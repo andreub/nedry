@@ -11,6 +11,10 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 - **Update a host from the phone**: `nedry-update`, which `nedry install` puts on each host. It goes back by itself too.
 - **One file for the policy**: the requesters (which Unix user is behind each name) can be a `requesters:` section of `policy.yaml`, so `requesters.yaml` is not needed. `nedry policy set` accepts either form, and a host with both the section and the file refuses everything until one of them goes.
 
+### Better
+
+- **A notification goes away when the request does not wait any more**: answered on another device, cancelled or expired. The iPhone does not allow a push that shows nothing, so for a moment it may say "Already handled", without a sound.
+
 To explore it: `demo/demo.sh tour 0.4`.
 
 ### When you update
@@ -19,6 +23,7 @@ To explore it: `demo/demo.sh tour 0.4`.
 - `--on` needs 0.4.0 on the hub and on both hosts. The rest works with 0.2.0 or newer.
 - A policy with `from` is not valid for an older host, which then refuses everything: update the host before you write it.
 - Nothing has to be done for the two files: a host with `policy.yaml` and `requesters.yaml` keeps working, and `install` does not touch them. To change to one file, put the requesters in a `requesters:` section of `policy.yaml`, and remove `requesters.yaml`: `sudo nedry policy set DIR` does both at once, and shows that nobody gains or loses anything. An older `nedryd` does not understand the section, so update the host before you write it.
+- After updating the hub, open Nedry once on each device with notifications. Until then, they may say "There is something new" instead of which host asks.
 
 ## 0.3.1 (2026-12-29)
 

@@ -34,7 +34,7 @@ export async function settingsNow() {
   if (!answer.ok) throw new Error(String(answer.status));
   return JSON.parse(new DOMParser().parseFromString(await answer.text(), 'text/html').getElementById('data').textContent);
 }
-export const post = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : '' });
+export const post = (path, body, headers = {}) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : '' });
 
 // The colour is the state, and the same on every page. Orange: waiting. Green: approved. Red: denied, or an answer that is
 // not valid. Black: the command failed. White: expired. What was cancelled or removed is grey.

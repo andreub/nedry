@@ -1,6 +1,6 @@
 // Every request, live.
 import { T, spanish } from './texts.js';
-import { refreshPush } from './settings.js';
+import { refreshPush, tidyNotifications } from './settings.js';
 import { TONE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
@@ -49,7 +49,11 @@ export async function homePage(app, data) {
   const first = data.passkeys.length ? [] : [section(T.firstVisit, el('p', {}, T.createWhy), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/passkey' }, T.create)))];
   first[0]?.classList.add('first');
   app.replaceChildren(bar(heading), ...first, waiting, status, old);
+  let asked;
   const show = ({ items, joining, history }) => {
+    const pending = items.filter((i) => i.phase === 'pending').map((i) => i.id).join();
+    if (pending !== asked) tidyNotifications();
+    asked = pending;
     const now = [...joining.map(joinCard), ...items.filter(waits).map(row)];
     const ended = items.filter((i) => !waits(i)).map((i) => [i.created_at, row(i)]);
     const before = [...ended, ...history.map((e) => [e.at, eventRow(e)])].sort((a, b) => b[0] - a[0]).slice(0, 30).map(([, node]) => node);
