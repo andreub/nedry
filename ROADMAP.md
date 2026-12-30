@@ -40,7 +40,7 @@ All the daily work with Git and GitHub, without credentials in the hands of the 
 4. **Create a repository**, with approval: its owner, name and whether it is public are on the page. Then it can be read and pushed to by the same rules.
 5. **Nedry creates the key of each repository**, so nobody makes them by hand.
 
-**To decide first**: which credential creates the repositories. Reading and pushing go over SSH with one key per repository, and SSH to GitHub is post-quantum.
+**To decide first**: which credential creates the repositories. Reading and pushing go over SSH with keys that open only one repository, one to read and another one to write, for each requester. SSH to GitHub is post-quantum.
 
 | | Creates repositories | Adds their keys | If somebody steals it |
 |---|---|---|---|
