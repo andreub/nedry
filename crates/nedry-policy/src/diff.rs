@@ -147,9 +147,7 @@ mod tests {
             let data: serde_json::Value = serde_json::from_str(data).unwrap();
             let policy = |v: &serde_json::Value| Policy::parse(v["policy"].as_str().unwrap()).unwrap();
             let accounts = |v: &serde_json::Value| -> BTreeMap<String, String> {
-                let file: BTreeMap<String, BTreeMap<String, String>> =
-                    serde_saphyr::from_str(v["requesters"].as_str().unwrap()).unwrap();
-                file.into_iter().map(|(name, one)| (name, one["user"].clone())).collect()
+                policy(v).requesters.unwrap().into_iter().map(|(name, one)| (name, one.user)).collect()
             };
             let scenarios = data["scenarios"].as_array().unwrap();
             assert_eq!(scenarios.len(), 3);
