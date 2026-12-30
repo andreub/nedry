@@ -327,7 +327,8 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 /// `sh -c`, a script that is not attached, or a path that starts there. A wrong yes is one more warning; a wrong no still
 /// leaves the folder in the details.
 fn reads_folder(text: &str) -> bool {
-    text.lines().any(|line| {
+    // A line that goes on in the next one is one line.
+    text.replace("\\\n", " ").lines().any(|line| {
         let (mut docker, mut python, mut shell) = (false, false, false);
         words(line).any(|word| {
             let name = base_name(word);
@@ -360,11 +361,7 @@ pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
         .files
         .iter()
         .filter_map(|f| unb64(&f.content))
-        .map(|bytes| {
-            let text = String::from_utf8_lossy(&bytes).into_owned();
-            // `#!/bin/bash` does not run any other script.
-            if text.starts_with("#!") { text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_owned()) } else { text }
-        })
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .collect::<Vec<_>>()
         .join("\n");
     let in_scripts: BTreeSet<&str> = words(&scripts).collect();
@@ -671,6 +668,9 @@ mod tests {
             "sh -c . settings",
             "env python3 deploy.py",
             "echo 1\nsource lib.sh",
+            "python3 \\\n  -m app",
+            "#!/usr/bin/env -S bash ./install.sh\necho hello",
+            "#!/usr/bin/make -f",
             "bash -c . ./settings",
         ] {
             assert!(reads_folder(reads), "{reads}");
@@ -683,7 +683,8 @@ mod tests {
             "sh -c echo hello",
             "bash -eu /usr/lib/x.sh",
             "python3 /usr/lib/x.py",
-            "bash\nset -eu",
+            "#!/bin/bash\nset -eu",
+            "#!/usr/bin/env python3\nprint(1)",
         ] {
             assert!(!reads_folder(not), "{not}");
         }
@@ -708,7 +709,7 @@ mod tests {
             ask(&["bash", "{a.sh}"], "#!/bin/bash\ncp install.sh /srv\n"),
         ];
         let found: Vec<bool> = red.iter().map(|a| flags(a, Some(me)).contains(&named)).collect();
-        let copy = flags(&ask(&["bash", "{a.sh}"], "#!/bin/bash\necho hello\n"), Some(me));
+        let copy = flags(&ask(&["bash", "{a.sh}"], "echo hello\n"), Some(me));
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(found, [true; 3]);
         assert_eq!(copy, BTreeSet::from(["mutable-folder".to_owned()]));

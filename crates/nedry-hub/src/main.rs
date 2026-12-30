@@ -225,7 +225,11 @@ impl Hub {
         let mut old: Vec<String> =
             lock(&self.requests).iter().filter(|(_, e)| !e.phase().is_final()).map(|(id, _)| id.clone()).collect();
         tokio::spawn(async move {
-            while !old.is_empty() {
+            // The host says the end again until this hub has it. An older host does not, so a day is enough.
+            for hour in 1..=24 {
+                if old.is_empty() {
+                    return;
+                }
                 tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
                 let requests = lock(&hub.requests);
                 old.retain(|id| {
@@ -233,7 +237,7 @@ impl Hub {
                         return false;
                     };
                     let connected = lock(&hub.streams).get(&entry.host).is_some_and(|s| !s.is_closed());
-                    if !connected {
+                    if !connected || hour == 24 {
                         hub.set(id, entry, Phase::Lost, None);
                     }
                     connected

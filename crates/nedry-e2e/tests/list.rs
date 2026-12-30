@@ -312,3 +312,29 @@ fn a_request_from_the_disk_waits_again_with_its_passkeys() {
     w.approve(&asked.id);
     assert_eq!(asked.end().stdout, "still here\n");
 }
+
+/// As when the command is the one that updates the hub.
+#[test]
+fn a_command_that_ends_without_the_hub_is_not_running_for_ever() {
+    let mut w = world();
+    let asked = w.ask("host-a", &["--", "sleep", "2"]);
+    let phase = |w: &World| -> String {
+        let (_, body) = w.call(None, "GET", &format!("/api/v1/requests/{}", asked.id), b"");
+        serde_json::from_slice::<serde_json::Value>(&body).map_or(String::new(), |v| v["phase"].as_str().unwrap_or("").into())
+    };
+    let until = |w: &World, wanted: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while phase(w) != wanted {
+            assert!(std::time::Instant::now() < deadline, "{} and not {wanted}", phase(w));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    w.approve(&asked.id);
+    until(&w, "running");
+    std::thread::sleep(Duration::from_millis(200));
+    w.stop_hub();
+    std::thread::sleep(Duration::from_millis(2500));
+    w.start_hub();
+    until(&w, "succeeded");
+    assert_eq!(asked.end().code, 0);
+}
