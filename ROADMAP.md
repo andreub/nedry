@@ -40,7 +40,16 @@ All the daily work with Git and GitHub, without credentials in the hands of the 
 4. **Create a repository**, with approval: its owner, name and whether it is public are on the page. Then it can be read and pushed to by the same rules.
 5. **Nedry creates the key of each repository**, so nobody makes them by hand.
 
-To decide first: creating repositories and keys needs a credential that can do more than one repository, and it is the most valuable one that Nedry would keep.
+**To decide first**: which credential creates the repositories. Reading and pushing go over SSH with one key per repository, and SSH to GitHub is post-quantum.
+
+| | Creates repositories | Adds their keys | If somebody steals it |
+|---|---|---|---|
+| **A GitHub App of the owner, only for selected repositories** (proposed) | Yes. GitHub gives it access to the ones that it creates | Yes, only there | They can delete or publish those repositories, and create more. The others are safe |
+| A token that can only create | Yes | No, by hand on GitHub | They can create repositories |
+| A token for the whole account | Yes | Yes | They can delete or publish everything |
+
+- The API of GitHub does not accept post-quantum TLS (tested on 2026-12-30), and there is no other way to create a repository. What goes over it is short-lived tokens, names and public keys; never code, nor the private key of the app.
+- To try before building it: that an app can create a repository in a personal account and add a key to it.
 
 **Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
 
