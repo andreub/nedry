@@ -19,7 +19,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 1. ✅ An update of a host waits until its answer has reached the host that asked.
 2. ✅ A new policy that gives more permissions has to be held to approve it.
 
-**Done when** the hub and a `nedryd` are updated to it with an approval from the phone, asked from another host. It is the first real use of what [0.4.0](CHANGELOG.md) brought.
+**Done when** the owner's servers run it, updated by hand from 0.3.1. The update from the phone that [0.4.0](CHANGELOG.md) brought is used for the first time with the version after this one.
 
 ## After that: 0.5.0
 

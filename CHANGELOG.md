@@ -2,7 +2,7 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
-## 0.4.1 (not published yet)
+## 0.4.1 (2026-12-30)
 
 - **An update of a host never loses its own answer** when another host asked for it and the hub is slow: it waits until the hub has it, for up to a minute. `sudo nedry status` says how many are left.
 - **A new policy that gives more permissions has to be held to approve it**, like a command as root, or as each device chose in the settings. One that only takes permissions away still needs one tap.
