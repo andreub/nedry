@@ -101,10 +101,19 @@ impl Outbox {
         }
     }
 
-    /// It ended long ago, or it ended and nobody waits for it: the rest is not worth keeping, sent or not.
+    fn closed(&self) -> bool {
+        lock(&self.state).gone
+    }
+
+    /// It ended long ago: the rest is not worth keeping, sent or not.
+    fn expired(&self, patience: Duration) -> bool {
+        lock(&self.state).over.is_some_and(|since| since.elapsed() > patience)
+    }
+
+    /// It ended, and nobody waits for it or it was long ago.
     fn given_up(&self, patience: Duration) -> bool {
-        let state = lock(&self.state);
-        state.over.is_some_and(|since| state.gone || since.elapsed() > patience)
+        let over = lock(&self.state).over.is_some();
+        self.expired(patience) || (over && self.closed())
     }
 
     pub fn when_gone(&self, tell: Sender<Answer>) {
@@ -216,7 +225,13 @@ impl Daemon {
                 .map_err(Error::other)
                 .and_then(|body| self.hub.post_on(&mut slot, &path(id, "/events"), &body));
             match answer {
-                Ok(200) => sent = sent.saturating_add(count),
+                Ok(200) => {
+                    sent = sent.saturating_add(count);
+                    // It is closed: one more, so that the hub says so and frees its place at once.
+                    if outbox.closed() && !outbox.expired(PATIENCE) {
+                        continue;
+                    }
+                }
                 // It does not have the ones before: it has just started.
                 Ok(409) => sent = 0,
                 // Nobody waits for it, or the hub does not let it go back.
