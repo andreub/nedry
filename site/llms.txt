@@ -24,6 +24,7 @@ If you run as a requester on a host that already has Nedry, you do not need this
 - [README](https://raw.githubusercontent.com/andreub/nedry/main/README.md): "Run a hub" and "Install on a host" have every step, and "Try it with your phone" is a demo that installs nothing
 - [Compose file of the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/compose.yaml): the hub and its own Tailscale node
 - [Configuration of the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/hub.yaml): ready to copy, with the ID of the phone to fill in
+- [Script to update the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/nedry-hub-update) and [its settings](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/nedry-hub-update.conf): so that an approved request can change its version
 - [Policy of a host](https://raw.githubusercontent.com/andreub/nedry/main/examples/host/policy.yaml): ready to copy, with the requesters (which Unix user is behind each name)
 
 ## Reference

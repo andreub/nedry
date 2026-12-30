@@ -2,7 +2,7 @@
 
 <img src="assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="160">
 
-Status: **prototype in progress, nothing installed** (2026-12-28). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
+Status: **in use, not audited** (0.4.0, 2026-12-30). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
 
 Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
 will run, on their phone, and approves it with their face, fingerprint or PIN; only then does the machine run it. One hub serves any number of machines.
@@ -446,7 +446,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 # policy.yaml on host-b
   - id: updates-from-a
     who: bot
-    from: host-a              # without "from", only requesters on this host
+    from: host-a              # the --name of that host. Without "from", only requesters on this host
     can: any
     run_as: [root]
     approval: required
@@ -862,7 +862,7 @@ admin:
 - **Permissions and credentials belong to the requester**, not to the host ([below](#requester-identity)).
 - The first matching rule applies. In v1, `can` accepts `any` (commands), `git-read`, `git-push`, `ssh`, `api-read` and `api-write`, each from the phase that builds it. `approval: never` is only valid
   for `git-read` and `api-read`. A file with anything else, or with unknown fields, is rejected as a whole and `nedryd` refuses every request.
-- `nedry policy` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them. (The first one does not exist yet.)
+- `nedry whoami` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them.
 - What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
 - Later, `can` accepts **named actions** (`restart-service`, `deploy`) with validated parameters. Granular permissions only mean something with named actions:
   whoever may approve `any` can grant full root.

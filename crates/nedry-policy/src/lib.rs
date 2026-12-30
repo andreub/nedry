@@ -198,7 +198,9 @@ pub fn requesters_of(policy: &str, requesters: &str, passwd: &str) -> Result<BTr
         }
         (Some(section), true) => check_requesters(section, passwd).map_err(|e| format!("policy.yaml: requesters: {e}")),
         (None, false) => parse_requesters(requesters, passwd).map_err(|e| format!("requesters.yaml: {e}")),
-        (None, true) => Err("nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml".into()),
+        (None, true) => Err("nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml. \
+             If only other hosts ask here, write `requesters: {}`"
+            .into()),
     }
 }
 
@@ -504,7 +506,8 @@ mod tests {
         // Nobody, unless the section says so.
         assert_eq!(
             requesters_of(two, "", passwd).unwrap_err(),
-            "nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml"
+            "nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml. \
+             If only other hosts ask here, write `requesters: {}`"
         );
         assert!(requesters_of("version: 1\nrequesters: {}\nrules: []\n", "", passwd).unwrap().is_empty());
         // A file with only spaces is not a missing one.

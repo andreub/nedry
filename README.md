@@ -113,35 +113,47 @@ git clone https://github.com/andreub/nedry && cd nedry/examples/hub
 mkdir data && sudo chown 65532 data
 docker compose up -d tailscale
 docker compose exec tailscale tailscale up --hostname=nedry --accept-dns=false   # prints a link: open it and allow the node
-docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # the ID of your phone goes in hub.yaml, in viewers
+docker compose exec tailscale tailscale status --json | grep -E '"(ID|HostName)":'  # each device has its ID above its name
+nano hub.yaml                 # the ID of your phone goes in viewers
 docker compose up -d
 ```
 
-The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration. Your tailnet must let the hosts reach it on port 443.
+The address of the hub is `https://nedry.YOUR-TAILNET.ts.net`, and it is the `--hub` of every host. The name must never change, because passkeys are bound to it. The first page takes up to a minute, while the certificate arrives. [`hub.yaml`](examples/hub/hub.yaml) and [`compose.yaml`](examples/hub/compose.yaml) are the whole configuration; after a change in `hub.yaml`, `docker compose restart hub`. Every host has to be in the same tailnet ([install Tailscale](https://tailscale.com/download/linux) on it, also on the machine of the hub if it is a host), and your tailnet must let them reach the hub on port 443.
 
-**To update the hub from the phone** (0.4.0), its machine has to be a host too ([below](#install-on-a-host)). Install the script once:
+**To update the hub from the phone** (0.4.0), its machine has to be a host too ([below](#install-on-a-host)). The [script](examples/hub/nedry-hub-update) and its [settings](examples/hub/nedry-hub-update.conf) are in the same folder, `examples/hub`. Install them once:
 
 ```bash
 sudo install -m 755 nedry-hub-update /usr/local/sbin/
 sudo install -m 600 nedry-hub-update.conf /etc/ && sudo nano /etc/nedry-hub-update.conf   # the folder of compose.yaml
 ```
 
-Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is: the notes of each release have both commands ready to copy. The version stays in `.env`, which wins over `compose.yaml`.
+Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is: the notes of each release have both commands ready to copy. The version stays in `.env`, as `NEDRY_HUB_IMAGE`, which wins over `compose.yaml`. Going back takes up to about four minutes. The output of the command says how it ended; if neither version works, repair it on that machine: `docker compose logs hub`.
 
 ## Install on a host
 
-It needs systemd, a C library as new as the one of Debian 13, and the hub running. Use a folder that no other user can write to, because root is going to run that file:
+It needs systemd, a C library as new as the one of Debian 13, Tailscale, Docker to get the program (or build it elsewhere and copy it), and the hub running. Use a folder that no other user can write to, because root is going to run that file:
 
 ```bash
 id=$(docker create ghcr.io/andreub/nedry-host:0.4.0 x)
 docker cp "$id":/nedry . && docker cp "$id":/my-host . && docker rm "$id"
-nano my-host/*.yaml           # what may be asked, and by whom: read the policy and change it
-id bot                        # the user of the requesters must exist already
+nano my-host/policy.yaml      # who may ask, and what for: read it and change it
+id bot                        # that user must exist already: sudo useradd --create-home --shell /bin/bash bot
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
 
+`--name` is how the hub and the other hosts will know this one, and `--hub` is the name of the hub, without `https://`.
+
 The installer shows a QR code: scan it with your phone and add the host with your passkey. The first time, the page helps you to create it; the same one is good for every host. To show the code again: `sudo nedry approver add admin`. Once it is added, that says so and changes nothing; for a second, different passkey: `sudo nedry approver add admin --another`. The settings show where nobody can approve, and there you can change the passkey on every host, or remove a host.
+
+`sudo nedry verify` changes nothing, and you can run it as often as you want. It ends with an error if a line starts with `FAIL`. The usual ones:
+
+| It says | What to do |
+|---|---|
+| the hub has not accepted this host | `sudo nedry approver add admin`, scan the code and add it from the phone |
+| no passkey yet | The same: that also makes this host trust your passkey |
+| the user of a requester is in `docker`, or has `sudo` without a password | It is root without asking. Take it out (`sudo gpasswd -d bot docker`) and close its sessions |
+| the policy is not valid | It says the line. Until then, this host refuses everything |
 
 **To check that an image is the one that this repository made**, before you use it, with the [GitHub CLI](https://cli.github.com) signed in. It works for `nedry-hub` too:
 
@@ -185,12 +197,14 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 ```yaml
   - id: bot-from-host-a
     who: bot
-    from: host-a          # the other host, as the hub knows it
+    from: host-a          # the --name of the other host
     can: any
     run_as: [root]
     approval: required
     approvers: [admin]
 ```
+
+`bot` is a requester of `host-a`: it needs no user here, and it does not go in the `requesters` of this host. If nobody on this host may ask, write `requesters: {}`; without that line the policy is not valid.
 
 Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. The phone shows both names, and the output comes back. The hub and both hosts need 0.4.0.
 
