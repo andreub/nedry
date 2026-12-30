@@ -373,7 +373,7 @@ nedry ssh backup-host -- systemctl status restic
 
 ### How a push works
 
-The policy, the write key, the two units that look (`crates/nedry/src/look.rs`) and the step that sends are built; what joins them, the signed request and the page are not. What is decided, so that what is approved is exactly what reaches GitHub:
+The policy, the write key, the two units that look (`crates/nedry/src/look.rs`), the signed request with its check, and the step that sends are built; what joins them, the hub and the page are not. What is decided, so that what is approved is exactly what reaches GitHub:
 
 1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. `nedry push` makes it; later the helper of `git push` does the same.
 2. **The policy first.** The repository and the branch have to match a `git-push` rule, and the requester needs a `git-read` rule for the same repository. A pattern is a whole name, or a start followed by `*`. Tags and deletions are refused in the first version.

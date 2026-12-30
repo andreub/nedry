@@ -6,45 +6,15 @@ use std::io::{BufRead, Error, Read, Result, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use nedry_core::{Branch, Commit};
-use serde::{Deserialize, Serialize};
+use nedry_core::{Branch, ChangedFile, Commit, Look, NewCommit};
 
 const GIT: &str = "/usr/bin/git";
 /// How many of them the page gets. It also gets how many there are.
 const MAX_COMMITS: usize = 200;
 const MAX_FILES: usize = 1000;
 const MAX_TEXT: usize = 300;
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct Look {
-    /// The new commits, the last one first.
-    pub commits: Vec<NewCommit>,
-    pub commits_total: usize,
-    /// What changes from the old commit to the new one.
-    pub files: Vec<File>,
-    pub files_total: usize,
-    /// It only adds commits after the old one. Otherwise the branch loses some, or it cannot be proved that it does not.
-    pub advances: bool,
-    /// A commit comes after another one that is not in the pack, for example in a merge. GitHub has it, or refuses the push.
-    pub older_missing: bool,
-    /// It changes what GitHub runs with the secrets of the repository. Counted over every file, not only the ones above.
-    pub workflows: bool,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct NewCommit {
-    pub id: Commit,
-    /// Whoever wrote the commit chose this name and this text.
-    pub author: String,
-    pub subject: String,
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub struct File {
-    /// `A` new, `M` changed, `D` deleted, `T` of another kind, such as a link.
-    pub change: char,
-    pub path: String,
-}
+/// For each of the two lists. All of it has to fit in the request.
+const MAX_LIST_BYTES: usize = 100 * 1024;
 
 /// How the branch is at GitHub.
 #[derive(Debug, PartialEq)]
@@ -238,6 +208,8 @@ pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pa
             _ => Err(Error::other("Git answered something else")),
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut room = MAX_LIST_BYTES;
+    let commits = commits.into_iter().take_while(|c| fits(&mut room, c.author.len().saturating_add(c.subject.len()))).collect();
     let advances = match old {
         Some(old) => run(git(repo).args(["merge-base", "--is-ancestor", old, new]))?.status.success(),
         None => true,
@@ -255,16 +227,25 @@ pub fn look(repo: &Path, old: Option<(&Commit, &mut dyn Read)>, new: &Commit, pa
         _ => Err(Error::other("Git answered something else")),
     });
     let (mut files, mut files_total, mut workflows) = (Vec::new(), 0usize, false);
+    let (mut room, mut whole) = (MAX_LIST_BYTES, true);
     for file in all {
         let (change, path) = file?;
         files_total = files_total.saturating_add(1);
         // GitHub only looks there, with these letters. More than that is a warning too many, and never one too few.
         workflows |= path.to_lowercase().starts_with(".github/");
-        if files.len() < MAX_FILES {
-            files.push(File { change, path: path.clone() });
+        // The first one that does not fit ends the list: it never has a hole.
+        whole = whole && files.len() < MAX_FILES && fits(&mut room, path.len());
+        if whole {
+            files.push(ChangedFile { change, path: path.clone() });
         }
     }
     Ok(Look { commits, commits_total, files, files_total, advances, older_missing, workflows })
+}
+
+fn fits(room: &mut usize, bytes: usize) -> bool {
+    let left = room.checked_sub(bytes);
+    *room = left.unwrap_or(0);
+    left.is_some()
 }
 
 /// Tells Git where its history ends: at the commits whose parents are not here. Fewer parents never make one commit look like it
@@ -500,5 +481,10 @@ mod tests {
         let red = d.look(Some(&d.commit("one")), &d.commit("red"), &d.pack("red ^one"), LIMIT).unwrap();
         assert_eq!(red.commits.first().unwrap().subject, "red [31m");
         assert!(red.files.is_empty());
+
+        // Long names: the list ends, and the number stays.
+        d.sh("git checkout -q one; n=$(printf 'n%.0s' $(seq 200)); mkdir -p $n/$n; for i in $(seq 400); do : > $n/$n/$i; done; mkdir -p .github; echo > .github/z; git add n* .github; git commit -qm names; git tag names");
+        let found = d.look(Some(&d.commit("one")), &d.commit("names"), &d.pack("names ^one"), LIMIT).unwrap();
+        assert!(found.files.len() < 300 && found.files_total == 401 && found.workflows, "{}", found.files.len());
     }
 }

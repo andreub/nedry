@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
     APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, Endorsement, FORGET_CONTEXT, HostRemoval, NewPasskey, ORDER_SECONDS,
-    PAIR_CONTEXT, POLICY_CONTEXT, PendingPolicy, PendingRequest, PolicyChange, REMOVE_HOST_CONTEXT, Removal, Request,
-    TRUST_CONTEXT, challenge, sha256, unb64,
+    PAIR_CONTEXT, POLICY_CONTEXT, PUSH_CONTEXT, PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push,
+    REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge, hex, sha256, unb64,
 };
 use serde::Deserialize;
 
@@ -133,6 +133,51 @@ pub fn authorize_policy(
     Ok(AuthorizedPolicy { change: pending.into_change(), by })
 }
 
+/// A push that somebody approved, with the pack that was signed. Only this crate can create it.
+#[derive(Debug)]
+pub struct AuthorizedPush {
+    push: Push,
+    pack: Vec<u8>,
+    by: String,
+}
+
+impl AuthorizedPush {
+    pub fn push(&self) -> &Push {
+        &self.push
+    }
+    pub fn pack(&self) -> &[u8] {
+        &self.pack
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+/// `pack` is what will be sent: it has to be the one of the request.
+pub fn authorize_push(
+    pending: PendingPush,
+    pack: Vec<u8>,
+    answer: &Assertion,
+    site: &Site,
+    pinned: &[PinnedKey],
+    approvers: &[String],
+    now: u64,
+) -> Result<AuthorizedPush, Reject> {
+    if now >= pending.push().expires_at {
+        return Err(Reject::Expired);
+    }
+    if hex(&sha256(&[&pack])) != pending.push().pack_sha256 {
+        return Err(Reject::Outdated);
+    }
+    let key = pinned.iter().find(|k| k.credential_id == answer.credential_id).ok_or(Reject::UnknownCredential)?;
+    if !approvers.contains(&key.approver) {
+        return Err(Reject::ApproverNotAllowed);
+    }
+    verify(PUSH_CONTEXT, pending.bytes(), answer, site, key)?;
+    let by = format!("signature:{}:{}", key.approver, key.credential_id);
+    Ok(AuthorizedPush { push: pending.into_push(), pack, by })
+}
+
 /// Checks both signatures over `bytes`, made by the same passkey.
 fn verify(context: &[u8], bytes: &[u8], answer: &Assertion, site: &Site, key: &PinnedKey) -> Result<(), Reject> {
     let client_data = unb64(&answer.client_data).ok_or(Reject::ClientData)?;
@@ -217,7 +262,7 @@ fn self_signed(context: &[u8], bytes: &[u8], answer: &NewPasskey, approver: &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nedry_core::{Ask, HostFacts, Requester, Step, build};
+    use nedry_core::{Ask, Branch, Commit, HostFacts, Look, PushFacts, Requester, Step, build};
     use nedry_testkey::{Forge, SoftKey};
 
     const ORIGIN: &str = "https://nedry.example.com";
@@ -404,6 +449,62 @@ mod tests {
         // And the other way round: the signature of a policy does not approve a command.
         let as_policy = |a: &mut Assertion, p: &PendingRequest| *a = key.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
         assert_eq!(altered(as_policy, std::slice::from_ref(&admin), &key, &["admin".into()]), Reject::ClientData);
+    }
+
+    #[test]
+    fn a_push_is_approved_for_one_pack_and_one_branch_and_nothing_else() {
+        let key = SoftKey::new();
+        let site = Site { origin: ORIGIN, rp_id: RP };
+        let pinned = [pin(&key, "admin")];
+        let commit = |c: &str| Commit::try_from(c.repeat(40)).unwrap();
+        let push = |branch: &str| {
+            let look = Look {
+                commits: vec![],
+                commits_total: 1,
+                files: vec![],
+                files_total: 0,
+                advances: true,
+                older_missing: false,
+                workflows: false,
+            };
+            let facts = PushFacts {
+                host: "host-a".into(),
+                requester: Requester::local(1000, "bot".into()),
+                repo: "github:example/web".parse().unwrap(),
+                branch: Branch::try_from(branch.to_owned()).unwrap(),
+                old: Some(commit("1")),
+                new: commit("2"),
+                look,
+                reason: "why".into(),
+                rule: "r".into(),
+                now: 1000,
+            };
+            PendingPush::new(facts, b"PACK").unwrap()
+        };
+        let sign = |p: &PendingPush| key.prove(PUSH_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
+        let try_it = |pack: &[u8], who: &str, now: u64, make: &dyn Fn(&PendingPush) -> Assertion| {
+            let p = push("bot/x");
+            let answer = make(&p);
+            authorize_push(p, pack.to_vec(), &answer, &site, &pinned, &[who.to_owned()], now)
+        };
+        let done = try_it(b"PACK", "admin", 1299, &sign).unwrap();
+        assert_eq!((done.push().branch.as_str(), done.pack()), ("bot/x", &b"PACK"[..]));
+        assert_eq!(done.by(), format!("signature:admin:{}", key.id));
+
+        let refused =
+            |pack: &[u8], who: &str, now, make: &dyn Fn(&PendingPush) -> Assertion| try_it(pack, who, now, make).unwrap_err();
+        assert_eq!(refused(b"PACK", "admin", 1300, &sign), Reject::Expired);
+        assert_eq!(refused(b"PACk", "admin", 1001, &sign), Reject::Outdated);
+        assert_eq!(refused(b"PACK", "other", 1001, &sign), Reject::ApproverNotAllowed);
+        assert_eq!(refused(b"PACK", "admin", 1001, &|_| sign(&push("main"))), Reject::ClientData);
+        // The signature of a command or of a policy over the same bytes, and half of it.
+        assert_eq!(refused(b"PACK", "admin", 1001, &|p| key.sign(p.bytes(), ORIGIN, RP, &Forge::default())), Reject::ClientData);
+        let as_policy = |p: &PendingPush| key.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
+        assert_eq!(refused(b"PACK", "admin", 1001, &as_policy), Reject::ClientData);
+        assert_eq!(refused(b"PACK", "admin", 1001, &|p| Assertion { mldsa65: as_policy(p).mldsa65, ..sign(p) }), Reject::MlDsa65);
+        // And the other way round.
+        let as_push = |a: &mut Assertion, p: &PendingRequest| *a = key.prove(PUSH_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
+        assert_eq!(altered(as_push, &pinned, &key, &["admin".into()]), Reject::ClientData);
     }
 
     #[test]

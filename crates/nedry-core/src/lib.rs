@@ -15,6 +15,8 @@ pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
 pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
+/// A push to a repository.
+pub const PUSH_CONTEXT: &[u8] = b"nedry/v1/push";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
@@ -81,6 +83,10 @@ pub fn code(request_bytes: &[u8]) -> String {
 /// The same for a new policy.
 pub fn policy_code(change_bytes: &[u8]) -> String {
     code_in(POLICY_CONTEXT, change_bytes)
+}
+
+pub fn push_code(push_bytes: &[u8]) -> String {
+    code_in(PUSH_CONTEXT, push_bytes)
 }
 
 fn code_in(context: &[u8], bytes: &[u8]) -> String {
@@ -450,6 +456,124 @@ pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
         return Err("the request is too long".into());
     }
     Ok(PendingRequest { request, bytes })
+}
+
+/// What a push brings, as the host sees it in the pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look {
+    /// The new commits, the last one first.
+    pub commits: Vec<NewCommit>,
+    pub commits_total: usize,
+    /// What changes from the old commit to the new one.
+    pub files: Vec<ChangedFile>,
+    pub files_total: usize,
+    /// It only adds commits after the old one. Otherwise the branch loses some, or it cannot be proved that it does not.
+    pub advances: bool,
+    /// A commit comes after another one that is not in the pack, for example in a merge. GitHub has it, or refuses the push.
+    pub older_missing: bool,
+    /// It changes what GitHub runs with the secrets of the repository. Counted over every file, not only the ones above.
+    pub workflows: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewCommit {
+    pub id: Commit,
+    /// Whoever wrote the commit chose this name and this text.
+    pub author: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedFile {
+    /// `A` new, `M` changed, `D` deleted, `T` of another kind, such as a link.
+    pub change: char,
+    pub path: String,
+}
+
+/// What the approver of a push signs. The host makes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Push {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    pub branch: Branch,
+    /// Where the branch has to be when it is pushed. `None`: it does not exist yet.
+    pub old: Option<Commit>,
+    pub new: Commit,
+    /// Exactly these bytes are sent.
+    pub pack_sha256: String,
+    pub pack_bytes: u64,
+    pub look: Look,
+    pub reason: String,
+    pub rule: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// What the host knows about a push before it asks.
+pub struct PushFacts {
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    pub branch: Branch,
+    pub old: Option<Commit>,
+    pub new: Commit,
+    pub look: Look,
+    pub reason: String,
+    pub rule: String,
+    pub now: u64,
+}
+
+/// Like [`PendingRequest`]: not `Clone`, and consumed by its only answer.
+#[derive(Debug)]
+pub struct PendingPush {
+    push: Push,
+    bytes: Vec<u8>,
+}
+
+impl PendingPush {
+    pub fn new(facts: PushFacts, pack: &[u8]) -> Result<PendingPush, String> {
+        if facts.reason.chars().count() > MAX_REASON_CHARS {
+            return Err("the reason is too long".into());
+        }
+        let push = Push {
+            v: 1,
+            id: random_id().ok_or("no randomness available")?,
+            host: facts.host,
+            requester: facts.requester,
+            repo: facts.repo,
+            branch: facts.branch,
+            old: facts.old,
+            new: facts.new,
+            pack_sha256: hex(&sha256(&[pack])),
+            pack_bytes: u64::try_from(pack.len()).map_err(|e| e.to_string())?,
+            look: facts.look,
+            reason: facts.reason,
+            rule: facts.rule,
+            created_at: facts.now,
+            expires_at: facts.now.saturating_add(REQUEST_SECONDS),
+        };
+        let bytes = serde_json::to_vec(&push).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err("the push is too long to be reviewed".into());
+        }
+        Ok(PendingPush { push, bytes })
+    }
+    pub fn push(&self) -> &Push {
+        &self.push
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_push(self) -> Push {
+        self.push
+    }
 }
 
 /// A new policy for one host. The host makes it, from its own active policy, and it is what the approver signs.

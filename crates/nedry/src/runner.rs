@@ -16,13 +16,13 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use nedry_approval::AuthorizedRequest;
-use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, PATH_DIRS, Request, Step, unb64};
+use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, Look, PATH_DIRS, Request, Step, unb64};
 use nedry_policy::{Account, AllowedRead};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::config::{self, GitHub, Runner};
 use crate::git;
-use crate::look::{self, Look, Theirs};
+use crate::look::{self, Theirs};
 
 pub const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// Same code as a shell gives for a killed program.
