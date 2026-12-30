@@ -78,9 +78,11 @@ p code, li code { white-space: nowrap; }
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
   padding-top: 20px; padding-bottom: 20px;
 }
-.site-head nav { display: flex; gap: 24px; flex-wrap: wrap; }
+.site-head nav { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
 .site-head nav a { color: var(--soft); }
 .site-head nav a:hover { color: var(--text); }
+.github { display: grid; place-items: center; width: 44px; height: 44px; margin: -10px; }
+.github svg { width: 24px; height: 24px; fill: currentColor; }
 
 /* Hero */
 .hero { padding-top: 40px; padding-bottom: 88px; }
