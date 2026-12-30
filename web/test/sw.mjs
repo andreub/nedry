@@ -22,8 +22,8 @@ const self = {
   },
 };
 const fetch = async (path) => { const body = answers[path]; if (!body) throw new Error('offline'); return { ok: true, json: async () => body }; };
-const setTimeout = (f) => timers.push(f);
-vm.runInNewContext(readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8'), { self, fetch, setTimeout, caches: { open: async () => box }, Response, AbortSignal, Date });
+const setTimeout = (f) => { timers.push(f); return f; }, clearTimeout = (f) => { timers = timers.filter((t) => t !== f); };
+vm.runInNewContext(readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8'), { self, fetch, setTimeout, clearTimeout, caches: { open: async () => box }, Response, AbortSignal, Date });
 const event = async (name, more) => { shown = []; let work; on[name]({ waitUntil: (p) => { work = p; }, ...more }); await work; return shown; };
 /** What a push shows. Between parentheses, without a sound. */
 const push = () => event('push');
@@ -77,6 +77,10 @@ assert.deepEqual(await push(), ['(db asks for permission)']);
 assert.deepEqual(visible(), ['db asks for permission']);
 wait();
 assert.deepEqual(await push(), ['(Already handled)']);
+assert.deepEqual(visible(), ['Already handled']);
+// Another push right after: the time of the first one does not remove the second.
+assert.deepEqual(await push(), ['(Already handled)']);
+assert.equal(timers.length, 1);
 assert.deepEqual(visible(), ['Already handled']);
 // Another request arrives before that one is removed.
 wait(['3', 'web']);

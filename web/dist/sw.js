@@ -96,11 +96,14 @@ async function tidy() {
   await close('pending');
   await show('pending', text, false, true);
 }
+let closing;
 self.addEventListener('push', (e) => {
+  // The last push must not remove what this one shows.
+  clearTimeout(closing);
   const work = notify();
   e.waitUntil(work);
   // Later and outside of the event: a browser looks at its end if there is a notification. If the worker stops before, it stays, without a sound.
-  work.then((handled) => { if (handled) setTimeout(() => close('pending', HANDLED[0]).catch(() => {}), 3000); }, () => {});
+  work.then((handled) => { if (handled) closing = setTimeout(() => close('pending', HANDLED[0]).catch(() => {}), 3000); }, () => {});
 });
 self.addEventListener('message', (e) => { if (e.data === 'tidy') e.waitUntil(tidy().catch(() => {})); });
 // The notification does not know which request it is about, so the home page decides: /?next opens the only one waiting.
