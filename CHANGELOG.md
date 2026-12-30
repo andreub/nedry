@@ -6,7 +6,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
 
-## 0.4.0 (not published yet)
+## 0.4.0 (2026-12-30)
 
 ### New
 

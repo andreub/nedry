@@ -273,7 +273,7 @@ impl Daemon {
         }
     }
 
-    fn serve(&self, stream: UnixStream, who: &Requester) {
+    fn serve(self: &Arc<Self>, stream: UnixStream, who: &Requester) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let Ok(writer) = stream.try_clone() else { return };
@@ -329,13 +329,15 @@ impl Daemon {
         config::not_locked(&self.dir, Some(&who.name))?;
         config::not_locked(&self.dir, Some(&who.label()))?;
         // One of another host has no account here, and only the rules for that host.
-        if who.from.is_none() && config::requesters(&self.dir)?.get(&who.name).copied() != who.uid {
+        // Its list still has to be valid as a whole: with two of them, this host refuses everything.
+        let requesters = config::requesters(&self.dir)?;
+        if who.from.is_none() && requesters.get(&who.name).copied() != who.uid {
             return Err("this account is not that requester any more".into());
         }
         config::policy(&self.dir)
     }
 
-    fn handle(&self, stream: &UnixStream, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
+    fn handle(self: &Arc<Self>, stream: &UnixStream, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
         if let Ok(read) = serde_json::from_str(&line) {

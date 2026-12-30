@@ -31,9 +31,20 @@ works() {
   return 1
 }
 
+# If a file is not the one from before.
+changed() {
+  for file in $FILES; do
+    saved=$WORK/before/$(basename "$file")
+    if [ -f "$saved" ]; then cmp -s "$saved" "$file" || return 0; elif [ -e "$file" ]; then return 0; fi
+  done
+  return 1
+}
+
 undo() {
   trap '' INT TERM HUP
   trap - EXIT
+  # A restart for nothing would lose the output of the commands that run.
+  changed || no "$1"
   say "$1. Going back to $old"
   for file in $FILES; do
     saved=$WORK/before/$(basename "$file")
@@ -47,22 +58,40 @@ undo() {
   exit 3
 }
 
-finish() {
-  version=$1 old=$(says /usr/local/bin/nedry) waited=0 notify=
-  ! systemctl -q is-active nedry-notify || notify=yes
+# Until no approved command runs.
+idle() {
   while systemctl list-units --plain --no-legend --state=active,activating,deactivating 'nedry-*.service' | grep -qv '^nedry-notify\.service'; do
     [ "$waited" -lt 1000 ] || no "an approved command did not end"
     sleep 1
     waited=$((waited + 1))
   done
-  # The answer to whoever asked goes out before the restart, also to another host.
+  # The answer to whoever asked goes out before the restart. To another host it needs the hub, so a hub that is away has a
+  # minute to come back.
+  hub=0
+  until nedry status > /dev/null 2>&1 || [ "$hub" -ge 30 ]; do
+    sleep 2
+    hub=$((hub + 1))
+  done
   sleep 2
+}
+
+finish() {
+  version=$1 old=$(says /usr/local/bin/nedry) waited=0 notify=
+  [ -n "$old" ] || no "the installed program does not say its version"
+  ! systemctl -q is-active nedry-notify || notify=yes
+  idle
   rm -rf "$WORK/before"
   mkdir "$WORK/before"
   for file in $FILES; do [ ! -f "$file" ] || cp -p "$file" "$WORK/before/"; done
   trap 'undo "it was interrupted"' INT TERM HUP
   trap 'undo "something failed"' EXIT
-  "$WORK/new/nedry" install || undo "$version could not be installed"
+  tries=1
+  # The installer refuses, before it touches anything, if another approved command has just started.
+  until "$WORK/new/nedry" install; do
+    if changed || [ "$tries" -ge 5 ]; then undo "$version could not be installed"; fi
+    tries=$((tries + 1))
+    idle
+  done
   works "$version" || undo "nedryd $version does not work"
   trap - EXIT INT TERM HUP
   say "this host has Nedry $version"
@@ -75,6 +104,9 @@ if [ "$#" = 2 ] && [ "$1" = --finish ]; then finish "$2"; exit; fi
 echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.4.1 or 0.4.1@sha256:..."
 version=${1%%@*}
 command -v docker > /dev/null || no "it needs Docker to get the image. Without it, get the program by hand and run: sudo ./nedry install"
+# Until the other unit runs: two approved ones at once would prepare the same folder.
+exec 9> /run/nedry-update.lock
+flock -n 9 || no "another update is running"
 ! systemctl -q is-active "$UNIT" || no "another update is running"
 # Otherwise it would look as if the new one were the broken one.
 nedry status > /dev/null 2>&1 || no "nedry status shows a problem: solve it first"
@@ -87,9 +119,10 @@ rm -rf "$WORK/new"
 mkdir "$WORK/new"
 # Nothing of the image runs here in a container: it only carries the files.
 id=$(docker create "$image" x) || no "$image cannot be opened"
-docker cp -q "$id:/nedry" "$WORK/new/nedry" || { docker rm "$id" > /dev/null; no "there is no program in $image"; }
-[ ! -f /usr/local/bin/nedry-notify ] || docker cp -q "$id:/nedry-notify" "$WORK/new/nedry-notify" || { docker rm "$id" > /dev/null; no "there is no nedry-notify in $image"; }
-docker rm "$id" > /dev/null
+trap 'docker rm -f "$id" > /dev/null 2>&1' EXIT
+trap 'exit 2' INT TERM HUP
+docker cp -q "$id:/nedry" "$WORK/new/nedry" || no "there is no program in $image"
+[ ! -f /usr/local/bin/nedry-notify ] || docker cp -q "$id:/nedry-notify" "$WORK/new/nedry-notify" || no "there is no nedry-notify in $image"
 chown -R 0:0 "$WORK/new"
 said=$(says "$WORK/new/nedry") || said=
 [ "$said" = "$version" ] || no "that program does not start, or says that it is '$said'"
