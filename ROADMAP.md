@@ -28,7 +28,7 @@ On the servers of the owner since 2026-12-30: the hub and both hosts were update
 
 ## Next: 0.5.1
 
-Small things, written in [#45](https://github.com/andreub/nedry/pull/45): a notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)), and "There is more below" in very short windows.
+Small things, written in [#45](https://github.com/andreub/nedry/pull/45): a notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)), and "There is more below" in very short windows. Still to do: the page of the hub shows which version it has.
 
 ## Then: 0.6.0
 
