@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Permission, Requester, Step, label, valid_name, valid_user};
+use nedry_core::{Ask, Permission, Requester, Step, label, unb64, valid_name, valid_user};
 use serde::{Deserialize, Deserializer};
 
 mod diff;
@@ -279,11 +279,74 @@ pub fn refused_program(step: &Step) -> Option<String> {
     (INTERACTIVE.contains(&name) || shell_without_script).then(|| format!("{name} would open an uncontrolled root session"))
 }
 
+/// Programs that obey a file of the folder where they run, without naming it.
+const READS_FOLDER: [&str; 35] = [
+    "make",
+    "gmake",
+    "ninja",
+    "cmake",
+    "just",
+    "task",
+    "rake",
+    "bundle",
+    "composer",
+    "gradle",
+    "gradlew",
+    "mvn",
+    "cargo",
+    "go",
+    "npm",
+    "npx",
+    "yarn",
+    "pnpm",
+    "bun",
+    "pip",
+    "pip3",
+    "uv",
+    "tox",
+    "pytest",
+    "git",
+    "docker-compose",
+    "terraform",
+    "tofu",
+    "ansible",
+    "ansible-playbook",
+    "vagrant",
+    "helmfile",
+    "kustomize",
+    "direnv",
+    "mise",
+];
+
+/// Whether what runs depends on what is in its folder: one of those programs, also inside a script or behind `env` or
+/// `sh -c`, or a path that starts there. A wrong yes is one more warning; a wrong no still leaves the folder in the details.
+fn reads_folder(text: &str) -> bool {
+    let mut words =
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || "._/-+".contains(c))).filter(|w| !w.is_empty()).peekable();
+    let mut docker = false;
+    while let Some(word) = words.next() {
+        let name = base_name(word);
+        docker |= ["docker", "podman", "nerdctl"].contains(&name);
+        let python =
+            name.starts_with("python") && words.peek().is_some_and(|next| next.starts_with("-m") || next.starts_with("-c"));
+        if READS_FOLDER.contains(&name)
+            || python
+            || docker && ["compose", "build", "buildx"].contains(&word)
+            || word.starts_with("./")
+            || word.starts_with("../")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Warnings for the approver. They can be evaded: no flag never means "safe".
 /// `uid` is the account of the requester, if it has one here.
 pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let names: BTreeSet<String> = ask.files.iter().map(|f| format!("{{{}}}", f.name)).collect();
+    let scripts = ask.files.iter().filter_map(|f| unb64(&f.content)).any(|text| reads_folder(&String::from_utf8_lossy(&text)));
     for step in &ask.steps {
         let line = step.argv.join(" ");
         let program = step.argv.first().map_or("", |p| base_name(p));
@@ -302,7 +365,11 @@ pub fn flags(ask: &Ask, uid: Option<u32>) -> BTreeSet<String> {
         let guarded = ["nedry", "sudoers", "pam.d", "authorized_keys", "/etc/ssh", "/etc/passwd", "/etc/shadow", "nftables"];
         let user_tools = ["useradd", "usermod", "userdel", "passwd", "chpasswd", "gpasswd"];
         add("guardrail", user_tools.contains(&program) || guarded.iter().any(|g| line.contains(g)));
-        let paths = step.argv.iter().filter(|a| !names.contains(*a)).chain([&step.cwd]);
+        // Every command has a folder, and most of them read nothing there. In red each time, it would teach to ignore the red.
+        let folder = writable_by(Path::new(&step.cwd), uid);
+        let matters = folder && (scripts || reads_folder(&line));
+        add("mutable-folder", folder && !matters);
+        let paths = step.argv.iter().filter(|a| !names.contains(*a)).chain(matters.then_some(&step.cwd));
         let open: BTreeSet<_> = paths
             .map(|p| Path::new(&step.cwd).join(p))
             .filter(|p| writable_by(p, uid))
@@ -557,5 +624,32 @@ mod tests {
         let found = flags(&ask, Some(mine));
         assert!(found.contains("mutable-input") && found.contains(&format!("mutable-input:{}", path.display())), "{found:?}");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_a_warning_only_when_the_command_reads_it() {
+        for reads in [
+            "make install",
+            "/usr/bin/env FOO=1 make",
+            "docker compose up -d",
+            "docker --context x build .",
+            "npm ci",
+            "git pull",
+            "sh -c cd /srv && make",
+            "nice /usr/bin/terraform apply",
+            "python3 -m deploy",
+            "bash -c . ./settings",
+        ] {
+            assert!(reads_folder(reads), "{reads}");
+        }
+        for not in [
+            "nft delete rule inet x y handle 15",
+            "/usr/bin/id",
+            "docker restart web",
+            "systemctl restart makeup",
+            "python3 {a.py}",
+        ] {
+            assert!(!reads_folder(not), "{not}");
+        }
     }
 }

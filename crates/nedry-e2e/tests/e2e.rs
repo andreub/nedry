@@ -33,8 +33,7 @@ fn an_approved_command_runs_as_root_with_a_clean_environment() {
     assert_eq!(shown["host"], "host-a");
     assert_eq!(shown["requester"], serde_json::json!({ "name": "bot", "uid": 1002 }));
     assert_eq!(shown["reason"], "check");
-    let home = format!("mutable-input:{}", w.home(BOT).display());
-    assert_eq!(shown["flags"], serde_json::json!(["inline-shell", "mutable-input", home]));
+    assert_eq!(shown["flags"], serde_json::json!(["inline-shell", "mutable-folder"]));
     w.approve(&asked.id);
     let id = asked.id.clone();
     let end = asked.end();

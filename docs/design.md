@@ -200,7 +200,7 @@ How it is achieved:
 - **Connections are opened in advance.** Each `nedryd` keeps two to the hub: a stream that receives decisions, and one that sends. A new post-quantum TLS connection costs about 150 ms
   here, a reused one 24 ms. A heartbeat every 10 s finds dead ones; `nedryd` reconnects at once and publishes its pending requests again.
 - `nedry-notify` also keeps its channel connections open where the platform allows it.
-- **The hub works in memory.** Pending requests are not written to disk before answering (each synced write takes about 4 ms there); the history is saved afterwards. If the hub restarts, hosts
+- **The hub works in memory.** Pending requests are not written to disk before answering (each synced write takes about 4 ms there); a thread saves the answered ones afterwards, one file for each in `data/requests`. If the hub restarts, hosts
 - **Nothing stays open when a side goes away.** `nedryd` says when it has just started, and the hub closes what that host had: `cancelled` if it waited, `lost` if it was running (nobody knows how it ended). If the host never comes back, the hub closes the request 10 seconds after its time. This is only display: the host decides with its own clock.
 - **A host is added only when its terminal says so.** It checks the answer and reports `added`, `known` (it had that passkey, so nothing changed and nothing is notified) or `refused`, and the phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. `approver add` for somebody who can approve there already ends with an error; a second passkey needs `--another`. The QR code survives a restart of the hub, because its secret is in the terminal.
   publish again.
@@ -282,8 +282,11 @@ nedry run --file deploy.sh -- bash {deploy.sh} --prod
 For common interpreters (`bash`, `sh`, `python3`, `node`, `perl`) the CLI attaches the script by itself.
 
 What a snapshot does not cover: a script that calls other files, or commands that read a directory (`make -C dir`, `docker compose -f file`). If an
-argument, or the working directory, points to something the requester can write and that is not attached, the request gets the flag
-**`mutable-input`**, and the page shows it in red with the paths (`mutable-input:PATH`, five at most). Deployments should start from a merged commit in a checkout the requester cannot write.
+argument points to something the requester can write and that is not attached, the request gets the flag
+**`mutable-input`**, and the page shows it in red with the paths (`mutable-input:PATH`, five at most). The working directory counts too, but only if the command reads it:
+it, or an attached script, has the name of a program that obeys a file of its folder (`make`, `docker compose`, `npm`, `git`…, `READS_FOLDER` in `nedry-policy`), or a path with `./` or `../`.
+If not, the flag is `mutable-folder`, and the page says it in the details, not in red: nearly every command runs in a folder of the requester, and a warning that is always there is not read.
+The list can miss a program, so the folder is always in the details. Deployments should start from a merged commit in a checkout the requester cannot write.
 
 ## 7. Execution
 
@@ -469,7 +472,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 ### Updating the hub
 
-[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update 0.4.1@sha256:…`.
+[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update 0.5.0@sha256:…`.
 
 - **Only the version is chosen by whoever asks.** The image, the folder and the service are in `/etc/nedry-hub-update.conf`, which only root may change. With the digest, the phone shows exactly which image it is.
 - **Before the hub stops**, the image is downloaded, and it has to start and say that version. Otherwise nothing changes.
@@ -480,7 +483,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 ### Updating a host
 
-`nedry-update 0.4.1@sha256:…` is installed with `nedry`, and asked for like any other command.
+`nedry-update 0.5.0@sha256:…` is installed with `nedry`, and asked for like any other command.
 
 - **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart. For another host, `nedryd` counts the results that the hub does not have yet (`undelivered` in `nedry status --json`, for root), and the unit waits until there are none. If the hub does not come back in a minute, the requester reads that nobody knows how it ended, and `nedry status` says the version.
 - **Another unit does the rest**, `nedryd-update`: it waits until no approved command runs, keeps the programs and services of now, installs the new ones and looks if they work.
@@ -516,7 +519,10 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 - **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
 - **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
 - **Denying** needs no signature, only the link: at worst, someone blocks a request.
-- **Page order**: one block in the colour of its state, the same as in the list, with the name of the host, who asks, the user that runs it and the commands; then warnings, the requester's reason, files, and last the buttons, so that nothing is approved without passing by the rest. In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
+- **Page order**: a block in the colour of its state with the time left; the kind of request, with its icon and colour; who asks and where it runs (`user@host`); the requester's reason, between «», because it is only a claim; the commands; the warnings; the attached files; and the details, closed unless there are variables. The code is at the end. The reason goes before the commands so that they can be checked against it, and a long command does not hide it.
+- **The buttons are always in view**, so the page says when a warning, or anything else, is still below them.
+- **Only the updater is called an update**: `/usr/local/sbin/nedry-update` or `nedry-hub-update` with one version and nothing else (`update` in `web/src/panel.js`). The whole command is shown too.
+- In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
   computes the challenge from the bytes it displays. Strict CSP, no third-party resources. English and Spanish.
 - **Second view**: `nedryd` also writes each pending request, already rendered as static HTML, to a directory served by `nedry-view`: a static container on the same host, at
   `https://nedry-<host>.example.com`, tailnet only, with no API and no buttons. It shows what that host will run, without going through the hub. Written since 0.3.0 to `view_dir`, normally `/run/nedry/view`: in memory, and
@@ -774,12 +780,12 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 
 ### Warning flags
 
-`guardrail` (touches Nedry, `sudoers`, PAM, users, SSH keys, or the isolation of the requester), `mutable-input`, `inline-shell`, `network-exec` (`curl … | sh`), `package-install`,
+`guardrail` (touches Nedry, `sudoers`, PAM, users, SSH keys, or the isolation of the requester), `mutable-input`, `mutable-folder` (only in the details), `inline-shell`, `network-exec` (`curl … | sh`), `package-install`,
 `docker-privileged`. They are pattern matches and **can be evaded**. No flag means "nothing detected", never "safe", and the page must say so.
 
 ### Audit
 
-`nedryd` logs every request, decision, approver, how it was authorized and the exit code to the journal. The hub keeps its own append-only copy, so root on a host cannot erase
+`nedryd` logs every request, decision, approver, how it was authorized and the exit code to the journal. The hub keeps its own copy of the last 200 requests, which cannot be answered again, so root on a host cannot erase
 what was already sent.
 
 ### Post-quantum
@@ -1107,7 +1113,7 @@ Being on the hub gives nothing: any device in `viewers` can create a passkey the
 
 **Removing a host** from the settings takes the signature of a passkey that the host trusts (context `nedry/v1/remove-host`, 5 minutes). If it trusts none of the ones on the hub, any of them is good: nobody can approve anything there. The host keeps its passkeys and its policy, and comes back with `sudo nedry approver add NAME` on its terminal.
 
-The home page shows, among the finished requests, each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
+The history has the last 50 requests, also from before the hub restarted, and can be filtered by how they ended; each one opens its page. Among them it shows each host and passkey that came in or left, with the time and the device where somebody did it. On every page the colour is the state: orange waits, green was approved, red was denied, black failed, white expired, grey was cancelled. The settings list the hosts and say which ones are connected. This is what the hub saw, so a hacked hub could hide or invent it: the log of each host is the proof.
 
 ### Releases
 

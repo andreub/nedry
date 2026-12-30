@@ -239,10 +239,13 @@ fn from_a_new_passkey_to_an_approved_command() {
     let asked = w.ask("host-a", &["--reason", "Publicar la corrección", "--", "bash", "deploy.sh", "web app"]);
     let page = b.open(&format!("/r/{}", asked.id));
     assert!(page["bytes"].as_u64().unwrap() < 100_000, "{page}");
-    assert_eq!(b.text("h1"), "host-a");
+    assert_eq!(b.text("h1"), "Petición");
     let seen = b.text("main");
     for part in [
-        "bot quiere ejecutar como root",
+        "Espera tu respuesta",
+        "Ejecutar un comando",
+        "bot@host-a",
+        "root@host-a",
         "/usr/bin/bash {deploy.sh} 'web app'",
         "echo \"Desplegando $1\"",
         "Publicar la corrección",
@@ -264,7 +267,7 @@ fn denying_and_failing_are_shown_in_english() {
     let mut b = Browser::new(&w, "en-GB", true);
     b.act(json!({ "op": "dark" }));
     enroll(&w, &mut b);
-    let asked = w.ask("host-a", &["--", "touch", "/etc/sudoers.d/x"]);
+    let asked = w.ask("host-a", &["--", "sh", "-c", "./touch /etc/sudoers.d/x"]);
     b.open(&format!("/r/{}", asked.id));
     assert!(b.text("main").contains("It touches the security of the machine"));
     let main = b.text("main");
@@ -274,7 +277,7 @@ fn denying_and_failing_are_shown_in_english() {
         "{warnings}"
     );
     assert!(!main.contains("mutable-input"), "{main}");
-    assert!(main.find("Reason given").unwrap() < main.find("Warnings").unwrap(), "the reason is next to the command");
+    assert!(main.find("Why").unwrap() < main.find("It touches").unwrap(), "the reason is next to the command");
     b.shot("5-warning-dark");
     b.click("button.no");
     b.phase("denied");
@@ -337,7 +340,8 @@ fn the_list_is_live() {
     b.open("/?next");
     b.act(json!({ "op": "waiting", "is": 2 }));
     let seen = b.text("main");
-    for part in ["host-a", "'uno<img src=x>'", "host-b", "U+202E", "y 1 paso más", "Esperan tu respuesta"] {
+    for part in ["host-a", "'uno<img src=x>'", "host-b", "U+202E", "y 1 paso más", "Espera tu respuesta", "Ejecutar 2 comandos"]
+    {
         assert!(seen.contains(part), "{part:?} is not in {seen}");
     }
     assert_eq!(b.act(json!({ "op": "elements", "at": ".item img" })), 0);
@@ -736,7 +740,7 @@ fn open_pages_survive_a_restart_of_the_hub() {
     let asked = w.ask_when_ready("host-a", &["--", "echo", "after"]);
     b.act(json!({ "op": "waiting", "is": 1 }));
     b.click(".item.ask");
-    b.act(json!({ "op": "text", "at": "header.ask" }));
+    b.act(json!({ "op": "text", "at": ".dock" }));
     w.stop_hub();
     w.start_hub();
     w.published(&asked.id);
@@ -757,7 +761,7 @@ fn the_page_says_when_nobody_waits_any_more() {
     asked.child.kill().unwrap();
     asked.child.wait().unwrap();
     b.phase("cancelled");
-    assert!(b.text(".title").contains("Cancelada"));
+    assert!(b.text(".lamp").contains("Cancelada"));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".actions button:not([hidden])" })), 0);
 
     let terminal = Terminal::another(&w, "host-b");
@@ -812,9 +816,9 @@ fn the_colour_is_the_state_on_every_page() {
     for (phase, command) in ends {
         let mut asked = w.ask("host-a", &[&["--"], command].concat());
         b.open("/");
-        let list = colour(&mut b, ".item.ask");
+        let list = colour(&mut b, ".item.ask .lamp");
         b.open(&format!("/r/{}", asked.id));
-        assert_eq!(colour(&mut b, "header.ask"), list, "waiting");
+        assert_eq!(colour(&mut b, "main > .lamp"), list, "waiting");
         seen.insert(list);
         match phase {
             "denied" => w.deny(&asked.id),
@@ -823,10 +827,119 @@ fn the_colour_is_the_state_on_every_page() {
         }
         b.phase(phase);
         b.shot(&format!("a-{phase}"));
-        assert!(seen.insert(colour(&mut b, "header.ask")), "{phase} looks like another state");
+        assert!(seen.insert(colour(&mut b, "main > .lamp")), "{phase} looks like another state");
         asked.child.wait().unwrap();
     }
     b.no_problems();
+}
+
+/// An update says from which version to which one, but only the updater itself is called an update, and its command is there too.
+#[test]
+#[ignore = "needs the browser image"]
+fn each_kind_of_request_says_what_it_is() {
+    let updater = std::path::Path::new("/usr/local/sbin/nedry-update");
+    if !updater.exists() {
+        std::fs::write(updater, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(updater, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let w = with_list();
+    let fake = w.home(BOT).join("nedry-update");
+    std::fs::copy(updater, &fake).unwrap();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let update = w.ask("host-a", &["--reason", "Versión nueva", "--", "/usr/local/sbin/nedry-update", "9.8.7"]);
+    b.open("/");
+    let now = env!("CARGO_PKG_VERSION");
+    for at in [".item.ask", "main"] {
+        let seen = b.text(at);
+        for part in ["Actualizar Nedry", now, "9.8.7", "Versión nueva", "bot@host-a", "root@host-a"] {
+            assert!(seen.contains(part), "{part:?} is not in {seen}");
+        }
+        b.shot("k-update-list");
+        b.open(&format!("/r/{}", update.id));
+    }
+    assert!(b.text(".what .cmd").ends_with("/nedry-update 9.8.7"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".below:not([hidden])" })), json!(0), "everything is in view");
+    b.shot("k-update");
+    b.click(".fold summary");
+    let details = b.text(".facts");
+    for part in ["Carpeta:", w.home(BOT).to_str().unwrap(), "quien lo pide puede cambiarla", "Variables:", "ninguna", "Regla:"] {
+        assert!(details.contains(part), "{part:?} is not in {details}");
+    }
+    assert!(!b.text(".warn").contains("Quien lo pide"), "nothing reads that folder");
+    b.shot("k-details");
+    w.deny(&update.id);
+    update.end();
+    for other in [&[fake.to_str().unwrap(), "9.8.7"][..], &["/usr/local/sbin/nedry-update", "9.8.7", "--undo"]] {
+        let asked = w.ask("host-a", &[&["--"], other].concat());
+        b.open(&format!("/r/{}", asked.id));
+        assert_eq!(b.text(".kind h2"), "Ejecutar un comando");
+        w.deny(&asked.id);
+        asked.end();
+    }
+
+    // With a long command the warning is out of sight, and the buttons say so.
+    let long = "palabra ".repeat(120);
+    let asked = w.ask("host-a", &["--", "sh", "-c", &format!("echo {long}")]);
+    b.open(&format!("/r/{}", asked.id));
+    assert_eq!(b.text(".below"), "Hay un aviso más abajo");
+    b.shot("k-long");
+    b.click(".below");
+    b.act(json!({ "op": "gone", "at": ".below.red:not([hidden])" }));
+    w.deny(&asked.id);
+    b.phase("denied");
+    asked.end();
+    b.no_problems();
+}
+
+/// The numbers above the history choose what it shows, and every row opens its request.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_history_can_be_filtered_and_opened() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let run = |command: &str, reason: &str, yes: bool| {
+        let asked = w.ask("host-a", &["--reason", reason, "--", command]);
+        if yes {
+            w.approve(&asked.id)
+        } else {
+            w.deny(&asked.id)
+        }
+        asked.end();
+    };
+    run("true", "sale bien", true);
+    run("false", "sale mal", true);
+    run("true", "no la quiero", false);
+    b.open("/");
+    let rows = |b: &mut Browser| b.act(json!({ "op": "elements", "at": "a.old" }));
+    assert_eq!(rows(&mut b), 3);
+    for (filter, reason) in [("yes", "sale bien"), ("other", "sale mal"), ("no", "no la quiero")] {
+        b.click(&format!("[data-filter={filter}]"));
+        assert_eq!(rows(&mut b), 1, "{filter}");
+        assert!(b.text("a.old").contains(reason));
+        assert!(b.text(&format!("[data-filter={filter}]")).starts_with('1'));
+    }
+    b.shot("k-filter");
+    b.no_problems();
+    // It is still there after the hub restarts, for its owner only, and a broken file does not stop it.
+    let folder = w.dir.join("data/requests");
+    w.stop_hub();
+    let mode =
+        |p: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777;
+    let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!((mode(&folder), files.len()), (0o700, 3));
+    assert!(files.iter().all(|f| mode(f) == 0o600));
+    std::fs::write(folder.join(format!("{}.json", "A".repeat(43))), "{").unwrap();
+    w.start_hub();
+    w.connected();
+    b.open("/");
+    assert_eq!(rows(&mut b), 3);
+    b.click("[data-filter=no]");
+    b.click("a.old");
+    b.phase("denied");
+    assert!(b.text("main").contains("no la quiero") && b.text(".lamp").contains("Rechazada"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".dock:not([hidden])" })), json!(0), "nothing to press");
+    b.click(".brand");
+    b.act(json!({ "op": "text", "at": ".filters" }));
 }
 
 /// The page says where it runs, and where somebody asked for it.
@@ -839,16 +952,16 @@ fn a_request_from_another_host_says_so() {
     let here = w.ask("host-b", &["--", "true"]);
     let mut b = Browser::new(&w, "es-ES", true);
     b.open(&format!("/r/{}", here.id));
-    assert!(!b.text("header.ask").contains("según el hub"));
+    assert!(!b.text(".panel").contains("Según el hub"));
     w.deny(&here.id);
     here.end();
     let asked = w.ask("host-a", &["--on", "host-b", "--reason", "Actualizar", "--", "true"]);
     b.open("/");
     assert!(b.text(".item.ask").contains("bot@host-a"));
     b.open(&format!("/r/{}", asked.id));
-    let text = b.text("header.ask");
+    let text = b.text(".panel");
     assert!(text.contains("host-b") && text.contains("bot@host-a"), "{text}");
-    assert_eq!(b.text("#from"), "Pedido desde host-a, según el hub.");
+    assert_eq!(b.text("#from"), "Según el hub");
     b.shot("from-another-host");
     w.approve(&asked.id);
     assert_eq!(asked.end().code, 0);
@@ -958,7 +1071,7 @@ fn a_policy_with_its_requesters_in_it_is_changed_from_the_phone() {
     b.click("#propose");
     b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
     // Only the policy is on the page that signs it.
-    assert_eq!(b.act(json!({ "op": "elements", "at": ".card.file" })), json!(1));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".fold" })), json!(1));
     b.click(".actions button.go");
     b.phase("succeeded");
     assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), wanted);

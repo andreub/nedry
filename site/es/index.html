@@ -61,7 +61,7 @@
         <div class="codebar"><button type="button" class="btn small" data-copy="code-try" data-label="copiar" data-done="copiado">copiar</button></div>
         <pre tabindex="0"><code id="code-try"><span class="ln"><span class="c">git</span> clone https://github.com/andreub/nedry <span class="o">&amp;&amp;</span> <span class="c">cd</span> nedry
 </span><span class="ln"><span class="c">demo/demo.sh</span> tour  <span class="k"># guiado, unos 5 minutos</span>
-</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.4  <span class="k"># lo nuevo</span>
+</span><span class="ln"><span class="c">demo/demo.sh</span> tour 0.5  <span class="k"># lo nuevo</span>
 </span><span class="ln"><span class="c">demo/demo.sh</span> down  <span class="k"># lo borra todo</span>
 </span></code></pre>
       </div>
@@ -72,7 +72,7 @@
       <p>Para un host Linux con systemd y <a href="https://github.com/andreub/nedry#run-a-hub">un hub que ya esté en marcha</a>. Hazlo en una carpeta donde no pueda escribir ningún otro usuario, porque root ejecuta ese fichero.</p>
       <div class="codebox">
         <div class="codebar"><button type="button" class="btn small" data-copy="code-install" data-label="copiar" data-done="copiado">copiar</button></div>
-        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.4.1 x<span class="s">)</span>
+        <pre tabindex="0"><code id="code-install"><span class="ln">id=<span class="s">$(</span><span class="c">docker</span> create ghcr.io/andreub/nedry-host:0.5.0 x<span class="s">)</span>
 </span><span class="ln"><span class="c">docker</span> cp <span class="s">"$id"</span>:/nedry . <span class="o">&amp;&amp;</span> <span class="c">docker</span> cp <span class="s">"$id"</span>:/my-host .
 </span><span class="ln"><span class="c">docker</span> rm <span class="s">"$id"</span>
 </span><span class="ln"><span class="c">nano</span> my-host/policy.yaml  <span class="k"># quién puede pedir, y qué</span>
@@ -119,14 +119,16 @@
 
         <div class="phone" id="phone" data-state="pending">
           <div class="ph-top">
-            <span class="ph-title" data-field="host"></span>
+            <span class="ph-title">ejecutar un comando</span>
             <span class="state" id="ph-state">pendiente</span>
           </div>
+          <dl class="ph-fields">
+            <div><dt>quién</dt><dd><b data-field="who"></b></dd></div>
+            <div><dt>dónde</dt><dd><b data-field="where"></b></dd></div>
+            <div><dt>por qué</dt><dd data-field="reason"></dd></div>
+          </dl>
           <code class="ph-cmd" data-field="argv"></code>
           <dl class="ph-fields">
-            <div><dt>lo pide</dt><dd data-field="who"></dd></div>
-            <div><dt>como</dt><dd data-field="runAs"></dd></div>
-            <div><dt>motivo que da</dt><dd data-field="reason"></dd></div>
             <div><dt>avisos</dt><dd data-field="flags"></dd></div>
             <div><dt>código</dt><dd data-field="code"></dd></div>
           </dl>
@@ -449,8 +451,8 @@
  "scenarios": [
   {
    "reason": "los precios nuevos aún no se ven",
-   "host": "web-1",
-   "who": "bot",
+   "who": "bot@web-1",
+   "where": "www-data@web-1",
    "runAs": "www-data",
    "argv": "wp cache flush",
    "flags": "ninguno",
@@ -460,8 +462,8 @@
   },
   {
    "reason": "jq lo necesita el script de copias",
-   "host": "host-a",
-   "who": "bot",
+   "who": "bot@host-a",
+   "where": "root@host-a",
    "runAs": "root",
    "argv": "apt-get install -y jq",
    "flags": "package-install",
@@ -473,8 +475,8 @@
   },
   {
    "reason": "los datos antiguos ya no hacen falta",
-   "host": "host-a",
-   "who": "bot",
+   "who": "bot@host-a",
+   "where": "root@host-a",
    "runAs": "root",
    "argv": "rm -rf /var/lib/postgresql",
    "flags": "ninguno. eso no significa que sea seguro.",

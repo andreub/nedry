@@ -3,7 +3,8 @@ import { T } from './texts.js';
 import { confirmed, dangerous, way } from './confirm.js';
 import { pushAddress, tidyNotifications } from './settings.js';
 import { NoPrf, sign } from './sign.js';
-import { TONE, card, el, follow, post } from './ui.js';
+import { clocks, lamp } from './panel.js';
+import { card, el, follow, post } from './ui.js';
 
 /** Apps such as Telegram may open links in their own browser, where passkeys do not work. */
 function browserHelp() {
@@ -12,11 +13,12 @@ function browserHelp() {
 }
 
 /** `start` is called when the rest of the page is there. */
-export function answer({ data, bytes, request, context, phases, header, top, clock, wants, wanted = T.wanted }) {
+export function answer({ data, bytes, request, context, phases, panel }) {
   const status = el('p', { class: 'status', role: 'status' }), help = browserHelp();
   help.hidden = Boolean(window.PublicKeyCredential);
   const approve = el('button', { class: 'go', type: 'button' }, T.approve), deny = el('button', { class: 'no', type: 'button' }, T.deny);
-  let phase = 'pending', from = {};
+  const dock = el('div', { class: 'dock' });
+  let phase = 'pending', from = {}, top = lamp('pending', request.expires_at, T.yourTurn);
   // This device removes its own notification, so the hub does not send it the push for the others. Answering never waits for this.
   pushAddress().then((address) => { if (address) from = { 'Nedry-Push': address }; }, () => {});
   const say = (message, kind = '') => { status.textContent = message; status.className = `status ${kind}`; };
@@ -25,17 +27,18 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
     if (phase === 'pending' && s.phase !== 'pending') tidyNotifications();
     phase = s.phase;
     document.body.dataset.phase = phase;
-    header.className = `ask ${TONE[phase]}`;
     if (phase === 'pending') return;
+    // The top says it, and its colour. What happened goes next to it, because there is nothing left to press.
+    const now = lamp(phase);
+    top.replaceWith(now);
+    top = now;
     settled();
-    // The top says it too: on a finished request it must not look as if an answer were missing.
-    top.textContent = `${T.short[phase]} ${T.inHost}`;
-    clock.textContent = '';
-    if (!['answered', 'running'].includes(phase)) wants.textContent = wanted;
     lock(true);
     help.hidden = true;
-    approve.hidden = deny.hidden = !['answered', 'running'].includes(phase);
-    say(phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), { yes: 'good', no: 'bad' }[TONE[phase]]);
+    dock.hidden = approve.hidden = deny.hidden = true;
+    top.after(status);
+    if (!['answered', 'running'].includes(phase)) for (const f of document.querySelectorAll('.fold.first')) f.open = true;
+    say(phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), { succeeded: 'good', denied: 'bad', rejected: 'bad', failed: 'bad' }[phase]);
   };
   const refused = (statusCode) => { lock(statusCode === 409); say({ 409: T.already, 503: T.offline, 404: T.gone }[statusCode] ?? T.failedSend, 'bad'); };
   const send = async (work) => {
@@ -55,15 +58,27 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
   }));
   deny.onclick = () => send(() => post(`/api/v1/requests/${request.id}/deny`, undefined, from));
 
-  // Only for display: the host decides with its own clock.
-  const tick = () => {
-    const left = Math.max(0, request.expires_at - Math.floor(Date.now() / 1000));
-    clock.textContent = phase !== 'pending' ? '' : left ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.expiredNow;
+  // The buttons are always in view, so they say when there is something below them that matters. Under the first fold there
+  // are only details.
+  const bad = panel.querySelector('.bad'), last = el('div', { class: 'end' });
+  const below = el('button', { type: 'button', onclick: () => (hides(bad) ? bad : last).scrollIntoView({ block: 'center' }) });
+  const hides = (node) => Boolean(node) && node.getBoundingClientRect().bottom > dock.getBoundingClientRect().top + 8;
+  const look = () => {
+    const warning = hides(bad);
+    below.hidden = !warning && !hides(last);
+    below.className = `below ${warning ? 'red' : ''}`;
+    below.textContent = warning ? T.warningBelow : T.moreBelow;
   };
+  // Above the buttons, so that they do not move when a message comes.
+  dock.append(below, status, help, el('div', { class: 'actions answer' }, deny, approve));
   const start = () => {
-    tick(); setInterval(tick, 1000);
+    panel.before(top);
+    document.querySelector('.fold').before(last);
+    look();
+    for (const e of ['scroll', 'resize']) addEventListener(e, look, { passive: true });
+    clocks(); setInterval(clocks, 1000);
     show(data);
     const stop = follow(`/r/${request.id}/stream`, (s) => { show(s); if (!['pending', 'answered', 'running'].includes(s.phase)) stop(); });
   };
-  return { controls: [el('div', { class: 'actions answer' }, deny, approve), status, help], start };
+  return { controls: [dock], start };
 }
