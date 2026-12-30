@@ -7,6 +7,7 @@ mod config;
 mod daemon;
 mod far;
 mod git;
+mod git_push;
 mod help;
 mod hub;
 mod install;
@@ -15,6 +16,7 @@ mod limiter;
 mod look;
 mod notifier;
 mod push;
+mod pushes;
 mod runner;
 mod signed;
 mod skill;
@@ -51,6 +53,8 @@ fn main() -> ExitCode {
         Some("key") => keys::main(args.get(1..).unwrap_or_default()),
         Some("git") => git::main(args.get(1..).unwrap_or_default()),
         Some("git-look") => look::main(args.get(1..).unwrap_or_default()),
+        Some("push") => git_push::main(args.get(1..).unwrap_or_default()),
+        Some("git-push") => push::main(args.get(1..).unwrap_or_default()),
         Some("git-ssh") => git::ssh(args.get(1..).unwrap_or_default()),
         Some("version" | "--version" | "-V") => {
             println!("{}", nedry_core::about("nedry"));

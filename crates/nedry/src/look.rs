@@ -2,7 +2,8 @@
 //! its own, in a process without network and without keys, and nothing that the requester says about it is believed.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, Error, Read, Result, Write};
+use std::fs::File;
+use std::io::{BufRead, Error, Read, Result, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -17,23 +18,26 @@ const MAX_TEXT: usize = 300;
 const MAX_LIST_BYTES: usize = 100 * 1024;
 
 /// How the branch is at GitHub.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Theirs {
     /// `None` if GitHub does not have that branch.
     pub at: Option<Commit>,
     /// What the new commits are compared with: the branch, or the main one of the repository if the branch is new.
     pub base: Option<Commit>,
-    /// `base` and its folders, without the files.
-    pub pack: Vec<u8>,
+    /// It ends with `base` and its folders, without the files. They start after the first `start` bytes.
+    file: File,
+    start: u64,
+    pub pack_bytes: u64,
 }
 
 impl Theirs {
     /// Two words, `none` or a commit, and the pack in the next line.
-    pub fn read(said: &[u8]) -> std::result::Result<Theirs, String> {
+    pub fn read(mut file: File) -> std::result::Result<Theirs, String> {
         let bad = || "GitHub's answer could not be read".to_owned();
-        let end = said.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
-        let (head, pack) = said.split_at_checked(end).ok_or_else(bad)?;
-        let words: Vec<_> = std::str::from_utf8(head).map_err(|_| bad())?.split(' ').collect();
+        let mut head = Vec::new();
+        file.rewind().and_then(|()| Read::by_ref(&mut file).take(200).read_to_end(&mut head)).map_err(|_| bad())?;
+        let end = head.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
+        let words: Vec<_> = std::str::from_utf8(head.get(..end).unwrap_or_default()).map_err(|_| bad())?.split(' ').collect();
         let commit = |word: &str| if word == "none" { Ok(None) } else { Commit::try_from(word.to_owned()).map(Some) };
         match words.as_slice() {
             [at, base] => {
@@ -42,10 +46,18 @@ impl Theirs {
                 if at.is_some() && at != base {
                     return Err(bad());
                 }
-                Ok(Theirs { at, base, pack: pack.get(1..).unwrap_or_default().to_vec() })
+                let start = u64::try_from(end).map_err(|_| bad())?.saturating_add(1);
+                let pack_bytes = file.metadata().map_err(|_| bad())?.len().saturating_sub(start);
+                Ok(Theirs { at, base, file, start, pack_bytes })
             }
             _ => Err(bad()),
         }
+    }
+
+    pub fn pack(&self) -> Result<impl Read + '_> {
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(self.start))?;
+        Ok(file)
     }
 }
 

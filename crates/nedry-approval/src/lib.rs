@@ -1,13 +1,14 @@
 //! Verifies an approval. This crate is the only place that can create an [`AuthorizedRequest`], and the runner
 //! accepts nothing else, so running an unapproved request does not compile.
 
+use std::io::{Read, Seek};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
     APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, Endorsement, FORGET_CONTEXT, HostRemoval, NewPasskey, ORDER_SECONDS,
     PAIR_CONTEXT, POLICY_CONTEXT, PUSH_CONTEXT, PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push,
-    REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge, hex, sha256, unb64,
+    REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge, sha256, sha256_of, unb64,
 };
 use serde::Deserialize;
 
@@ -135,17 +136,18 @@ pub fn authorize_policy(
 
 /// A push that somebody approved, with the pack that was signed. Only this crate can create it.
 #[derive(Debug)]
-pub struct AuthorizedPush {
+pub struct AuthorizedPush<P> {
     push: Push,
-    pack: Vec<u8>,
+    pack: P,
     by: String,
 }
 
-impl AuthorizedPush {
+impl<P> AuthorizedPush<P> {
     pub fn push(&self) -> &Push {
         &self.push
     }
-    pub fn pack(&self) -> &[u8] {
+    /// At its start.
+    pub fn pack(&self) -> &P {
         &self.pack
     }
     pub fn by(&self) -> &str {
@@ -153,20 +155,21 @@ impl AuthorizedPush {
     }
 }
 
-/// `pack` is what will be sent: it has to be the one of the request.
-pub fn authorize_push(
+/// `pack` is what will be sent: it is read whole, and has to be the one of the request.
+pub fn authorize_push<P: Read + Seek>(
     pending: PendingPush,
-    pack: Vec<u8>,
+    mut pack: P,
     answer: &Assertion,
     site: &Site,
     pinned: &[PinnedKey],
     approvers: &[String],
     now: u64,
-) -> Result<AuthorizedPush, Reject> {
+) -> Result<AuthorizedPush<P>, Reject> {
     if now >= pending.push().expires_at {
         return Err(Reject::Expired);
     }
-    if hex(&sha256(&[&pack])) != pending.push().pack_sha256 {
+    let read = pack.rewind().and_then(|()| sha256_of(&mut pack)).and_then(|found| pack.rewind().map(|()| found));
+    if !read.is_ok_and(|(hash, _)| hash == pending.push().pack_sha256) {
         return Err(Reject::Outdated);
     }
     let key = pinned.iter().find(|k| k.credential_id == answer.credential_id).ok_or(Reject::UnknownCredential)?;
@@ -262,7 +265,7 @@ fn self_signed(context: &[u8], bytes: &[u8], answer: &NewPasskey, approver: &str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nedry_core::{Ask, Branch, Commit, HostFacts, Look, PushFacts, Requester, Step, build};
+    use nedry_core::{Ask, Branch, Commit, HostFacts, Look, PushFacts, Requester, Step, build, hex};
     use nedry_testkey::{Forge, SoftKey};
 
     const ORIGIN: &str = "https://nedry.example.com";
@@ -474,21 +477,23 @@ mod tests {
                 branch: Branch::try_from(branch.to_owned()).unwrap(),
                 old: Some(commit("1")),
                 new: commit("2"),
+                pack_sha256: hex(&sha256(&[b"PACK"])),
+                pack_bytes: 4,
                 look,
                 reason: "why".into(),
                 rule: "r".into(),
                 now: 1000,
             };
-            PendingPush::new(facts, b"PACK").unwrap()
+            PendingPush::new(facts).unwrap()
         };
         let sign = |p: &PendingPush| key.prove(PUSH_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
         let try_it = |pack: &[u8], who: &str, now: u64, make: &dyn Fn(&PendingPush) -> Assertion| {
             let p = push("bot/x");
             let answer = make(&p);
-            authorize_push(p, pack.to_vec(), &answer, &site, &pinned, &[who.to_owned()], now)
+            authorize_push(p, std::io::Cursor::new(pack.to_vec()), &answer, &site, &pinned, &[who.to_owned()], now)
         };
         let done = try_it(b"PACK", "admin", 1299, &sign).unwrap();
-        assert_eq!((done.push().branch.as_str(), done.pack()), ("bot/x", &b"PACK"[..]));
+        assert_eq!((done.push().branch.as_str(), &done.pack().get_ref()[..], done.pack().position()), ("bot/x", &b"PACK"[..], 0));
         assert_eq!(done.by(), format!("signature:admin:{}", key.id));
 
         let refused =

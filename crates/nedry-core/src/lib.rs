@@ -58,6 +58,20 @@ pub fn sha256(parts: &[&[u8]]) -> Vec<u8> {
     ctx.finish().as_ref().to_vec()
 }
 
+/// The SHA-256 of all that it reads, and how many bytes they were.
+pub fn sha256_of(from: &mut impl std::io::Read) -> std::io::Result<(String, u64)> {
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    let (mut buffer, mut total) = ([0u8; 16 * 1024], 0u64);
+    loop {
+        let n = from.read(&mut buffer)?;
+        match buffer.get(..n) {
+            Some(part) if n > 0 => ctx.update(part),
+            _ => return Ok((hex(ctx.finish().as_ref()), total)),
+        }
+        total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -128,6 +142,20 @@ pub struct AskRead {
     /// Git can speak version 2 of its protocol.
     #[serde(default)]
     pub v2: bool,
+}
+
+/// To push. After `Ready`, the CLI sends the `pack_bytes` bytes of the pack. Somebody has to approve it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskPush {
+    pub git_push: Repo,
+    pub branch: Branch,
+    /// Where the requester believes that the branch is. If it is not true any more, it has to look again.
+    pub old: Option<Commit>,
+    pub new: Commit,
+    pub pack_bytes: u64,
+    #[serde(default)]
+    pub reason: String,
 }
 
 /// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
@@ -524,6 +552,8 @@ pub struct PushFacts {
     pub branch: Branch,
     pub old: Option<Commit>,
     pub new: Commit,
+    pub pack_sha256: String,
+    pub pack_bytes: u64,
     pub look: Look,
     pub reason: String,
     pub rule: String,
@@ -538,7 +568,7 @@ pub struct PendingPush {
 }
 
 impl PendingPush {
-    pub fn new(facts: PushFacts, pack: &[u8]) -> Result<PendingPush, String> {
+    pub fn new(facts: PushFacts) -> Result<PendingPush, String> {
         if facts.reason.chars().count() > MAX_REASON_CHARS {
             return Err("the reason is too long".into());
         }
@@ -551,8 +581,8 @@ impl PendingPush {
             branch: facts.branch,
             old: facts.old,
             new: facts.new,
-            pack_sha256: hex(&sha256(&[pack])),
-            pack_bytes: u64::try_from(pack.len()).map_err(|e| e.to_string())?,
+            pack_sha256: facts.pack_sha256,
+            pack_bytes: facts.pack_bytes,
             look: facts.look,
             reason: facts.reason,
             rule: facts.rule,
@@ -901,6 +931,8 @@ pub enum CliEvent {
         channel: String,
         ok: bool,
     },
+    /// The host waits for the pack of a push.
+    Ready,
     /// It was approved, and from now on it runs.
     Started,
     Output {

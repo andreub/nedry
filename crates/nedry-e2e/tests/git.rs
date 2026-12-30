@@ -76,13 +76,26 @@ fn world(options: &str) -> (World, Server) {
 
 /// Makes the key and registers it at the server, for that repository.
 fn key(w: &World, repo: &str) {
-    let out =
-        Command::new(binary("nedry")).args(["key", "add", "bot", repo, "--config"]).arg(w.dir.join("host-a")).output().unwrap();
+    make_key(w, repo, &[], "git-upload-pack");
+}
+
+/// Each key only opens one command at the server, so a key that is used for the other thing fails.
+fn make_key(w: &World, repo: &str, options: &[&str], program: &str) {
+    let out = Command::new(binary("nedry"))
+        .args(["key", "add", "bot", repo])
+        .args(options)
+        .arg("--config")
+        .arg(w.dir.join("host-a"))
+        .output()
+        .unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success() && said.contains("/settings/keys/new"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     let public = said.lines().find_map(|l| l.trim().strip_prefix("Key:")).unwrap().trim().to_owned();
     let at = w.dir.join("github");
-    let line = format!("command=\"cd {} && exec git-shell -c \\\"$SSH_ORIGINAL_COMMAND\\\"\",restrict {public}\n", at.display());
+    let line = format!(
+        "command=\"case $SSH_ORIGINAL_COMMAND in {program}*) cd {} && exec git-shell -c \\\"$SSH_ORIGINAL_COMMAND\\\";; esac; exit 9\",restrict {public}\n",
+        at.display()
+    );
     let file = at.join("keys");
     let before = std::fs::read_to_string(&file).unwrap();
     std::fs::write(file, before + &line).unwrap();
@@ -144,7 +157,7 @@ fn nothing_else_can_be_read_or_written() {
     fails(&git(&w, "stranger", STRANGER, &["ls-remote", &url("web")]), "the policy does not let stranger read");
     fails(&git(&w, "bot", BOT, &["ls-remote", &url("nokey")]), "sudo nedry key add bot github:example/nokey");
     assert!(git(&w, "bot", BOT, &["clone", "-q", &url("web")]).status.success());
-    fails(&git(&w, "bot", BOT, &["-C", "web", "push", "origin", "main:other"]), "pushing through Nedry does not work yet");
+    fails(&git(&w, "bot", BOT, &["-C", "web", "push", "origin", "main:other"]), "the policy does not let bot push to other");
 
     // Without the helper, straight to the socket.
     for line in [
@@ -181,7 +194,7 @@ fn nothing_else_can_be_read_or_written() {
 /// One line to the socket of `bot`, as `bot`. What comes back until it closes.
 fn raw(w: &World, line: &str) -> String {
     // The kernel looks at who connects, so it has to be another process.
-    let script = "my ($p, $l) = @ARGV; use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $p) or die; print $s \"$l\\n\"; $s->flush; print while <$s>;";
+    let script = "my ($p, $l) = @ARGV; use IO::Socket::UNIX; my $s = IO::Socket::UNIX->new(Peer => $p) or die; print $s \"$l\\n\"; $s->flush; $s->shutdown(1) if $l =~ /git_push/; print while <$s>;";
     let out =
         Command::new("perl").args(["-e", script]).arg(w.socket("host-a", "bot")).arg(line).uid(BOT).gid(BOT).output().unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
@@ -270,4 +283,208 @@ fn the_key_that_can_write_is_another_one_and_is_never_used_to_read() {
     assert!(run(&["remove", "bot", repo, "--write"]).0);
     assert_eq!(run(&["list"]).1, "bot\tgithub:example/web\tread\n");
     assert!(!folder.join("web.write.pub").exists() && !run(&["remove", "bot", repo, "--write"]).0);
+}
+
+const PUSHES: &str = "  - id: bot-push
+    who: bot
+    can: git-push
+    repos: [\"github:example/web\"]
+    branches: [\"bot/*\"]
+    approval: required
+    approvers: [admin]
+";
+
+/// A copy of the repository with one commit more, and both keys.
+fn pushing() -> (World, Server) {
+    let (mut w, server) = world("");
+    w.restart_with("host-a", "policy.yaml", |t| t + PUSHES);
+    w.connected();
+    key(&w, "github:example/web");
+    make_key(&w, "github:example/web", &["--write"], "git-receive-pack");
+    assert!(git(&w, "bot", BOT, &["clone", "-q", "git@github.com:example/web.git"]).status.success());
+    commit(&w, "Adds a file", "new");
+    (w, server)
+}
+fn commit(w: &World, subject: &str, file: &str) -> String {
+    std::fs::write(w.home(BOT).join("web").join(file), file).unwrap();
+    let out = git(w, "bot", BOT, &["-C", "web", "add", "."]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let who = ["-c", "user.name=Bot", "-c", "user.email=bot@example.com"];
+    let out = git(w, "bot", BOT, &[&["-C", "web"][..], &who, &["commit", "-qm", subject]].concat());
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(git(w, "bot", BOT, &["-C", "web", "rev-parse", "HEAD"]).stdout).unwrap().trim().to_owned()
+}
+/// `git push`, as it is.
+fn push(w: &World, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.args(["-c", &format!("core.sshCommand={} git-ssh", binary("nedry").display()), "-c", "ssh.variant=ssh", "push"]);
+    command.args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT)).env("NEDRY_REASON", "Please");
+    command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+}
+fn asked(w: &World, args: &[&str]) -> Asked {
+    Asked::wait(push(w, args).spawn().unwrap())
+}
+fn signed(w: &World, id: &str) -> nedry_core::Assertion {
+    w.key.prove(nedry_core::PUSH_CONTEXT, &w.look(id).1, ORIGIN, NAME).assertion
+}
+/// Where a branch is at the server.
+fn at(w: &World, branch: &str) -> String {
+    let web = w.dir.join("github/example/web.git");
+    sh(&format!("git -c safe.directory='*' -C {} rev-parse -q --verify refs/heads/{branch} || true", web.display()))
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn a_push_reaches_the_repository_once_it_is_approved() {
+    let (w, _server) = pushing();
+    let new = commit(&w, "And <b>another</b>", "dir-less");
+    let start = Instant::now();
+    let asked = asked(&w, &["origin", "HEAD:bot/x"]);
+    eprintln!("asked: {} ms", start.elapsed().as_millis());
+    let request: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    let is = |place: &str, value: serde_json::Value| assert_eq!(request.pointer(place), Some(&value), "{place}");
+    is("/repo", "github:example/web".into());
+    is("/branch", "bot/x".into());
+    is("/new", new.clone().into());
+    is("/old", serde_json::Value::Null);
+    is("/reason", "Please".into());
+    is("/look/commits_total", 2.into());
+    is("/look/commits/0/subject", "And <b>another</b>".into());
+    is("/look/files_total", 2.into());
+    is("/look/advances", true.into());
+    // Nothing is there before the answer, not even the key in a unit.
+    assert_eq!((at(&w, "bot/x"), sh("systemctl list-units --all --no-legend 'nedry-push-*'")), (String::new(), String::new()));
+    let page = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
+    assert!(page.contains(r#""push":["github:example/web","bot/x"]"#), "{page}");
+
+    let start = Instant::now();
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let id = asked.id.clone();
+    let ended = asked.end();
+    eprintln!("sent: {} ms", start.elapsed().as_millis());
+    assert_eq!(ended.code, 0, "{}", ended.stderr);
+    assert!(ended.stderr.contains("HEAD -> bot/x"), "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/x"), new);
+    w.reaches(&id, "succeeded");
+    let log = w.log("host-a");
+    assert!(
+        log.contains(r#""audit":"push""#) && log.contains(r#""audit":"push done""#) && log.contains("signature:admin:"),
+        "{log}"
+    );
+    assert_eq!(
+        sh("systemctl list-units --all --no-legend 'nedry-*' | grep -v '\\.socket' | grep -E 'push|look|theirs' || true"),
+        ""
+    );
+
+    // Again, from there: one commit more. And with nothing new, nobody is asked.
+    let next = commit(&w, "A third one", "third");
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    let request: serde_json::Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    assert_eq!((request["old"].as_str(), request["look"]["commits_total"].as_u64()), (Some(new.as_str()), Some(1)));
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    assert_eq!(asked.end().code, 0);
+    assert_eq!(at(&w, "bot/x"), next);
+    let out = push(&w, &["origin", "HEAD:bot/x"]).output().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Everything up-to-date"));
+
+    // A new branch at what is there already: it can be shown only next to the main one.
+    let out = push(&w, &["origin", "HEAD~1:refs/heads/bot/y"]).output().unwrap();
+    fails(&out, "GitHub already has that commit in another branch");
+    let asked = self::asked(&w, &["origin", "origin/main:refs/heads/bot/y"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert_eq!(ended.code, 0, "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/y"), at(&w, "main"));
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn nothing_is_pushed_without_the_right_approval() {
+    let (w, _server) = pushing();
+    let refused = |args: &[&str], why: &str| fails(&push(&w, args).output().unwrap(), why);
+    refused(&["origin", "HEAD:main"], "the policy does not let bot push to main of github:example/web");
+    refused(&["origin", "HEAD:refs/tags/v1"], "only branches can be pushed through Nedry");
+    refused(&["origin", "HEAD:bot/a", "HEAD:bot/b"], "push one branch at a time");
+    refused(&["origin", ":main"], "remote does not support deleting refs");
+
+    // No.
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    w.deny(&asked.id);
+    let ended = asked.end();
+    assert!(
+        ended.code != 0 && ended.stderr.contains("[remote rejected]") && ended.stderr.contains("(denied)"),
+        "{}",
+        ended.stderr
+    );
+
+    // The signature of a command, over the same bytes.
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!(w.answer(&asked.id, &w.sign(&asked.id)), 200);
+    let id = asked.id.clone();
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("the approval did not verify"), "{}", ended.stderr);
+    w.reaches(&id, "rejected");
+    assert!(w.log("host-a").contains("ALERT bad approval"));
+
+    // Whoever asked leaves.
+    let mut child = push(&w, &["origin", "HEAD:bot/x"]).process_group(0).spawn().unwrap();
+    let mut said = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+    let id = said.find_map(|l| l.split_once("/r/").map(|(_, id)| id.trim().to_owned())).unwrap();
+    sh(&format!("kill -TERM -{}", child.id()));
+    child.wait().unwrap();
+    w.reaches(&id, "cancelled");
+
+    // The policy changes while it waits.
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    let policy = w.dir.join("host-a/policy.yaml");
+    let before = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(&policy, before.replace("bot/*", "other/*")).unwrap();
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.stderr.contains("the policy changed while waiting"), "{}", ended.stderr);
+    std::fs::write(&policy, before).unwrap();
+
+    // Somebody else moves the branch while it waits: their commit stays.
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    let at_main = at(&w, "main");
+    let web = w.dir.join("github/example/web.git");
+    sh(&format!("git -c safe.directory='*' -C {0} branch bot/x main && chown -R git {0}", web.display()));
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let id = asked.id.clone();
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("the server refused it"), "{}", ended.stderr);
+    w.reaches(&id, "failed");
+    assert_eq!(at(&w, "bot/x"), at_main);
+
+    // Straight to the socket: a pack that is not one, one that is cut, and a branch that is not where it says.
+    let new = String::from_utf8(git(&w, "bot", BOT, &["-C", "web", "rev-parse", "HEAD"]).stdout).unwrap().trim().to_owned();
+    let ask = |old: &str, bytes: usize| {
+        format!(r#"{{"git_push":"github:example/web","branch":"bot/new","old":{old},"new":"{new}","pack_bytes":{bytes}}}"#)
+    };
+    let garbage = "x".repeat(50);
+    for (line, why) in [
+        (ask("null", 50) + "\n" + &garbage, "the pack is not right"),
+        (ask("null", 60) + "\n" + &garbage, "the push did not arrive whole"),
+        (ask(&format!("\"{new}\""), 50) + "\n" + &garbage, "bot/new moved at GitHub: fetch and try again"),
+        (ask("null", 200 << 20), "the push is too big"),
+        (ask("null", 50).replace("bot/new", "main"), "the policy does not let bot push to main"),
+        (ask("null", 50).replace("bot/new", "bot/../x"), "request not understood"),
+    ] {
+        let said = raw(&w, &line);
+        assert!(said.contains(why), "{why}: {said}");
+    }
+
+    // Without the key that can write, nobody is even asked.
+    std::fs::remove_file(w.dir.join("host-a/keys/bot/github/example/web.write")).unwrap();
+    refused(&["origin", "HEAD:bot/new"], "sudo nedry key add bot github:example/web --write");
+    // And with the key that only reads in its place, the server does not take it.
+    let folder = w.dir.join("host-a/keys/bot/github/example");
+    std::fs::copy(folder.join("web.read"), folder.join("web.write")).unwrap();
+    let asked = self::asked(&w, &["origin", "HEAD:bot/new"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("rejected"), "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/new"), "");
 }

@@ -1,0 +1,211 @@
+//! A push, from what the requester sends to what reaches GitHub. The packs wait on the disk, in files without a name: the
+//! service has little memory, and nobody can change a file that is in no folder.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, ErrorKind, Read, Seek, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nedry_approval::{AuthorizedPush, Site, authorize_push};
+use nedry_core::{
+    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, MAX_REASON_CHARS, PendingPush, PushFacts, Requester, push_code,
+    sha256_of,
+};
+
+use crate::config::{self, Runner};
+use crate::daemon::{Daemon, Out, Question, Reading, Stop, audit, now, state_of};
+use crate::hub::{Answer, Kind};
+use crate::look::MAX_PACK_BYTES;
+use crate::{keys, runner};
+
+/// Of one requester, waiting or on its way. Each one takes room on the disk.
+const MAX_PUSHES: usize = 2;
+/// Where systemd gives no folder on the disk, what is written counts as memory of the service.
+const MAX_WITHOUT_DISK: u64 = 16 * 1024 * 1024;
+/// The next bytes of the pack.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+pub fn unnamed(folder: &std::path::Path) -> std::io::Result<File> {
+    let name = nedry_core::random_id().ok_or_else(|| std::io::Error::other("no randomness available"))?;
+    let path = folder.join(format!("pack-{name}"));
+    let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    std::fs::remove_file(path)?;
+    Ok(file)
+}
+
+impl Daemon {
+    /// The folder for the packs, and how big one may be there.
+    fn packs(&self) -> (PathBuf, u64) {
+        match std::env::var_os("CACHE_DIRECTORY") {
+            Some(folder) => (folder.into(), MAX_PACK_BYTES),
+            None => (PathBuf::from(&self.config.run_dir).join("jobs"), MAX_WITHOUT_DISK),
+        }
+    }
+
+    pub fn push(&self, from: &mut BufReader<&UnixStream>, cli: &Arc<Out>, who: &Requester, ask: AskPush) -> Result<i32, Stop> {
+        let refuse = |why: String| (EXIT_REFUSED, why);
+        let missing = |why: String| (EXIT_UNAVAILABLE, why);
+        let AskPush { git_push: repo, branch, old, new, pack_bytes, reason } = ask;
+        // Policy first: nothing is read, and GitHub is not asked, for what it does not allow.
+        let policy = self.policy_for(who).map_err(refuse)?;
+        let rule = policy
+            .push(&who.name, &repo, &branch)
+            .ok_or_else(|| refuse(format!("the policy does not let {} push to {branch} of {repo}", who.name)))?;
+        let read = policy
+            .read(&who.name, &repo)
+            .ok_or_else(|| refuse(format!("to push, {} also needs a git-read rule for {repo}", who.name)))?;
+        if self.config.runner != Runner::Systemd {
+            return Err(missing("pushing needs a host with systemd".into()));
+        }
+        let (read_key, write_key) = (keys::read_key(&self.dir, &who.name, &repo), keys::write_key(&self.dir, &who.name, &repo));
+        for (key, option) in [(&read_key, ""), (&write_key, " --write")] {
+            if !key.is_file() {
+                return Err(missing(format!("there is no key for it yet: sudo nedry key add {} {repo}{option}", who.name)));
+            }
+        }
+        let credentials = self.credentials(&rule.approvers).map_err(refuse)?;
+        let (folder, max) = self.packs();
+        if pack_bytes > max {
+            return Err(refuse(format!("the push is too big: {} MB at most", max / (1024 * 1024))));
+        }
+        if reason.chars().count() > MAX_REASON_CHARS {
+            return Err(refuse("the reason is too long".into()));
+        }
+        let _room = Reading::begin(&self.pushing, &who.name, MAX_PUSHES)
+            .ok_or_else(|| refuse(format!("{} already has {MAX_PUSHES} pushes here: wait for one to end", who.name)))?;
+        let slot = self.limiter.begin(&who.label(), &self.config.limits, Instant::now()).map_err(refuse)?;
+
+        let disk = |e: std::io::Error| (EXIT_UNAVAILABLE, format!("the push could not be kept: {e}"));
+        let mut pack = unnamed(&folder).map_err(disk)?;
+        let _ = from.get_ref().set_read_timeout(Some(PATIENCE));
+        cli.send(&CliEvent::Ready);
+        let arrived = std::io::copy(&mut from.take(pack_bytes), &mut pack);
+        if arrived.as_ref().is_err_and(|e| e.kind() != ErrorKind::WouldBlock) {
+            arrived.map_err(disk)?;
+        } else if !arrived.is_ok_and(|n| n == pack_bytes) {
+            return Err(refuse("the push did not arrive whole".into()));
+        }
+        pack.flush().and_then(|()| pack.rewind()).map_err(disk)?;
+
+        // `runner` starts this same program, inside of its units.
+        let nedry = std::env::current_exe().map_err(|e| missing(e.to_string()))?;
+        let id = nedry_core::random_id().ok_or_else(|| missing("no randomness available".into()))?;
+        let how = runner::GitRead { id: &id, key: &read_key, github: &self.config.github, v2: true };
+        let theirs = runner::theirs(&nedry, &read, &branch, &how, unnamed(&folder).map_err(disk)?).map_err(missing)?;
+        if theirs.at != old {
+            return Err(refuse(format!("{branch} moved at GitHub: fetch and try again")));
+        }
+        if theirs.at.as_ref() == Some(&new) {
+            return Err(refuse(format!("{branch} is already at that commit")));
+        }
+        // `PACK`, the version and the number of objects.
+        let mut head = [0u8; 12];
+        let empty = pack.read_exact(&mut head).is_ok() && head.ends_with(&[0; 4]);
+        pack.rewind().map_err(disk)?;
+        if empty && theirs.base.as_ref() != Some(&new) {
+            return Err(refuse(
+                "GitHub already has that commit in another branch, so there is nothing to show: add a commit".into(),
+            ));
+        }
+        let look = runner::look(&nedry, &id, &theirs, &new, &pack).map_err(refuse)?;
+        pack.rewind().map_err(disk)?;
+        let (pack_sha256, pack_bytes) = sha256_of(&mut pack).map_err(disk)?;
+
+        let facts = PushFacts {
+            host: self.config.host.clone(),
+            requester: who.clone(),
+            repo,
+            branch,
+            old: theirs.at.clone(),
+            new,
+            pack_sha256,
+            pack_bytes,
+            look,
+            reason,
+            rule: rule.rule,
+            now: now(),
+        };
+        drop(theirs);
+        let pending = PendingPush::new(facts).map_err(refuse)?;
+        let id = pending.push().id.clone();
+        let code = push_code(pending.bytes());
+        let event = self.event(&id, &code, pending.push().expires_at);
+        let shown = self.view.show_push(&pending, &code);
+        let question =
+            Question { id: &id, kind: Kind::Push, bytes: pending.bytes(), expires_at: pending.push().expires_at, event: &event };
+        let answer = self.wait_answer(cli, &question, &credentials);
+        self.hub.forget(&id);
+        drop(shown);
+        let authorized = answer.and_then(|a| self.decide_push(pending, pack, a, who));
+        drop(slot);
+        let job = match authorized {
+            Ok(job) => job,
+            Err(stop) => {
+                let (state, kind) = state_of(&stop);
+                self.tell(&event, kind);
+                self.hub.report(&id, state, None);
+                return Err(stop);
+            }
+        };
+
+        let push = job.push();
+        let detail = |exit: Option<i32>, why: Option<&str>| {
+            serde_json::json!({ "id": id, "by": job.by(), "repo": push.repo, "branch": push.branch, "old": push.old, "new": push.new,
+                "pack": push.pack_sha256, "exit": exit, "why": why })
+        };
+        // Written before the key that can write is used.
+        audit("push", &self.config.host, who, detail(None, None));
+        cli.send(&CliEvent::Started);
+        self.hub.report(&id, "running", None);
+        self.tell(&event, EventKind::Running);
+        let sent = runner::push(&nedry, &job, &write_key, &self.config.github);
+        let exit = i32::from(sent.is_err());
+        audit("push done", &self.config.host, who, detail(Some(exit), sent.as_ref().err().map(String::as_str)));
+        self.tell(&event, if exit == 0 { EventKind::Done } else { EventKind::Failed });
+        self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
+        sent.map(|()| 0).map_err(|why| (1, why))
+    }
+
+    /// Like `decide`: with the files in force now.
+    fn decide_push(
+        &self,
+        pending: PendingPush,
+        pack: File,
+        answer: Answer,
+        who: &Requester,
+    ) -> Result<AuthorizedPush<File>, Stop> {
+        let assertion = self.assertion(answer, who)?;
+        let unavailable = |e| (EXIT_UNAVAILABLE, e);
+        let asked = pending.push();
+        let policy = self.policy_for(who).map_err(unavailable)?;
+        let rule = policy.push(&who.name, &asked.repo, &asked.branch).filter(|r| r.rule == asked.rule);
+        let (Some(rule), Some(_)) = (rule, policy.read(&who.name, &asked.repo)) else {
+            return Err((EXIT_REFUSED, "the policy changed while waiting".into()));
+        };
+        let pinned = config::approvers(&self.dir).map_err(unavailable)?;
+        let site = Site { origin: &self.config.origin, rp_id: &self.config.hub_name };
+        let id = asked.id.clone();
+        let done = authorize_push(pending, pack, &assertion, &site, &pinned, &rule.approvers, now());
+        self.checked(done, &id, who)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_without_a_name_is_in_no_folder() {
+        let folder = std::env::temp_dir().join(format!("nedry-unnamed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut file = unnamed(&folder).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        file.write_all(b"abc").unwrap();
+        file.rewind().unwrap();
+        assert_eq!(sha256_of(&mut file).unwrap(), (nedry_core::hex(&nedry_core::sha256(&[b"abc"])), 3));
+        std::fs::remove_dir(folder).unwrap();
+    }
+}

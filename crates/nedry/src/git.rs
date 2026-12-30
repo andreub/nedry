@@ -10,7 +10,7 @@ use std::process::Command;
 use nedry_core::{AskRead, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Repo, unb64};
 
 pub const USAGE: &str = "\
-nedry git setup     for this user, git clone, fetch and pull from GitHub go through Nedry
+nedry git setup     for this user, git clone, fetch, pull and push with GitHub go through Nedry
 nedry git remove    undo it
 Run it as the user of the agent, not as root. Addresses are like git@github.com:owner/name.git";
 const HELPER: &str = "nedry git-ssh";
@@ -61,6 +61,7 @@ pub fn main(args: &[String]) -> i32 {
 #[derive(Debug, PartialEq)]
 enum Call {
     Read(Repo),
+    Push(Repo),
     /// Another machine, or something that is not Git.
     Other,
     Refused(String),
@@ -87,14 +88,16 @@ fn understand(args: &[String]) -> Call {
     let command = words.map(String::as_str).collect::<Vec<_>>().join(" ");
     let parts = shlex::split(&command).unwrap_or_default();
     let [program, path] = parts.as_slice() else {
-        return Call::Refused("only git clone, fetch and pull work with GitHub through Nedry".into());
+        return Call::Refused("only git clone, fetch, pull and push work with GitHub through Nedry".into());
     };
-    if program != "git-upload-pack" {
-        return Call::Refused("pushing through Nedry does not work yet: it only reads".into());
-    }
+    let call = match program.as_str() {
+        "git-upload-pack" => Call::Read,
+        "git-receive-pack" => Call::Push,
+        _ => return Call::Refused("only git clone, fetch, pull and push work with GitHub through Nedry".into()),
+    };
     let path = path.trim_start_matches('/').trim_end_matches('/');
     match format!("github:{}", path.strip_suffix(".git").unwrap_or(path)).parse() {
-        Ok(repo) => Call::Read(repo),
+        Ok(repo) => call(repo),
         Err(e) => Call::Refused(e),
     }
 }
@@ -111,6 +114,7 @@ pub fn ssh(args: &[String]) -> i32 {
             eprintln!("nedry: {why}");
             EXIT_REFUSED
         }
+        Call::Push(repo) => crate::git_push::serve(repo),
         Call::Read(git_read) => {
             let v2 = std::env::var("GIT_PROTOCOL").is_ok_and(|v| v.split(':').any(|p| p == "version=2"));
             talk(&AskRead { git_read, v2 }).unwrap_or_else(|e| {
@@ -153,7 +157,7 @@ fn talk(ask: &AskRead) -> std::io::Result<i32> {
                 let _ = to.flush();
                 return Ok(exit);
             }
-            CliEvent::Pending { .. } | CliEvent::Notified { .. } | CliEvent::Report { .. } => {}
+            CliEvent::Ready | CliEvent::Pending { .. } | CliEvent::Notified { .. } | CliEvent::Report { .. } => {}
         }
     }
 }
@@ -184,13 +188,17 @@ mod tests {
         ] {
             assert_eq!(call(line), repo("github:example/web"), "{line}");
         }
+        assert_eq!(
+            call("git@github.com \"git-receive-pack 'example/web.git'\""),
+            Call::Push("github:example/web".parse().unwrap())
+        );
         for line in
             ["git@example.com \"git-upload-pack 'a/b'\"", "-G", "", "git@github.com.example.com \"git-upload-pack 'a/b'\""]
         {
             assert_eq!(call(line), Call::Other, "{line}");
         }
         for line in [
-            "git@github.com \"git-receive-pack 'example/web.git'\"",
+            "git@github.com \"git-shell 'example/web.git'\"",
             "git@github.com",
             "git@github.com \"git-upload-pack 'a/b'; id\"",
             "git@github.com \"git-upload-pack '../b'\"",

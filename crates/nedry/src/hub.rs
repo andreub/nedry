@@ -18,6 +18,15 @@ use crate::signed::{self, Proposal};
 const SILENCE: Duration = Duration::from_secs(25);
 const MAX_ANSWER: usize = 64 * 1024;
 const REQUESTS: &str = "/api/v1/requests";
+const PUSHES: &str = "/api/v1/pushes";
+
+/// What a person is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Run,
+    Policy,
+    Push,
+}
 
 pub enum Answer {
     Assertion(Box<Assertion>),
@@ -28,6 +37,7 @@ pub enum Answer {
 
 #[derive(Clone)]
 struct Waiting {
+    kind: Kind,
     /// Where it is published.
     path: String,
     bytes: Vec<u8>,
@@ -107,8 +117,9 @@ impl Hub {
 
     /// Publishes a request. The answer, if any, arrives through `answer`. `credentials` are the ids of the passkeys
     /// that may approve it, so that the phone offers the right one.
-    pub fn publish(&self, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        self.publish_at(REQUESTS.into(), id, bytes, credentials, answer)
+    pub fn publish(&self, kind: Kind, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
+        let path = if kind == Kind::Push { PUSHES } else { REQUESTS };
+        self.publish_at(kind, path.into(), id, bytes, credentials, answer)
     }
 
     /// The same for a new policy. `proposal` is the one that the phone waits for.
@@ -123,15 +134,23 @@ impl Hub {
         // It comes from the hub, and goes into the first line of a request.
         let plain = proposal.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         let proposal = if plain { proposal } else { "" };
-        self.publish_at(format!("/api/v1/policies?proposal={proposal}"), id, bytes, credentials, answer)
+        self.publish_at(Kind::Policy, format!("/api/v1/policies?proposal={proposal}"), id, bytes, credentials, answer)
     }
 
     pub fn refuse_policy(&self, why: PolicyRefused) {
         let _ = self.reports.send(Report::PolicyRefused(why));
     }
 
-    fn publish_at(&self, path: String, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        let waiting = Waiting { path, bytes: bytes.to_vec(), credentials: credentials.join(","), answer };
+    fn publish_at(
+        &self,
+        kind: Kind,
+        path: String,
+        id: &str,
+        bytes: &[u8],
+        credentials: &[String],
+        answer: Sender<Answer>,
+    ) -> Result<()> {
+        let waiting = Waiting { kind, path, bytes: bytes.to_vec(), credentials: credentials.join(","), answer };
         lock(&self.waiting).insert(id.to_owned(), waiting.clone());
         self.send_request(&waiting)
     }
@@ -140,9 +159,9 @@ impl Hub {
         lock(&self.link).clone()
     }
 
-    /// What waits for an answer: the bytes of each one, and whether it is a policy.
-    pub fn waiting(&self) -> Vec<(Vec<u8>, bool)> {
-        lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.path != REQUESTS)).collect()
+    /// What waits for an answer: the bytes of each one, and what it is.
+    pub fn waiting(&self) -> Vec<(Vec<u8>, Kind)> {
+        lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.kind)).collect()
     }
 
     fn send_request(&self, w: &Waiting) -> Result<()> {
@@ -152,6 +171,7 @@ impl Hub {
         }
         match post(&self.client, &self.sending, &w.path, &[(CREDENTIALS_HEADER, &w.credentials)], &w.bytes)? {
             200 => Ok(()),
+            404 if w.kind == Kind::Push => Err(Error::other("it is older than this host and does not know pushes: update it")),
             status => Err(Error::other(format!("the hub answered {status}"))),
         }
     }

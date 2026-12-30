@@ -7,7 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, Requester, unb64};
+use nedry_core::{PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push, Request, Requester, unb64};
 use nedry_policy::{Change, What};
 
 /// Folder of the pages. Without one, nothing is written.
@@ -74,6 +74,10 @@ impl View {
     /// The same for a new policy.
     pub fn show_policy(&self, pending: &PendingPolicy, code: &str) -> Shown {
         self.put(&pending.change().id, || policy_page(pending.change(), code))
+    }
+
+    pub fn show_push(&self, pending: &PendingPush, code: &str) -> Shown {
+        self.put(&pending.push().id, || push_page(pending.push(), code))
     }
 
     fn put(&self, id: &str, page: impl FnOnce() -> String) -> Shown {
@@ -152,6 +156,45 @@ fn policy_page(p: &PolicyChange, code: &str) -> String {
             row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
         }
     }
+    row(&mut html, "Expires / Caduca", &utc(p.expires_at));
+    html.push_str("</dl>\n</body>\n</html>\n");
+    html
+}
+
+/// The page of a push. What it brings is what this host saw in the pack.
+fn push_page(p: &Push, code: &str) -> String {
+    let (yes, no) = ("<b>yes / sí</b>", "no / no");
+    let mut html = start(&p.host);
+    row(&mut html, "Host / Host", &text(&p.host, ""));
+    row(&mut html, "Code / Código", &text(code, ""));
+    row(&mut html, "Requester / Solicitante", &who(&p.requester));
+    row(&mut html, "Pushes to / Sube a", &format!("{} <b>{}</b>", text(&p.repo.to_string(), ""), text(p.branch.as_str(), "")));
+    let old = p.old.as_ref().map_or("new branch / rama nueva", |c| c.as_str());
+    row(&mut html, "From, to / De, a", &format!("<code>{old}<br>{}</code>", p.new.as_str()));
+    row(&mut html, "Only adds commits / Solo añade commits", if p.look.advances { yes } else { no });
+    row(&mut html, "Changes workflows / Cambia workflows", if p.look.workflows { yes } else { no });
+    if p.look.older_missing {
+        row(&mut html, "Note / Nota", "older commits are not in the list / faltan commits anteriores en la lista");
+    }
+    let list = |lines: Vec<String>, total: usize| {
+        let hidden = total.saturating_sub(lines.len());
+        let more = if hidden > 0 { format!("<p><b>+{hidden}</b></p>") } else { String::new() };
+        format!("<ol>{}</ol>{more}", lines.concat())
+    };
+    let commits = p.look.commits.iter().map(|c| {
+        let id: String = c.id.as_str().chars().take(12).collect();
+        format!("<li>{}<br><span class=\"small\">{id} {}</span></li>", text(&c.subject, ""), text(&c.author, ""))
+    });
+    row(&mut html, "Commits / Commits", &list(commits.collect(), p.look.commits_total));
+    let files = p.look.files.iter().map(|f| format!("<li><code>{} {}</code></li>", f.change, text(&f.path, "")));
+    row(&mut html, "Files / Ficheros", &list(files.collect(), p.look.files_total));
+    row(
+        &mut html,
+        "Pack / Pack",
+        &format!("{} bytes <span class=\"small\">sha256 {}</span>", p.pack_bytes, text(&p.pack_sha256, "")),
+    );
+    row(&mut html, "Reason / Motivo", &text(&p.reason, ""));
+    row(&mut html, "Rule / Regla", &text(&p.rule, ""));
     row(&mut html, "Expires / Caduca", &utc(p.expires_at));
     html.push_str("</dl>\n</body>\n</html>\n");
     html

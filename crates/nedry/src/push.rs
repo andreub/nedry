@@ -1,7 +1,8 @@
 //! Sends an approved push. It speaks Git's own protocol, so no other program opens what the requester sent while the key that
 //! can write is around, and the other side gets the same bytes that were signed.
 
-use std::io::{BufRead, BufReader, Error, Read, Result, Write};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
+use std::process::{Command, Stdio};
 
 use nedry_core::{Branch, Commit};
 
@@ -18,7 +19,7 @@ pub struct Move<'a> {
 }
 
 /// One line of the protocol: four hexadecimal digits with its length, and the text. `None` is the end of a list.
-fn line(from: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
+pub fn line(from: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
     let bad = || Error::other("the other side does not speak like a Git server");
     let mut size = [0u8; 4];
     from.read_exact(&mut size)?;
@@ -90,6 +91,55 @@ pub fn send(from: impl Read, mut to: impl Write, pack: &mut impl Read, change: &
         None => Ok(()),
         Some(_) => Err(Error::other("the server answered about something else too")),
     }
+}
+
+/// `nedry git-push BRANCH OLD NEW SSH [ARGUMENTS]`, only for `nedryd`, in the unit that has the key. The pack comes in its input.
+pub fn main(args: &[String]) -> i32 {
+    match pushed(args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn pushed(args: &[String]) -> std::result::Result<(), String> {
+    let [branch, old, new, ssh, rest @ ..] = args else { return Err("only nedryd uses this".into()) };
+    let branch = Branch::try_from(branch.clone())?;
+    let old = if old == "none" { None } else { Some(Commit::try_from(old.clone())?) };
+    let new = Commit::try_from(new.clone())?;
+    let mut child = Command::new(ssh)
+        .args(rest)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{ssh}: {e}"))?;
+    let (Some(to), Some(from), Some(errors)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        return Err("ssh did not start".into());
+    };
+    // Read all the time, or a server that says a lot would wait for ever.
+    let errors = std::thread::spawn(move || {
+        let (mut errors, mut said) = (errors, Vec::new());
+        let _ = errors.by_ref().take(16 * 1024).read_to_end(&mut said);
+        let _ = std::io::copy(&mut errors, &mut std::io::sink());
+        String::from_utf8_lossy(&said).into_owned()
+    });
+    let change = Move { branch: &branch, old: old.as_ref(), new: &new };
+    let sent = send(from, to, &mut std::io::stdin().lock(), &change);
+    if sent.is_err() {
+        // It may still be waiting for something.
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let said = errors.join().unwrap_or_default();
+    sent.map_err(|e| {
+        // Cut in the middle: the reason is in what `ssh` said.
+        let cut = matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe);
+        let line = said.lines().map(str::trim).rfind(|l| !l.is_empty()).filter(|_| cut);
+        line.map_or_else(|| e.to_string(), |l| format!("GitHub did not take it: {l}"))
+    })
 }
 
 /// The other side chose the words: they go to a terminal.

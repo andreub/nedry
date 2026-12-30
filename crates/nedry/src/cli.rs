@@ -127,7 +127,7 @@ fn attach_script(step: &mut Step, files: &mut Vec<AskFile>) -> Result<(), String
 
 /// Ends this program, which cancels the request, if the other side of its output goes away while it waits. Without a
 /// terminal, a cut `ssh` or `docker exec` sends no signal, and somebody could approve what nobody waits for.
-fn leave_with_the_output(waiting: Arc<AtomicBool>) {
+pub fn leave_with_the_output(waiting: Arc<AtomicBool>) {
     use rustix::event::{PollFd, PollFlags, poll};
     std::thread::spawn(move || {
         let out = std::io::stdout();
@@ -169,7 +169,7 @@ fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
             CliEvent::Notified { channel, ok: false } => {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
-            CliEvent::Started | CliEvent::Report { .. } => {}
+            CliEvent::Ready | CliEvent::Started | CliEvent::Report { .. } => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

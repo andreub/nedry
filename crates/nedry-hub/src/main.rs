@@ -30,7 +30,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Request, b64};
+use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -275,15 +275,36 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     }
     let mut summary = list::Summary::new(&request, &bytes);
     summary.host_version = hub.version_before(&request);
-    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials(&headers), summary));
-    if status == StatusCode::OK {
-        hub.close_in_time(request.id, request.expires_at);
+    let entry = Entry::new(host, bytes, request.expires_at, credentials(&headers), summary);
+    hub.keep(request.id, entry)
+}
+
+/// The same for a push.
+async fn publish_push(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status,
+    };
+    let Ok(push) = serde_json::from_slice::<Push>(&bytes) else { return StatusCode::BAD_REQUEST };
+    if push.host != host {
+        return StatusCode::FORBIDDEN;
     }
-    status
+    let summary = list::Summary::of_push(&push, &bytes);
+    let entry = Entry::new(host, bytes, push.expires_at, credentials(&headers), summary);
+    hub.keep(push.id, entry)
 }
 
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
 impl Hub {
+    fn keep(self: &Arc<Self>, id: String, entry: Entry) -> StatusCode {
+        let expires_at = entry.expires_at;
+        let status = self.store(id.clone(), entry);
+        if status == StatusCode::OK {
+            self.close_in_time(id, expires_at);
+        }
+        status
+    }
+
     fn store(&self, id: String, new: Entry) -> StatusCode {
         let mut requests = lock(&self.requests);
         if let Some(old) = requests.get_mut(&id) {
@@ -381,6 +402,8 @@ struct View {
     credentials: Vec<String>,
     /// It is a new policy, not a command.
     policy: bool,
+    /// It is a push.
+    push: bool,
     host_version: Option<String>,
 }
 
@@ -399,6 +422,7 @@ impl Hub {
             request: b64(&entry.bytes),
             credentials: entry.credentials.clone(),
             policy: entry.summary.policy,
+            push: entry.summary.push.is_some(),
             host_version: entry.summary.host_version.clone(),
         })
     }
@@ -550,6 +574,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/passkeys/held", post(held::report))
         .route("/api/v1/passkeys/trust", post(held::endorse))
         .route("/api/v1/hosts/remove", post(hosts::remove))
+        .route("/api/v1/pushes", post(publish_push))
         .route("/api/v1/policies", post(policies::publish))
         .route("/api/v1/policies/active", post(policies::active))
         .route("/api/v1/policies/refused", post(policies::refused))

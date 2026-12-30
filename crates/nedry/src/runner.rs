@@ -4,7 +4,7 @@
 //! with it, and it goes on if the daemon restarts (then its output is lost, and a program
 //! that cannot write may end). `runner: direct` is for containers without systemd.
 
-use std::fs::{DirBuilder, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, chown};
@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use nedry_approval::AuthorizedRequest;
+use nedry_approval::{AuthorizedPush, AuthorizedRequest};
 use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, Look, PATH_DIRS, Request, Step, unb64};
 use nedry_policy::{Account, AllowedRead};
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -227,8 +227,8 @@ pub fn read(job: &AllowedRead, how: &GitRead, limit: Duration, from: UnixStream,
 }
 
 /// Before a push: where the branch is at GitHub, with the key that only reads.
-/// `nedry` is this program, which runs `look::theirs` inside of the unit.
-pub fn theirs(nedry: &Path, job: &AllowedRead, branch: &Branch, how: &GitRead) -> Result<Theirs, String> {
+/// `nedry` is this program, which runs `look::theirs` inside of the unit. The answer goes to `file`.
+pub fn theirs(nedry: &Path, job: &AllowedRead, branch: &Branch, how: &GitRead, mut file: File) -> Result<Theirs, String> {
     let exchange = key_exchange()?;
     let unit = format!("nedry-theirs-{}.service", how.id);
     let mut command = with_key(&unit, &format!("looks at {}", job.repo()), how.key, how.github, LOOK_TIME);
@@ -236,7 +236,8 @@ pub fn theirs(nedry: &Path, job: &AllowedRead, branch: &Branch, how: &GitRead) -
     command.arg(format!("--setenv=GIT_SSH_COMMAND={SSH} {}", ssh_options(&unit, how.github, &exchange).join(" ")));
     command.arg("--").arg(nedry).args(["git-look", "theirs"]);
     command.arg(format!("git@{}:{}/{}.git", how.github.host, job.repo().owner(), job.repo().name())).arg(branch.as_str());
-    Theirs::read(&collect(command, std::io::empty(), look::MAX_PACK_BYTES.saturating_add(1024))?)
+    collect(command, std::io::empty(), &mut file, look::MAX_PACK_BYTES.saturating_add(1024))?;
+    Theirs::read(file)
 }
 
 /// Before a push: what the pack of the requester brings. It is the dangerous one, so it has no network, no key, and a user that
@@ -253,52 +254,70 @@ pub fn look(nedry: &Path, id: &str, theirs: &Theirs, new: &Commit, pack: impl Re
     command.args(["--property=SystemCallFilter=~@network-io", "--property=SystemCallErrorNumber=EPERM"]);
     command.arg("--").arg(nedry).args(["git-look", "pack", new.as_str()]);
     if let Some(base) = &theirs.base {
-        command.arg(base.as_str()).arg(theirs.pack.len().to_string());
+        command.arg(base.as_str()).arg(theirs.pack_bytes.to_string());
     }
-    let said = collect(command, theirs.pack.as_slice().chain(pack), 4 * 1024 * 1024)?;
+    let first = theirs.pack().map_err(|e| e.to_string())?;
+    let mut said = Vec::new();
+    collect(command, first.chain(pack), &mut said, 4 * 1024 * 1024)?;
     serde_json::from_slice(&said).map_err(|_| "what is pushed could not be read".to_owned())
 }
 
-/// For each of the two steps before a push.
-const LOOK_TIME: Duration = Duration::from_secs(60);
-
-fn read_up_to(from: Option<impl Read>, max: u64) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    if let Some(mut from) = from {
-        let _ = from.by_ref().take(max).read_to_end(&mut bytes);
-        // The rest is not kept, but whoever writes it has to be able to end.
-        let _ = std::io::copy(&mut from, &mut std::io::sink());
-    }
-    bytes
+/// Sends an approved push: the only unit that ever has the key that can write. `push::main` runs inside of it, and gets the
+/// same bytes that were signed.
+pub fn push(nedry: &Path, job: &AuthorizedPush<File>, key: &Path, github: &GitHub) -> Result<(), String> {
+    let exchange = key_exchange()?;
+    let push = job.push();
+    let unit = format!("nedry-push-{}.service", push.id);
+    let mut command = with_key(&unit, &format!("pushes to {}", push.repo), key, github, LOOK_TIME);
+    command.arg("--").arg(nedry).args(["git-push", push.branch.as_str()]);
+    command.args([push.old.as_ref().map_or("none", Commit::as_str), push.new.as_str(), SSH]);
+    command.args(ssh_options(&unit, github, &exchange)).arg(format!("git@{}", github.host));
+    command.arg(format!("git-receive-pack '{}/{}.git'", push.repo.owner(), push.repo.name()));
+    collect(command, job.pack(), &mut Vec::new(), 1024)
 }
 
-/// Runs a unit until its end, and gives what it wrote. Its errors only have one line.
-fn collect(mut command: Command, mut input: impl Read + Send, max: u64) -> Result<Vec<u8>, String> {
+/// For each of the steps of a push.
+const LOOK_TIME: Duration = Duration::from_secs(60);
+
+/// Copies up to `max` bytes. The rest is not kept, but whoever writes it has to be able to end. `false`: there was more.
+fn copy_up_to(from: Option<impl Read>, to: &mut impl Write, max: u64) -> std::io::Result<bool> {
+    let Some(mut from) = from else { return Ok(true) };
+    let copied = std::io::copy(&mut from.by_ref().take(max), to);
+    let rest = std::io::copy(&mut from, &mut std::io::sink());
+    copied?;
+    Ok(rest? == 0)
+}
+
+/// Runs a unit until its end, and keeps what it wrote. Its errors only have one line.
+fn collect(mut command: Command, mut input: impl Read + Send, to: &mut (impl Write + Send), max: u64) -> Result<(), String> {
     let error = |e: std::io::Error| format!("cannot start {SYSTEMD_RUN}: {e}");
     let mut child =
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().map_err(error)?;
     let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
     let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let (code, out, err) = std::thread::scope(|scope| {
-        let out = scope.spawn(|| read_up_to(out, max.saturating_add(1)));
-        let err = scope.spawn(|| read_up_to(err, 64 * 1024));
+    let mut said = Vec::new();
+    let (code, whole) = std::thread::scope(|scope| {
+        let out = scope.spawn(|| copy_up_to(out, to, max));
+        scope.spawn(|| copy_up_to(err, &mut said, 64 * 1024));
         scope.spawn(move || {
             // It may end before it reads everything, and then its own words say why.
             let _ = stdin.map(|mut to| std::io::copy(&mut input, &mut to));
         });
         let code = wait(child, group, LOOK_TIME.saturating_add(Duration::from_secs(10)));
-        (code, out.join().unwrap_or_default(), err.join().unwrap_or_default())
+        (code, out.join())
     });
     if code != 0 {
-        let why = String::from_utf8_lossy(&err);
+        let why = String::from_utf8_lossy(&said);
         let why: String =
             why.trim().lines().next_back().unwrap_or_default().chars().filter(|c| !c.is_control()).take(400).collect();
         return Err(if why.is_empty() { "it did not start, took too long, or needed too much memory".into() } else { why });
     }
-    if u64::try_from(out.len()).map_or(true, |n| n > max) {
-        return Err("the answer is too long".into());
+    match whole {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err("the answer is too long".into()),
+        Ok(Err(e)) => Err(format!("the answer could not be kept: {e}")),
+        Err(_) => Err("the answer could not be kept".into()),
     }
-    Ok(out)
 }
 
 /// What every unit about Git has. The network is apart.
@@ -479,6 +498,13 @@ mod tests {
         nedry_policy::Policy::parse(&rule).unwrap().read("bot", &repo.parse().unwrap()).unwrap()
     }
 
+    fn tempfile() -> File {
+        let path = std::env::temp_dir().join(nedry_core::random_id().unwrap());
+        let file = OpenOptions::new().read(true).write(true).create_new(true).open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        file
+    }
+
     #[test]
     #[ignore = "needs systemd, and the program built: ./dev.sh --systemd"]
     fn a_push_is_looked_at_in_two_units() {
@@ -488,7 +514,7 @@ mod tests {
         let key = w.dir.join("key");
         let ask = |id: &str, repo: &str, branch: &str| {
             let how = GitRead { id, key: &key, github: &w.github, v2: true };
-            theirs(&nedry, &allowed(repo), &Branch::try_from(branch.to_owned()).unwrap(), &how)
+            theirs(&nedry, &allowed(repo), &Branch::try_from(branch.to_owned()).unwrap(), &how, tempfile())
         };
         let commit = |name: &str| Commit::try_from(text(&w.dir, &format!("git -C work rev-parse {name}"))).unwrap();
         let (one, two) = (commit("HEAD~1"), commit("HEAD"));
@@ -498,7 +524,7 @@ mod tests {
         let there = ask("a", "github:example/web", "bot/x").unwrap();
         eprintln!("GitHub: {} ms", start.elapsed().as_millis());
         assert_eq!((&there.at, &there.base), (&Some(one.clone()), &Some(one.clone())));
-        assert!(there.pack.len() < 2000, "it has the files too: {}", there.pack.len());
+        assert!(there.pack_bytes < 2000, "it has the files too: {}", there.pack_bytes);
         let start = Instant::now();
         let found = look(&nedry, "a", &there, &two, &pack[..]).unwrap();
         eprintln!("pack: {} ms", start.elapsed().as_millis());
@@ -511,7 +537,7 @@ mod tests {
         assert_eq!(look(&nedry, "b", &fresh, &two, &pack[..]).unwrap(), found);
         // A repository without commits.
         let empty = ask("c", "github:example/empty", "main").unwrap();
-        assert_eq!(empty, Theirs { at: None, base: None, pack: Vec::new() });
+        assert_eq!((&empty.at, &empty.base, empty.pack_bytes), (&None, &None, 0));
         let all = sh(&w.dir, "echo HEAD | git -C work pack-objects --revs --stdout -q");
         assert_eq!(look(&nedry, "c", &empty, &two, &all[..]).unwrap().files_total, 3);
 

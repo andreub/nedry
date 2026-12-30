@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{PolicyChange, Request, code, policy_code};
+use nedry_core::{PolicyChange, Push, Request, code, policy_code, push_code};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
@@ -35,6 +35,9 @@ pub struct Summary {
     created_at: u64,
     /// It is a new policy, and has no command.
     pub policy: bool,
+    /// It is a push, and has no command: the repository and the branch.
+    #[serde(default)]
+    pub push: Option<(String, String)>,
     /// What the thing that it updates had when it was asked: the hub, or that host.
     pub host_version: Option<String>,
 }
@@ -72,6 +75,7 @@ impl Summary {
             expires_at: request.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
+            push: None,
             host_version: None,
         }
     }
@@ -88,6 +92,24 @@ impl Summary {
             expires_at: change.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: true,
+            push: None,
+            host_version: None,
+        }
+    }
+
+    pub fn of_push(push: &Push, bytes: &[u8]) -> Self {
+        Summary {
+            host: push.host.clone(),
+            requester: push.requester.label(),
+            run_as: String::new(),
+            code: push_code(bytes),
+            command: Vec::new(),
+            more_steps: 0,
+            reason: cut(&push.reason),
+            expires_at: push.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: false,
+            push: Some((cut(&push.repo.to_string()), cut(push.branch.as_str()))),
             host_version: None,
         }
     }

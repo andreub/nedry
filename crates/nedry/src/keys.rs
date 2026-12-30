@@ -76,6 +76,10 @@ pub fn read_key(dir: &Path, who: &str, repo: &Repo) -> PathBuf {
     key_of(dir, who, repo, Use::Read)
 }
 
+pub fn write_key(dir: &Path, who: &str, repo: &Repo) -> PathBuf {
+    key_of(dir, who, repo, Use::Write)
+}
+
 fn key_of(dir: &Path, who: &str, repo: &Repo, what: Use) -> PathBuf {
     folder(dir, who, repo).join(format!("{}.{}", repo.name(), what.name()))
 }
