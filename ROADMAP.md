@@ -14,7 +14,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 7 | Native app | ⬜ Only if push falls short |
 | – | Automatic approval | ⬜ No date, on purpose |
 
-## Next: 0.5.0
+## Done: 0.5.0
 
 A clearer page for the phone, for the list with its history and for one request:
 
@@ -24,13 +24,13 @@ A clearer page for the phone, for the list with its history and for one request:
 4. ✅ The history stays after the hub restarts.
 5. ✅ The folder of the requester is a warning only when the command reads it.
 
-**Done when** the owner approves a real request with it, on their servers. The update from the phone is used for the first time to install it.
+On the servers of the owner since 2026-12-30: the hub and both hosts were updated from the phone, for the first time, and the last two requests were approved with the new page.
 
-## Then: 0.5.1
+## Next: 0.5.1
 
-Small things: a notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)), and "There is more below" in very short windows.
+Small things, written in [#45](https://github.com/andreub/nedry/pull/45): a notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)), and "There is more below" in very short windows.
 
-## Later: 0.6.0
+## Then: 0.6.0
 
 All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
 
