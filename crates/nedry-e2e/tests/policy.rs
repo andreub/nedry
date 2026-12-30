@@ -74,6 +74,42 @@ fn a_signed_policy_takes_effect_at_once_and_without_a_restart() {
     assert_eq!(asked.end().code, 0);
 }
 
+/// Only `stranger` may ask, and its requesters are in the policy.
+fn only_stranger_in_policy() -> String {
+    only_stranger().replacen("rules:\n", "requesters:\n  stranger:\n    user: \"1004\"\nrules:\n", 1)
+}
+
+/// The requesters move into the policy: the phone sends none for `requesters.yaml`, and the file goes.
+#[test]
+fn a_signed_policy_can_drop_the_requesters_file() {
+    let w = world();
+    let id = w.propose("host-a", &only_stranger_in_policy(), "").unwrap();
+    assert_eq!(w.answer(&id, &w.sign_policy(&id, &w.key)), 200);
+    w.reaches(&id, "succeeded");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), only_stranger_in_policy());
+    assert!(!w.dir.join("host-a/requesters.yaml").exists() && !w.dir.join("host-a/policy.next").exists());
+    let asked = Asked::wait(w.nedry("host-a", "stranger", STRANGER, &["--", "id", "-u"]).spawn().unwrap());
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "0\n");
+    // The requesters that are gone have no socket.
+    assert!(!w.socket("host-a", "bot").exists() && !w.socket("host-a", "reviewer").exists());
+}
+
+/// A cut in the middle of that change ends it, and the file goes too.
+#[test]
+fn a_cut_that_drops_the_requesters_file_ends_it() {
+    let mut w = world();
+    w.stop_host("host-a");
+    let next = serde_json::to_string(&(only_stranger_in_policy(), "")).unwrap();
+    let path = w.dir.join("host-a/policy.next");
+    std::fs::write(&path, next).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    w.start_host("host-a");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), only_stranger_in_policy());
+    assert!(!w.dir.join("host-a/requesters.yaml").exists() && !path.exists());
+    UnixStream::connect(w.socket("host-a", "stranger")).unwrap();
+}
+
 #[test]
 fn only_the_right_signature_changes_it() {
     let w = world();

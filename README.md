@@ -122,8 +122,8 @@ It needs systemd, a C library as new as the one of Debian 13, and the hub runnin
 ```bash
 id=$(docker create ghcr.io/andreub/nedry-host:0.3.1 x)
 docker cp "$id":/nedry . && docker cp "$id":/my-host . && docker rm "$id"
-nano my-host/*.yaml           # what may be asked, and by whom: read both files and change them
-id bot                        # the user of requesters.yaml must exist already
+nano my-host/*.yaml           # what may be asked, and by whom: read the policy and change it
+id bot                        # the user of the requesters must exist already
 sudo ./nedry install --name my-host --hub nedry.example.com --config my-host/
 sudo nedry verify
 ```
@@ -155,7 +155,7 @@ To build it yourself instead: `docker build --target host -t ghcr.io/andreub/ned
 
 After that, **Settings → the host → Policy** on the hub's page.
 
-`my-host/` has [`policy.yaml`](examples/host/policy.yaml), what each requester may ask for, and [`requesters.yaml`](examples/host/requesters.yaml), which Unix user is behind each name. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
+`my-host/` has [`policy.yaml`](examples/host/policy.yaml): what each requester may ask for, and in its `requesters` section which Unix user is behind each name. An older host with a `requesters.yaml` next to it still works; a policy with the section must not have that file. Without `--config` the host refuses everything. To update, get the new program and run `sudo ./nedry install`; add `--config` when the policy changes. `sudo nedry uninstall` removes it.
 
 By hand, on the host:
 

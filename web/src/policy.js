@@ -29,7 +29,7 @@ export async function policyRequestPage(app, data) {
     gains.length ? el('section', { class: 'warn gains' }, el('h2', {}, T.gains), el('ul', {}, gains)) : section(T.gains, small(T.noGains)),
     ...(losses.length ? [section(T.losses, el('ul', { class: 'losses' }, losses))] : []),
     ...(!gains.length && !losses.length ? [small(T.onlyText)] : []),
-    section(T.wholePolicy, ...[['policy.yaml', r.policy], ['requesters.yaml', r.requesters]].map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n'))))),
+    section(T.wholePolicy, ...[['policy.yaml', r.policy], ['requesters.yaml', r.requesters]].filter(([, text]) => text).map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n'))))),
     ...(view.length ? [section(T.secondView, ...view)] : []), ...controls);
   start();
 }
@@ -40,7 +40,7 @@ export function policyPage(app, { host, signed, versions }) {
   if (!now) return app.replaceChildren(heading, section(T.policy, small(T.noPolicy)));
   if (!signed) {
     return app.replaceChildren(heading, section(T.policy, small(T.policyFile)),
-      ...[['policy.yaml', now.policy], ['requesters.yaml', now.requesters]].map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n')))));
+      ...[['policy.yaml', now.policy], ['requesters.yaml', now.requesters]].filter(([, text]) => text).map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n')))));
   }
   // Only on this device, until the host has it.
   const key = `policy:${host}`, same = (a) => a.policy === now.policy && a.requesters === now.requesters;
@@ -49,16 +49,20 @@ export function policyPage(app, { host, signed, versions }) {
   const box = (label, id) => el('textarea', { id, 'aria-label': label, rows: 14, spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', wrap: 'off' });
   const policy = box('policy.yaml', 'policy'), requesters = box('requesters.yaml', 'requesters');
   requesters.rows = 7;
+  // Without requesters in the policy and in any version seen here, the box stays hidden and nothing is sent for it.
+  const requestersSection = section('requesters.yaml', small(T.requestersWhat), requesters);
+  let seen = Boolean(now.requesters || draft?.requesters);
+  const reveal = () => { seen = true; requestersSection.hidden = false; };
   const propose = el('button', { class: 'go', type: 'button', id: 'propose' }, T.propose), discard = el('button', { class: 'no plain', type: 'button', id: 'discard' }, T.undo);
   const status = el('p', { class: 'status', role: 'status' });
-  const texts = () => ({ policy: policy.value, requesters: requesters.value });
+  const texts = () => ({ policy: policy.value, requesters: seen ? requesters.value : '' });
   const changed = () => {
     const is = !same(texts());
     if (is) localStorage.setItem(key, JSON.stringify(texts())); else localStorage.removeItem(key);
     propose.disabled = !is;
     discard.hidden = !is;
   };
-  const load = (version) => { policy.value = version.policy; requesters.value = version.requesters; status.textContent = ''; changed(); };
+  const load = (version) => { if (version.requesters) reveal(); policy.value = version.policy; requesters.value = version.requesters; status.textContent = ''; changed(); };
   policy.oninput = requesters.oninput = changed;
   discard.onclick = () => load(now);
   propose.onclick = async () => {
@@ -76,8 +80,9 @@ export function policyPage(app, { host, signed, versions }) {
   };
   const when = (at) => new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
   const before = versions.slice(1).map((v) => el('button', { class: 'no plain', type: 'button', onclick: () => { load(v); scrollTo(0, 0); } }, when(v.at)));
-  app.replaceChildren(heading, section('policy.yaml', small(T.policyWhat), policy), section('requesters.yaml', small(T.requestersWhat), requesters),
+  app.replaceChildren(heading, section('policy.yaml', small(T.policyWhat), policy), requestersSection,
     small(T.proposeMeans), el('div', { class: 'actions' }, propose, discard), status,
     ...(before.length ? [section(T.earlier, small(T.earlierWhat), ...before)] : []));
+  requestersSection.hidden = !seen;
   load(draft?.policy !== undefined && draft.requesters !== undefined ? draft : now);
 }

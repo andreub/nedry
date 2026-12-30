@@ -145,7 +145,7 @@ fn leave_with_the_output(waiting: Arc<AtomicBool>) {
 pub fn no_service(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-            "this user may not ask here (it is not in requesters.yaml of this host), or the service is stopped".into()
+            "this user may not ask here (it is not a requester in the policy of this host), or the service is stopped".into()
         }
         _ => e.to_string(),
     }

@@ -780,11 +780,14 @@ it still does not forge an approval, because the approval does not rely on TLS.
 
 ## 11. Policy and enrollment
 
-Files on **each host**, owned by root, mode 0600:
+A file on **each host**, owned by root, mode 0600. Its requesters are a section, the user behind each name:
 
 ```yaml
 # /etc/nedry/policy.yaml
 version: 1
+requesters:
+  bot:
+    user: bot
 rules:
   - id: bot-any
     who: bot
@@ -793,6 +796,8 @@ rules:
     approval: required
     approvers: [admin]
 ```
+
+The same requesters can stay in `/etc/nedry/requesters.yaml`, as in the first version, with no `requesters:` section in the policy. Both at once are refused: the host then refuses everything until one of them goes.
 
 **Not yet.** This is how a later version will allow reading and pushing. Today a file with one of these rules is rejected as a whole:
 
@@ -865,7 +870,7 @@ use, expiry, its own host name and the hybrid signature.
 - **An old policy cannot come back by itself.** A signature is only good for the request that the host has just created. That also covers a host that was installed again.
 - **Its own signature context**, `nedry/v1/policy`, so approving a command can never be used as approving a policy, nor the other way round.
 - **Its own permission.** In `approvers.yaml`, only the passkeys with `policy: true` can sign one. Somebody who may approve a few actions cannot extend their own list. It is given on the host, only by root: `sudo nedry approver policy NAME DEVICE on`. A new passkey never starts with it, not even one accepted by another that has it.
-- **What it contains**: `policy.yaml` and `requesters.yaml`, at most 16 KB each. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
+- **What it contains**: `policy.yaml`, and `requesters.yaml` if the policy has no requesters section; at most 16 KB each. The passkeys, the address of the hub and the limits stay out, and are only changed on the host. A policy names credentials and never contains one.
 - **One signature per host.** Each one answers with its own differences and is approved separately.
 
 | | Hub | Host |
@@ -879,7 +884,7 @@ use, expiry, its own host name and the hybrid signature.
 1. One line for each gain and each loss: who has rules, who may ask to run as which user, who approves it, and which account of the host is behind each name. A name that goes to another account is a gain, because that account gets
    all that the name could do.
 2. Every gain is in red. Today every rule is `can: any`, so there are no small ones.
-3. The whole text of both files.
+3. The whole text of the policy, and of `requesters.yaml` when there is one.
 4. The **second view is compulsory**: the host serves it, and the page links to it and says to compare both. A false page from a compromised hub would otherwise turn one mistake into a lasting permission. A host with
    `policy: signed` does not start without `view_dir` and `view_url`.
 5. Only one proposal per host at a time, and only the devices in `viewers` can send it. A requester cannot propose policies.
@@ -888,11 +893,11 @@ use, expiry, its own host name and the hybrid signature.
 
 - `nedryd.yaml` has `policy: file` (the default) or `policy: signed`. Only root changes it, on the host. With `file`, proposals are refused, and the hub only shows the policy.
 - A policy that is not valid as a whole is refused before anybody is asked, and the page shows why.
-- The two files are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts. If a file cannot be written, the old two stay; if not even that is possible, the host refuses everything until `nedryd` can end the change, which it tries every 2 seconds.
+- The files of the policy are replaced as one: the change is first written whole to `policy.next`, and a host that is cut in the middle ends it when it starts. If a file cannot be written, the old ones stay; if not even that is possible, the host refuses everything until `nedryd` can end the change, which it tries every 2 seconds.
 - It takes effect at once. New requesters get their socket and the others lose theirs without a restart, and a request that was waiting from an account that is not that requester any more does not run.
 - It is refused if the files changed while it waited: it carries the hash of the ones that it replaces.
 - The audit log keeps the old and the new hash, the differences and `signature:<approver>:<credential>`, written before the change.
-- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `sudo nedry policy set DIR` does it with a check first: it shows what each requester gains and loses, asks, and replaces both files as one, unless somebody signed another one in the meantime. New sockets appear in a few seconds, without a restart.
+- Editing the files by hand always works. The hub then shows them, and the next proposal is compared with them. `sudo nedry policy set DIR` does it with a check first: it shows what each requester gains and loses, asks, and replaces the files as one, unless somebody signed another one in the meantime. New sockets appear in a few seconds, without a restart.
 
 **A new host**: `nedry install` without `--config`, which refuses everything, add it from the phone, set `policy: signed` with its second view, give the permission to the passkey, and sign its policy from the phone.
 
@@ -905,7 +910,7 @@ use, expiry, its own host name and the hybrid signature.
 The host only provides the broker. Each assistant or service is a separate requester:
 
 ```yaml
-# /etc/nedry/requesters.yaml
+# the requesters section of /etc/nedry/policy.yaml (or /etc/nedry/requesters.yaml, the same text)
 bot:                          # coding assistant
   user: bot
 reviewer:                     # another assistant on the same host
@@ -1098,8 +1103,8 @@ Update the hub first, and then the hosts. `nedry version` prints the numbers, `n
 One yes on the phone does both things: the hub accepts the host, and the host trusts the approver's passkey.
 
 1. Add the host to the tailnet, with a grant to reach the hub on `tcp:443` and nothing else.
-2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds the only two files that differ, the
-   policy and the requesters. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
+2. Run `sudo ./nedry install --name HOST --hub HUB --config DIR`. It is the same program on every host: it copies itself, installs the service and creates `/etc/nedry`. `DIR` holds what differs in each host: the
+   policy, and `requesters.yaml` too unless the policy has a requesters section. Run it again to update: it shows what changes, keeps the passkeys and the host's key, does not restart for a new policy, and refuses to restart while an approved command runs.
 3. It shows a QR code. Scan it with the phone, read which host asks, and add it with the passkey. The first time, the page asks to create the passkey before. To show the code again, or to add another approver:
    `sudo nedry approver add NAME`.
 4. `sudo nedry verify`: the service runs, only root can change the program and its files, each requester can only use its own socket and is not root by other means (`docker` group, passwordless `sudo`), and the hub knows
@@ -1232,7 +1237,7 @@ This repository ships programs and an image, never a real configuration. Each in
 | Piece | Runs as | Needs |
 |---|---|---|
 | `nedry-hub` | A container that shares the network of its own Tailscale node | A name that will not change, a certificate, and rules that let only the hosts and the approver's devices reach it, on `tcp:443`. It may not start connections to anyone |
-| `nedryd`, `nedry-notify` | systemd services on every host | `policy.yaml`, `requesters.yaml`, `approvers.yaml` and `channels.yaml`, owned by root |
+| `nedryd`, `nedry-notify` | systemd services on every host | `policy.yaml` (with its requesters, or `requesters.yaml`), `approvers.yaml` and `channels.yaml`, owned by root |
 | `nedry-view` | A static container on every host | A TLS proxy that only accepts X25519MLKEM768 |
 
 - Exclude the images from automatic updates.

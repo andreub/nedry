@@ -1,4 +1,0 @@
-# Which Unix user is behind each name of the policy. The user must exist before you install:
-#   sudo useradd --create-home --shell /bin/bash bot
-bot:
-  user: bot

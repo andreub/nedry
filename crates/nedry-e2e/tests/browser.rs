@@ -856,6 +856,44 @@ fn a_policy_is_changed_from_the_phone() {
     assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains("422"), "{problems}");
 }
 
+/// With the requesters in the policy there is no box for `requesters.yaml`, and the phone sends none.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_policy_with_its_requesters_in_it_is_changed_from_the_phone() {
+    let mut w = with_list();
+    // The host starts with one file, so that the hub has this version.
+    w.stop_host("host-a");
+    let etc = w.dir.join("host-a");
+    let one = POLICY.replacen(
+        "rules:\n",
+        "requesters:\n  bot:\n    user: \"1002\"\n  reviewer:\n    user: \"1003\"\n  stranger:\n    user: \"1004\"\nrules:\n",
+        1,
+    );
+    std::fs::write(etc.join("policy.yaml"), &one).unwrap();
+    std::fs::remove_file(etc.join("requesters.yaml")).unwrap();
+    w.start_host("host-a");
+    w.connected();
+
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    w.sign_policies("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(&etc).output().unwrap().status.success());
+    b.open("/policy/host-a");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "section[hidden] #requesters" })), json!(1), "no file, no box");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(one));
+    let wanted = one.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": wanted }));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
+    // Only the policy is on the page that signs it.
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".card.file" })), json!(1));
+    b.click(".actions button.go");
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), wanted);
+    assert!(!etc.join("requesters.yaml").exists());
+}
+
 /// The settings say which version each host has, and what to update when it does not work with the hub.
 #[test]
 #[ignore = "needs the browser image"]

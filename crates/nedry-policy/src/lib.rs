@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use nedry_core::{Ask, Permission, Requester, Step, label, valid_name, valid_user};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 mod diff;
 pub use diff::{Change, What, account_changes, changes};
@@ -14,7 +14,15 @@ pub use diff::{Change, What, account_changes, changes};
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     version: u32,
+    /// The requesters, instead of `requesters.yaml`. Absent when the key is absent; `requesters:` with nothing after it is
+    /// present, not absent.
+    #[serde(default, deserialize_with = "section")]
+    requesters: Option<BTreeMap<String, RequesterEntry>>,
     rules: Vec<Rule>,
+}
+
+fn section<'de, D: Deserializer<'de>>(de: D) -> Result<Option<BTreeMap<String, RequesterEntry>>, D::Error> {
+    BTreeMap::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +152,11 @@ struct RequesterEntry {
 /// Name of each requester and its uid. `passwd` is the content of `/etc/passwd`.
 pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
     let entries: BTreeMap<String, RequesterEntry> = serde_saphyr::from_str(text).map_err(|e| e.to_string())?;
+    check_requesters(entries, passwd)
+}
+
+/// The same checks for `requesters.yaml` and for the section of `policy.yaml`.
+fn check_requesters(entries: BTreeMap<String, RequesterEntry>, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
     let mut found = BTreeMap::new();
     let mut uids = BTreeSet::new();
     for (name, entry) in entries {
@@ -165,6 +178,28 @@ pub fn parse_requesters(text: &str, passwd: &str) -> Result<BTreeMap<String, u32
         found.insert(name, uid);
     }
     Ok(found)
+}
+
+/// Whether `policy.yaml` has the `requesters:` section.
+pub fn has_section(policy: &str) -> Result<bool, String> {
+    Ok(Policy::parse(policy).map_err(|e| format!("policy.yaml: {e}"))?.requesters.is_some())
+}
+
+/// Who may ask, from the two texts of a host. Without the section of `policy.yaml`, it is `requesters.yaml`; `requesters` is
+/// empty when that file does not exist. `passwd` is the content of `/etc/passwd`.
+pub fn requesters_of(policy: &str, requesters: &str, passwd: &str) -> Result<BTreeMap<String, u32>, String> {
+    let parsed = Policy::parse(policy).map_err(|e| format!("policy.yaml: {e}"))?;
+    if !requesters.is_empty() && requesters.trim().is_empty() {
+        return Err("requesters.yaml has only spaces: delete it, or write the requesters in policy.yaml".into());
+    }
+    match (parsed.requesters, requesters.is_empty()) {
+        (Some(_), false) => {
+            Err("policy.yaml has a requesters section, and there is a requesters.yaml too: leave only one".into())
+        }
+        (Some(section), true) => check_requesters(section, passwd).map_err(|e| format!("policy.yaml: requesters: {e}")),
+        (None, false) => parse_requesters(requesters, passwd).map_err(|e| format!("requesters.yaml: {e}")),
+        (None, true) => Err("nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml".into()),
+    }
 }
 
 /// A user of this host that can run commands.
@@ -447,6 +482,52 @@ mod tests {
         ] {
             assert!(parse_requesters(bad, passwd).is_err(), "{bad:?}");
         }
+    }
+
+    /// The section of `policy.yaml` or `requesters.yaml`, one or the other: never both, and never nobody by accident.
+    #[test]
+    fn requesters_in_the_policy_or_in_their_own_file() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nbot:x:1002:1002::/home/bot:/bin/sh\n";
+        let one = "version: 1\nrequesters:\n  bot:\n    user: bot\nrules: []\n";
+        let two = "version: 1\nrules: []\n";
+        let file = "bot:\n  user: bot\n";
+        assert_eq!(requesters_of(one, "", passwd).unwrap()["bot"], 1002);
+        assert_eq!(requesters_of(two, file, passwd).unwrap()["bot"], 1002);
+        assert_eq!((has_section(one), has_section(two)), (Ok(true), Ok(false)));
+        // Both at once is an error, even when the file says nothing.
+        for both in [file, "{}\n"] {
+            assert_eq!(
+                requesters_of(one, both, passwd).unwrap_err(),
+                "policy.yaml has a requesters section, and there is a requesters.yaml too: leave only one"
+            );
+        }
+        // Nobody, unless the section says so.
+        assert_eq!(
+            requesters_of(two, "", passwd).unwrap_err(),
+            "nobody may ask: policy.yaml has no requesters section, and there is no requesters.yaml"
+        );
+        assert!(requesters_of("version: 1\nrequesters: {}\nrules: []\n", "", passwd).unwrap().is_empty());
+        // A file with only spaces is not a missing one.
+        assert!(requesters_of(two, "  \n", passwd).is_err() && requesters_of(one, "\n", passwd).is_err());
+        // `requesters:` with nothing after it is not the same as no section.
+        let empty = "version: 1\nrequesters:\nrules: []\n";
+        assert_ne!(has_section(empty), Ok(false));
+        match requesters_of(empty, "", passwd) {
+            Err(why) => assert!(!why.contains("nobody may ask"), "{why}"),
+            Ok(found) => assert!(found.is_empty()),
+        }
+        // The same checks as for the file.
+        for bad in [
+            "  Bot:\n    user: bot\n",
+            "  bot:\n    user: root\n",
+            "  bot:\n    user: bot\n  ci:\n    user: bot\n",
+            "  bot:\n    user: nobody-here\n",
+            "  bot:\n    user: bot\n    extra: x\n",
+        ] {
+            let text = format!("version: 1\nrequesters:\n{bad}rules: []\n");
+            assert!(requesters_of(&text, "", passwd).is_err(), "{bad:?}");
+        }
+        assert!(requesters_of("version: 1\nrequesters: {}\nrules: []\nextra: 1\n", "", passwd).is_err());
     }
 
     #[test]

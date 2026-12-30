@@ -41,7 +41,7 @@ pub struct Daemon {
     notifier: Notifier,
     limiter: Limiter,
     pub view: View,
-    /// Taken to write when the policy and the requesters change, which are two files.
+    /// Taken to write when the policy changes: its requesters may be a second file.
     pub rules: RwLock<()>,
     /// A new policy waits for an answer.
     pub proposing: AtomicBool,
@@ -266,8 +266,8 @@ impl Daemon {
         }
     }
 
-    /// Follows the changes that root makes in `requesters.yaml` by hand or with `nedry policy set`, and ends a change that
-    /// could not be written whole.
+    /// Follows the changes that root makes in the policy or in `requesters.yaml`, by hand or with `nedry policy set`, and ends
+    /// a change that could not be written whole.
     fn follow_requesters(self: &Arc<Self>) {
         let mut last = String::new();
         loop {

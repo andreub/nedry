@@ -19,7 +19,7 @@ for i in host hub; do
 done
 docker run --rm nedry-hub-test version | grep -F "$version" || bad "version of the hub"
 docker run --rm -v "$out:/x:ro" debian:trixie-slim sh -c '/x/nedry version && ls /x/my-host' > "$out/said"
-for said in "$version" policy.yaml requesters.yaml; do grep -qF "$said" "$out/said" || bad "$said is not in the image of the host"; done
+for said in "$version" policy.yaml; do grep -qF "$said" "$out/said" || bad "$said is not in the image of the host"; done
 docker rmi "nedry-host-test" "nedry-hub-test" > /dev/null
 rm -rf "$out"
 echo "images: all good"

@@ -661,7 +661,7 @@ fn a_user_who_may_not_ask_is_told_so() {
     let end = w.nedry("host-a", "somebody", BOT, &["--", "id"]).output().unwrap();
     let said = String::from_utf8_lossy(&end.stderr);
     assert_eq!(end.status.code(), Some(nedry_core::EXIT_UNAVAILABLE));
-    assert!(said.contains("not in requesters.yaml") && !said.contains("os error"), "{said}");
+    assert!(said.contains("not a requester in the policy of this host") && !said.contains("os error"), "{said}");
 }
 
 /// Without `nedry-notify` the log says it once, not for every request.

@@ -147,7 +147,10 @@ fn policy_page(p: &PolicyChange, code: &str) -> String {
         row(&mut html, label, &if lines.is_empty() { "nothing / nada".into() } else { format!("<ul>{lines}</ul>") });
     }
     for (name, content) in [("policy.yaml", &p.policy), ("requesters.yaml", &p.requesters)] {
-        row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
+        // Without it, the requesters are in the policy.
+        if !content.is_empty() {
+            row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
+        }
     }
     row(&mut html, "Expires / Caduca", &utc(p.expires_at));
     html.push_str("</dl>\n</body>\n</html>\n");

@@ -191,3 +191,74 @@ fn root_changes_the_policy_by_hand() {
     w.approve(&asked.id);
     assert_eq!(asked.end().code, 0);
 }
+
+/// The same requesters, as the section of `policy.yaml`.
+const SECTION: &str =
+    "requesters:\n  bot:\n    user: \"1002\"\n  reviewer:\n    user: \"1003\"\n  stranger:\n    user: \"1004\"\n";
+
+fn in_policy(policy: &str) -> String {
+    policy.replacen("rules:\n", &format!("{SECTION}rules:\n"), 1)
+}
+
+#[test]
+fn a_host_with_one_file_asks_and_runs() {
+    let w = World::new();
+    std::fs::write(w.dir.join("host-a/policy.yaml"), in_policy(POLICY)).unwrap();
+    std::fs::remove_file(w.dir.join("host-a/requesters.yaml")).unwrap();
+    let asked = w.ask("host-a", &["--", "id", "-u"]);
+    w.approve(&asked.id);
+    assert_eq!(asked.end().stdout, "0\n");
+    let asked = Asked::wait(w.nedry("host-a", "reviewer", REVIEWER, &["--", "true"]).spawn().unwrap());
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+}
+
+#[test]
+fn two_files_become_one_without_changing_anybody() {
+    let w = World::new();
+    let from = w.dir.join("new");
+    std::fs::create_dir(&from).unwrap();
+    let new = from.to_str().unwrap();
+    std::fs::write(from.join("policy.yaml"), in_policy(POLICY)).unwrap();
+    let said = good(&w, &["policy", "check", new]);
+    assert!(said.contains("nobody gains or loses anything") && !said.contains("+ gains") && !said.contains("- loses"), "{said}");
+    good(&w, &["policy", "set", new, "--yes"]);
+    assert!(!w.dir.join("host-a/requesters.yaml").exists());
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), in_policy(POLICY));
+    let asked = Asked::wait(w.nedry("host-a", "reviewer", REVIEWER, &["--", "true"]).spawn().unwrap());
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+
+    // What `change` refuses, each time before anything changes.
+    let before = std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
+    std::fs::write(from.join("requesters.yaml"), "bot:\n  user: \"1002\"\n").unwrap();
+    bad(&w, &["policy", "set", new, "--yes"], "leave only one");
+    std::fs::remove_file(from.join("policy.yaml")).unwrap();
+    bad(&w, &["policy", "set", new, "--yes"], "leave only one");
+    std::fs::remove_file(from.join("requesters.yaml")).unwrap();
+    std::fs::write(from.join("policy.yaml"), POLICY).unwrap();
+    bad(&w, &["policy", "set", new, "--yes"], "nobody may ask");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), before);
+    assert!(!w.dir.join("host-a/requesters.yaml").exists());
+
+    // And back to two files, with the same people.
+    std::fs::write(from.join("policy.yaml"), POLICY).unwrap();
+    std::fs::write(from.join("requesters.yaml"), REQUESTERS).unwrap();
+    good(&w, &["policy", "set", new, "--yes"]);
+    assert_eq!(files(&w), (POLICY.into(), REQUESTERS.into()));
+}
+
+#[test]
+fn both_at_once_refuse_every_request() {
+    let w = World::new();
+    std::fs::write(w.dir.join("host-a/policy.yaml"), in_policy(POLICY)).unwrap();
+    refused(&w, "bot", BOT, "leave only one");
+    refused(&w, "reviewer", REVIEWER, "leave only one");
+    std::fs::write(w.dir.join("host-a/requesters.yaml"), "{}\n").unwrap();
+    refused(&w, "bot", BOT, "leave only one");
+    // Only the section is left: it works.
+    std::fs::remove_file(w.dir.join("host-a/requesters.yaml")).unwrap();
+    let asked = Asked::wait(w.nedry("host-a", "bot", BOT, &["--", "true"]).spawn().unwrap());
+    w.approve(&asked.id);
+    assert_eq!(asked.end().code, 0);
+}
