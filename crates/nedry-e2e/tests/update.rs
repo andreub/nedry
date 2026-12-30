@@ -48,6 +48,15 @@ case "$1 ${2:-}" in
 esac
 "#;
 
+/// Its installer refuses without touching anything, as when another command has just started.
+const BUSY: &str = r#"#!/bin/sh
+case "$1 ${2:-}" in
+  "version "*) echo "nedry 5.0.0" ;;
+  *--dry-run) echo "changed: /usr/local/bin/nedry" ;;
+  *) exit 1 ;;
+esac
+"#;
+
 #[test]
 #[ignore = "needs systemd"]
 fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
@@ -58,7 +67,7 @@ fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
         "echo 127.0.0.1 {NAME} >> /etc/hosts; mkdir -p /etc/ssl/certs; cat {dir}/cert.pem >> /etc/ssl/certs/ca-certificates.crt"
     ));
     ok("id bot || useradd --uid 1002 bot; id reviewer || useradd --uid 1003 reviewer");
-    ok(&format!("mkdir -p {dir}/mine /images/{VERSION} /images/7.0.0 /images/8.0.0 /images/9.0.0"));
+    ok(&format!("mkdir -p {dir}/mine /images/{VERSION} /images/5.0.0 /images/7.0.0 /images/8.0.0 /images/9.0.0"));
     std::fs::write(w.dir.join("mine/policy.yaml"), POLICY).unwrap();
     std::fs::write(w.dir.join("mine/requesters.yaml"), "bot:\n  user: bot\nreviewer:\n  user: reviewer\n").unwrap();
     program("/usr/local/bin/docker", DOCKER);
@@ -71,7 +80,8 @@ fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
 
     // The same version with other bytes, one that does not work, one that says that it is another, and one that refuses.
     ok(&format!("cp {} /images/{VERSION}/nedry; printf x >> /images/{VERSION}/nedry", binary("nedry").display()));
-    ok(&format!("for v in {VERSION} 7.0.0 8.0.0 9.0.0; do cp {} /images/$v/; done", binary("nedry-notify").display()));
+    ok(&format!("for v in {VERSION} 5.0.0 7.0.0 8.0.0 9.0.0; do cp {} /images/$v/; done", binary("nedry-notify").display()));
+    program("/images/5.0.0/nedry", BUSY);
     program("/images/7.0.0/nedry", BROKEN);
     program("/images/8.0.0/nedry", BROKEN);
     program(
@@ -109,6 +119,20 @@ fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
         let (code, text) = update(version);
         assert!(code == 2 && text.contains(why) && text.contains("Nothing was changed"), "{version}: {text}");
     }
+    assert_eq!((sums(), pid()), (before.clone(), first.clone()));
+
+    // Two at once.
+    let mut other = Command::new("sh").args(["-c", "exec 9> /run/nedry-update.lock; flock 9; exec sleep 60"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, text) = update(VERSION);
+    assert!(code == 2 && text.contains("another update is running"), "{text}");
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    // It cannot be installed now: nothing changes, and the daemon does not restart.
+    assert_eq!(update("5.0.0").0, 0);
+    let log = ended();
+    assert!(log.contains("5.0.0 could not be installed. Nothing was changed"), "{log}");
     assert_eq!((sums(), pid()), (before.clone(), first.clone()));
 
     // It installs itself and does not work: this host goes back alone, and can ask again.

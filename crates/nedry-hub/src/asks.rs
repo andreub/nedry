@@ -42,6 +42,8 @@ struct Far {
     to: String,
     /// Until the other host has it.
     asked: Option<FarAsked>,
+    /// The other host has fetched it, and will say something with its next beat.
+    taken: bool,
     /// One line for each event.
     back: Vec<Bytes>,
     size: usize,
@@ -68,6 +70,7 @@ impl Far {
             who,
             to,
             asked,
+            taken: false,
             back: Vec::new(),
             size: 0,
             over: false,
@@ -88,6 +91,10 @@ impl Far {
             self.over |= matches!(event, CliEvent::Done { .. } | CliEvent::Refused { .. });
             self.back.push(line.into());
         }
+    }
+
+    fn nobody_took_it(&self) -> bool {
+        self.asked.is_some() && !self.taken && self.since.elapsed() > TO_TAKE
     }
 
     /// It ends here, and whoever asked hears why.
@@ -143,7 +150,7 @@ impl Hub {
     fn tidy_asks(&self) {
         self.hang_up_all(|f| f.readers == 0 && !f.left && f.alone.elapsed() > TO_READ);
         let mut asks = lock(&self.asks.0);
-        for far in asks.values_mut().filter(|f| f.asked.is_some() && f.since.elapsed() > TO_TAKE) {
+        for far in asks.values_mut().filter(|f| f.nobody_took_it()) {
             far.give_up("it did not answer".into());
         }
         // The readers of one that goes away see it, ask again, and hear that it is not here.
@@ -212,9 +219,11 @@ pub async fn asked(
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let (host, _) = hub.host(&headers, peer).await?;
-    let asks = lock(&hub.asks.0);
-    let asked = asks.get(&id).filter(|f| f.to == host).and_then(|f| f.asked.as_ref()).ok_or(StatusCode::NOT_FOUND)?;
-    Ok(Json(asked).into_response())
+    let mut asks = lock(&hub.asks.0);
+    let far = asks.get_mut(&id).filter(|f| f.to == host).ok_or(StatusCode::NOT_FOUND)?;
+    let asked = Json(far.asked.as_ref().ok_or(StatusCode::NOT_FOUND)?).into_response();
+    (far.taken, far.heard) = (true, Instant::now());
+    Ok(asked)
 }
 
 /// What happens with it, from the host that runs it. Without any event it only says that it is still there.
@@ -347,4 +356,22 @@ pub async fn close(
         hub.send_to(&to, &HubMessage::HangUp { id });
     }
     StatusCode::OK
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_nobody_fetched_is_given_up_early() {
+        let ask = serde_json::from_value(serde_json::json!({ "steps": [] }));
+        let asked = FarAsked { from: "a".into(), who: "bot".into(), ask: ask.unwrap() };
+        let mut far = Far::new("a".into(), "bot".into(), "b".into(), Some(asked));
+        assert!(!far.nobody_took_it());
+        far.since = Instant::now().checked_sub(TO_TAKE + Duration::from_secs(1)).unwrap();
+        assert!(far.nobody_took_it());
+        far.taken = true;
+        assert!(!far.nobody_took_it());
+    }
 }

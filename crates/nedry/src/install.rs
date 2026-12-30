@@ -113,11 +113,14 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Empty when the file does not exist.
+/// Empty when the file does not exist, so an empty file is an error.
 fn optional(path: &Path) -> Result<String, String> {
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        _ => read(path),
+        _ => match read(path)? {
+            text if text.trim().is_empty() => Err(format!("{}: it is empty: delete it, or fill it in", path.display())),
+            text => Ok(text),
+        },
     }
 }
 

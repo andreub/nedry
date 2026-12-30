@@ -114,6 +114,60 @@ fn a_locked_host_or_requester_is_refused_on_both_sides() {
 }
 
 #[test]
+fn a_lock_where_it_was_asked_stops_what_waits_on_the_other_host() {
+    let w = world();
+    let nedry = |args: &[&str]| {
+        assert!(Command::new(binary("nedry")).args(args).arg("--config").arg(w.dir.join("host-a")).status().unwrap().success());
+    };
+    let go = w.dir.join("go");
+    let line = format!("while [ ! -e {} ]; do sleep 0.1; done; exit 4", go.display());
+    let running = on_b(&w, &["--", "sh", "-c", &line]);
+    w.approve(&running.id);
+    w.reaches(&running.id, "running");
+    let waiting = on_b(&w, &["--", "touch", w.dir.join("ran").to_str().unwrap()]);
+    let signature = w.sign(&waiting.id);
+    nedry(&["lock", "bot"]);
+    w.reaches(&waiting.id, "cancelled");
+    assert_eq!(w.answer(&waiting.id, &signature), 409);
+    let end = waiting.end();
+    assert!(end.code == 122 && end.stderr.contains("locked"), "{} {}", end.code, end.stderr);
+    assert!(!w.dir.join("ran").exists());
+    // What already ran goes on.
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(running.end().code, 4);
+}
+
+#[test]
+fn two_lists_of_requesters_refuse_other_hosts_too() {
+    let w = world();
+    let waiting = on_b(&w, &["--", "true"]);
+    policy(&w, "host-b", &format!("requesters: {{}}\n{POLICY}{FROM_A}"));
+    let (code, text) = refused(&w, "host-a", ME, &["--on", "host-b", "--", "true"]);
+    assert!(code != 0 && text.contains("leave only one"), "{code} {text}");
+    w.approve(&waiting.id);
+    let end = waiting.end();
+    assert!(end.code != 0 && end.stderr.contains("leave only one"), "{}", end.stderr);
+}
+
+#[test]
+fn who_leaves_while_the_hub_starts_again_leaves_nothing_to_approve() {
+    let mut w = world();
+    let mut asked = on_b(&w, &["--", "touch", w.dir.join("ran").to_str().unwrap()]);
+    w.stop_hub();
+    asked.child.kill().unwrap();
+    asked.child.wait().unwrap();
+    w.start_hub();
+    let start = Instant::now();
+    // The hub starts without it, and hears from host B.
+    let path = format!("/api/v1/requests/{}", asked.id);
+    while !String::from_utf8_lossy(&w.call(None, "GET", &path, b"").1).contains("\"cancelled\"") {
+        assert!(start.elapsed() < Duration::from_secs(60), "it can still be approved");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(!w.dir.join("ran").exists());
+}
+
+#[test]
 fn denying_and_ctrl_c_reach_the_other_side() {
     let w = world();
     let asked = on_b(&w, &["--", "true"]);

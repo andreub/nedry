@@ -482,14 +482,14 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 `nedry-update 0.4.1@sha256:…` is installed with `nedry`, and asked for like any other command.
 
-- **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart, also from another host.
+- **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart. For another host, the unit waits up to a minute for the hub and then two seconds more; if the hub is slower, the requester reads that nobody knows how it ended, and `nedry status` says it.
 - **Another unit does the rest**, `nedryd-update`: it waits until no approved command runs, keeps the programs and services of now, installs the new ones and looks if they work.
 - **It works if `nedry status` finds no problem** with the new version, several times and without a restart of the service: it runs, it reads its policy, and it reaches the hub. Otherwise the ones from before come back. It does not start if `nedry status` shows a problem already, because the new version would take the blame.
 - **Only the version is chosen by whoever asks.** The image is fixed in the script, and only root may change the script (`nedry verify` looks at it).
 - It never touches the policy, the passkeys or the key of the host.
 - It needs Docker, to get the image. A host without it is updated by hand.
-- **`nedryd` can update itself too**, in two parts, because a restart loses whatever it is running. The approved command only checks and prepares the new program: a version of the official image, named in the request and pinned by its digest. When it has ended and its result is saved, a separate systemd unit changes the program, restarts `nedryd` and waits for it to answer `nedry verify`. If it does not, the unit puts the last program back. The request never names a file that the requester can write, and an older version than the installed one is refused, unless the approver sees that it is a step back.
-  A hub that does not start could not approve its own repair, so what is approved there is a fixed script that goes back to the last version if the new one does not answer. SSH stays for emergencies.
+- **It does not compare versions**: the phone shows the one that was asked for, and an older one that still works with the hub is accepted. With the digest, it shows exactly which image it is.
+- SSH stays for emergencies, on the hub and on the hosts.
 - **Secrets never go in the request**, nor in the output that comes back: both pass through the hub, and the requester reads the output. A script uses the ones that its host already has, and does not print them.
 
 ## 9. Hub and approval page
@@ -770,7 +770,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 - For a **dangerous** request, Approve has to be held for a second. Today that is a command as root, or one with the flags `guardrail`, `network-exec` or `docker-privileged` for any user. One function of the page decides it (`dangerous` in `web/src/confirm.js`), and each new kind of request, such as `git-push`, adds its case there. Each device can change it in the settings: hold, press twice or press once. It is a brake for the person and nothing else: it lives in the page, the host does not know about it, and the passkey is asked for in every case. A keyboard or a screen reader presses twice instead of holding.
 - At most 10 requests waiting at once and 20 per hour, for each requester and host (`limits` in `nedryd.yaml`). They are answered in any order, and each one has its own 5 minutes.
 - After 2 denials in a row, 5 minutes without new requests.
-- `sudo nedry lock` stops a host at once: it refuses new requests, the ones that were waiting even with a good signature, new policies and new passkeys. A passkey can still be removed. A command that is already running goes on. `sudo nedry lock NAME` stops one requester. It is a file that only root can write, so it stays after a restart, and one that cannot be read locks everything. Only root unlocks, with `sudo nedry unlock`. Stopping the hub stops all of them.
+- `sudo nedry lock` stops a host at once: it refuses new requests, the ones that were waiting even with a good signature, new policies and new passkeys. A passkey can still be removed. A command that is already running goes on. What waits on another host is cancelled within seconds. `sudo nedry lock NAME` stops one requester. It is a file that only root can write, so it stays after a restart, and one that cannot be read locks everything. Only root unlocks, with `sudo nedry unlock`. Stopping the hub stops all of them.
 
 ### Warning flags
 

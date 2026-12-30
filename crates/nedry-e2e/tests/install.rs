@@ -144,6 +144,8 @@ fn a_host_from_nothing_to_nothing() {
         1,
     );
     policy(&one);
+    requesters("");
+    refused(&install, "requesters.yaml: it is empty");
     std::fs::remove_file(w.dir.join("mine/requesters.yaml")).unwrap();
     let shown = ok(&format!("{install} --dry-run"));
     assert!(shown.contains("removed:  /etc/nedry/requesters.yaml"), "{shown}");
