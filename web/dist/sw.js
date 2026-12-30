@@ -43,6 +43,16 @@ async function unseen() {
   if (mark === undefined) { await done(); return { news: [], done }; }
   return { news: known < 0 ? news : news.slice(0, known), done };
 }
+/** Some browsers take a notification and do not keep it, and then the next push tells it again. Only once: a browser that
+ * never lists them, or a person who is quick to close them, must not hear the same news with every push. */
+async function lost(tag, [title, body], what) {
+  const there = await self.registration.getNotifications({ tag });
+  if (there.some((n) => n.title === title && n.body === body)) return false;
+  const box = await caches.open('news'), id = JSON.stringify(what);
+  if (await (await box.match('/again'))?.text() === id) return false;
+  await box.put('/again', new Response(id));
+  return true;
+}
 // Each text is the title and the body.
 function newsText([one, ...more]) {
   if (more.length) return es ? [`${more.length + 1} cambios`, 'En los servidores o las passkeys. Ábrelo para verlos.'] : [`${more.length + 1} changes`, 'In the hosts or passkeys. Open it to see them.'];
@@ -74,7 +84,7 @@ async function notify() {
       if (!joins.all.length) await close('join');
       await show('news', newsText(news), true);
     }
-    await done();
+    if (!news.length || !await lost('news', newsText(news), news[0]).catch(() => false)) await done();
     const other = news.length || joins.fresh.length || quiet;
     // One push may be about everything.
     const loud = fresh || test, handled = !hosts.length && !other && !test;

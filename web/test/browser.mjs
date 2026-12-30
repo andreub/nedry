@@ -95,6 +95,18 @@ const operations = {
   }, endpoint),
   // Delivers a push to the worker, like the browser does, and says which notifications it shows. With `keep`, the ones from
   // before stay, and it waits until something changes.
+  height: async ({ is }) => page.setViewport({ ...page.viewport(), height: is }),
+  // Presses the button for what is below. How far it went, and how much of the page was in view.
+  further: async () => {
+    const look = () => page.evaluate(() => {
+      const at = (s) => document.querySelector(s).getBoundingClientRect();
+      return { y: scrollY, view: at('.dock').top - at('.bar').bottom, red: Boolean(document.querySelector('.below.red')) };
+    });
+    const before = await look();
+    await page.evaluate(() => document.querySelector('.below').click());
+    await new Promise((r) => setTimeout(r, 100));
+    return { ...before, moved: (await look()).y - before.y };
+  },
   ring: async ({ keep }) => {
     await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
     const worker = await page.createCDPSession();

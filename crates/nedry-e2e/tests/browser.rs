@@ -898,6 +898,22 @@ fn each_kind_of_request_says_what_it_is() {
         }
     }
     b.act(json!({ "op": "gone", "at": ".below:not([hidden])" }));
+    // In a very low window it goes on in small steps, and each one starts before the last one ended.
+    for height in [420, 330] {
+        b.act(json!({ "op": "height", "is": height }));
+        b.open(&format!("/r/{}", asked.id));
+        let mut steps = 0;
+        while b.act(json!({ "op": "elements", "at": ".below:not([hidden])" })) == json!(1) {
+            let step = b.act(json!({ "op": "further" }));
+            let (moved, view) = (step["moved"].as_f64().unwrap(), step["view"].as_f64().unwrap());
+            assert!(moved > 0.0, "it stays in the same place: {step}");
+            assert!(step["red"] == json!(true) || moved < view.max(2.0), "it skips a part: {step}");
+            steps += 1;
+            assert!(steps < 300, "it never ends");
+        }
+        assert!(steps > 1, "the window is not low enough to try it");
+    }
+    b.act(json!({ "op": "height", "is": 852 }));
     w.deny(&asked.id);
     asked.end();
 

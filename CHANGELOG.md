@@ -2,6 +2,13 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.5.1 (not published yet)
+
+### Better
+
+- **News that the browser loses are told again**: if the notification of a new host or passkey is not there after it was shown, the next push tells it once more.
+- **"There is more below" never skips a part**, not even in a very low window: it goes on by less than what is in view.
+
 ## 0.5.0 (2026-12-30)
 
 ### New
