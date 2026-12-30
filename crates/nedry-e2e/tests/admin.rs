@@ -149,6 +149,10 @@ fn root_changes_the_policy_by_hand() {
     std::fs::write(from.join("policy.yaml"), before.0.replace(", www-data", "")).unwrap();
     std::fs::write(from.join("requesters.yaml"), "bot:\n  user: nobody-here\n").unwrap();
     bad(&w, &["policy", "set", new, "--yes"], "requesters.yaml");
+    // An empty file is not a missing one.
+    std::fs::write(from.join("policy.yaml"), in_policy(&before.0)).unwrap();
+    std::fs::write(from.join("requesters.yaml"), "").unwrap();
+    bad(&w, &["policy", "set", new, "--yes"], "requesters.yaml is empty");
     assert_eq!(files(&w), before);
 
     // Only `ci` asks now, with the account that `reviewer` had.

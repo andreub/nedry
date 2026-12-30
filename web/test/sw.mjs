@@ -21,7 +21,8 @@ const self = {
     },
   },
 };
-const fetch = async (path) => { const body = answers[path]; if (!body) throw new Error('offline'); return { ok: true, json: async () => body }; };
+let slow;
+const fetch = async (path) => { const body = answers[path]; if (path.endsWith('waiting')) await slow; if (!body) throw new Error('offline'); return { ok: true, json: async () => body }; };
 const setTimeout = (f) => { timers.push(f); return f; }, clearTimeout = (f) => { timers = timers.filter((t) => t !== f); };
 vm.runInNewContext(readFileSync(new URL('../src/sw.js', import.meta.url), 'utf8'), { self, fetch, setTimeout, clearTimeout, caches: { open: async () => box }, Response, AbortSignal, Date });
 const event = async (name, more) => { shown = []; let work; on[name]({ waitUntil: (p) => { work = p; }, ...more }); await work; return shown; };
@@ -111,4 +112,17 @@ assert.deepEqual(visible(), []);
 wait(['6', 'web']);
 assert.deepEqual(await tidy(), []);
 assert.deepEqual(await push(), ['web asks for permission']);
+// The answer that a tidy waits for is old when a push arrives.
+wait();
+let go;
+slow = new Promise((f) => { go = f; });
+const old = tidy();
+await new Promise((f) => setImmediate(f));
+wait(['7', 'db']);
+slow = undefined;
+const now = push();
+await new Promise((f) => setImmediate(f));
+go();
+await Promise.all([old, now]);
+assert.ok(visible().includes('db asks for permission'), 'an older one removed it');
 console.log('sw: all good');

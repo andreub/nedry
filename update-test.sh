@@ -87,9 +87,20 @@ update 1.1.0 0 1.1.0 'the hub has Nedry 1.1.0'
 tool "cd $dir/hub && export OTHER=x && docker compose up -d 2> /dev/null; sleep 1" > /dev/null
 [ "$(cat "$dir/hub/data/answers")" = 1.1.0 ] || bad "docker compose up went back to another version"
 # From one that was updated already, and stopped in the middle.
-tool "/update 1.3.0 & p=\$!; sleep 6; kill \$p; wait \$p" > "$dir/said" 2>&1 && bad "it was stopped, and says that it went well"
+# The copy of the data is there once the hub has stopped: from then on, it has to go back.
+tool "rm -rf $dir/hub/data.before; /update 1.3.0 & p=\$!; i=0; until [ -d $dir/hub/data.before ] || [ \$i -ge 600 ]; do sleep 0.1; i=\$((i + 1)); done; sleep 1; kill \$p; wait \$p" > "$dir/said" 2>&1 && bad "it was stopped, and says that it went well"
+grep -q 'it was interrupted' "$dir/said" && grep -q '1.1.0 works again' "$dir/said" || bad "it does not say that it was stopped and went back"
 [ "$(cat "$dir/hub/data/answers" 2> /dev/null)" = 1.1.0 ] || bad "stopped in the middle, it did not go back"
 echo "ok stopped in the middle"
+# A program that fails once, in front of the real one.
+broken() { tool "mkdir -p /usr/local/sbin; printf '#!/bin/sh\n[ \"\$1\" = $2 ] && exit 1\nexec $3 \"\$@\"\n' > /usr/local/sbin/$1; chmod 755 /usr/local/sbin/$1; /update 1.0.0" > "$dir/said" 2>&1; }
+before=$(wc -l < "$dir/hub/data/log")
+broken docker exec /usr/local/bin/docker && bad "it does not know the version of now, and goes on"
+grep -q 'does not say its version. Nothing was changed' "$dir/said" && [ "$(wc -l < "$dir/hub/data/log")" -eq "$before" ] || bad "the version of now"
+echo "ok the hub does not say its version"
+broken cp -a /bin/cp && bad "there is no copy of the data, and it goes on"
+grep -q '1.1.0 works again' "$dir/said" && ! tail -n +"$((before + 1))" "$dir/hub/data/log" | grep -q '1.0.0' || bad "the new hub started without a copy of the data"
+echo "ok the copy fails"
 # The settings are a script that root runs.
 tool "chmod 666 /etc/nedry-hub-update.conf; /update 1.0.0" > "$dir/said" 2>&1 && bad "anybody could change the settings"
 grep -q 'only root may change' "$dir/said" || bad "settings"

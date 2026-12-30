@@ -96,16 +96,23 @@ async function tidy() {
   await close('pending');
   await show('pending', text, false, true);
 }
+// One after the other: what an older one heard from the hub must not remove what a newer one shows. Each question has a time limit.
+let last = Promise.resolve();
+function inTurn(work) {
+  const mine = last.then(work);
+  last = mine.catch(() => {});
+  return mine;
+}
 let closing;
 self.addEventListener('push', (e) => {
   // The last push must not remove what this one shows.
   clearTimeout(closing);
-  const work = notify();
+  const work = inTurn(notify);
   e.waitUntil(work);
   // Later and outside of the event: a browser looks at its end if there is a notification. If the worker stops before, it stays, without a sound.
   work.then((handled) => { if (handled) closing = setTimeout(() => close('pending', HANDLED[0]).catch(() => {}), 3000); }, () => {});
 });
-self.addEventListener('message', (e) => { if (e.data === 'tidy') e.waitUntil(tidy().catch(() => {})); });
+self.addEventListener('message', (e) => { if (e.data === 'tidy') e.waitUntil(inTurn(tidy).catch(() => {})); });
 // The notification does not know which request it is about, so the home page decides: /?next opens the only one waiting.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();

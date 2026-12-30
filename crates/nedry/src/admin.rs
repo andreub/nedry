@@ -89,6 +89,8 @@ fn change(dir: &Path, from: &Path, mode: Mode) -> Result<(), String> {
     };
     let file = |name: &str, now: &str| match std::fs::read_to_string(from.join(name)) {
         Ok(text) if text.len() > MAX_POLICY_BYTES => Err(format!("{name} is too long")),
+        // An empty text is how the rest knows that there is no file.
+        Ok(text) if text.trim().is_empty() => Err(format!("{name} is empty: delete it, or fill it in")),
         Ok(text) => Ok((text, true)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((now.to_owned(), false)),
         Err(e) => Err(format!("{}: {e}", from.join(name).display())),

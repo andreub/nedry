@@ -127,7 +127,7 @@ sudo install -m 755 nedry-hub-update /usr/local/sbin/
 sudo install -m 600 nedry-hub-update.conf /etc/ && sudo nano /etc/nedry-hub-update.conf   # the folder of compose.yaml
 ```
 
-Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is: the notes of each release have both commands ready to copy. The version stays in `.env`, as `NEDRY_HUB_IMAGE`, which wins over `compose.yaml`. Going back takes up to about four minutes. The output of the command says how it ended; if neither version works, repair it on that machine: `docker compose logs hub`.
+Then anybody who may ask on that host asks for the version, and you approve it: `nedry run --reason "Update the hub" -- nedry-hub-update 0.4.1`, with `--on HOST` from another one. If the new hub does not work, the one before comes back by itself, with its data. Add the digest, `0.4.1@sha256:…`, to see on the phone exactly which image it is: the notes of each release have both commands ready to copy. The version stays in `.env`, as `NEDRY_HUB_IMAGE`, which wins over `compose.yaml`. Going back takes up to about four minutes. Whoever can write in that folder decides what the hub runs, so it must belong to root or to the admin. The output of the command says how it ended; if neither version works, repair it on that machine: `docker compose logs hub`.
 
 ## Install on a host
 
@@ -152,7 +152,7 @@ The installer shows a QR code: scan it with your phone and add the host with you
 |---|---|
 | the hub has not accepted this host | `sudo nedry approver add admin`, scan the code and add it from the phone |
 | no passkey yet | The same: that also makes this host trust your passkey |
-| the user of a requester is in `docker`, or has `sudo` without a password | It is root without asking. Take it out (`sudo gpasswd -d bot docker`) and close its sessions |
+| the user of a requester is in `docker`, or has `sudo` without a password | It is root without asking. Take it out (`sudo gpasswd -d bot docker`) and close its sessions (`sudo loginctl terminate-user bot`) |
 | the policy is not valid | It says the line. Until then, this host refuses everything |
 
 **To check that an image is the one that this repository made**, before you use it, with the [GitHub CLI](https://cli.github.com) signed in. It works for `nedry-hub` too:
@@ -221,7 +221,7 @@ nedry git setup                             # as the user of the requester: git 
 
 `bot` is a requester of `host-a`: it needs no user here, and it does not go in the `requesters` of this host. If nobody on this host may ask, write `requesters: {}`; without that line the policy is not valid.
 
-Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. The phone shows both names, and the output comes back. The hub and both hosts need 0.4.0.
+Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. Commands run as root unless you say `--as USER`. The phone shows both names, and the output comes back through the hub, which could read it. With `return_output: false` in the rule, only the exit code comes back, and nobody keeps the output: use it for commands that may print secrets. The hub and both hosts need 0.4.0.
 
 **To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update 0.4.1`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). The first time, from 0.3.1 or older, install 0.4.0 by hand.
 

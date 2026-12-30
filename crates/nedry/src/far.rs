@@ -2,11 +2,11 @@
 //! with its own policy, and sends back what happens. The hub only carries them.
 
 use std::collections::BTreeMap;
-use std::io::{Error, Read, Result};
+use std::io::{Error, ErrorKind, Read, Result};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nedry_core::{
@@ -18,6 +18,8 @@ use crate::daemon::{Daemon, Out, Stop, audit};
 use crate::hub::Answer;
 use crate::limiter::lock;
 
+/// What the requester reads when only the exit code comes back. The guide for agents explains it.
+pub const OUTPUT_STAYS: &str = "the policy of that host keeps the output there";
 /// Requests of other hosts that this one attends at the same time.
 const MAX_FAR: usize = 32;
 /// Of one request, as it is sent: about 1 MiB of what the command prints. The hub keeps it in memory too.
@@ -30,6 +32,13 @@ const BEAT: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(600);
 /// How long the hub may not know a request that it had: after a restart, the other host tells it again.
 const UNKNOWN: Duration = Duration::from_secs(90);
+
+/// Why a request for another host ends here, before the other one says how it went.
+#[derive(Default)]
+pub struct End {
+    why: OnceLock<Stop>,
+    runs: AtomicBool,
+}
 
 /// What happens with one request, on its way to the host that asked.
 #[derive(Default)]
@@ -82,7 +91,7 @@ impl Outbox {
     /// From now on only the exit code goes back.
     pub fn without_output(&self) {
         lock(&self.state).quiet = true;
-        self.send_note("nedry: the policy of that host keeps the output there\n");
+        self.send_note(&format!("nedry: {OUTPUT_STAYS}\n"));
     }
 
     fn send_note(&self, text: &str) {
@@ -247,7 +256,13 @@ impl Daemon {
     }
 
     /// Asks for something on another host, for a requester of this one. The other one decides.
-    pub fn ask_another(&self, stream: &UnixStream, out: &Out, who: &Requester, mut ask: Ask) -> std::result::Result<i32, Stop> {
+    pub fn ask_another(
+        self: &Arc<Self>,
+        stream: &UnixStream,
+        out: &Out,
+        who: &Requester,
+        mut ask: Ask,
+    ) -> std::result::Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let away = |why: String| (EXIT_UNAVAILABLE, why);
         // Only whether this account may talk to Nedry here: a lock, or a name that has another account now.
@@ -280,33 +295,52 @@ impl Daemon {
             Err(e) => return Err(away(format!("hub not available: {e}"))),
         }
         audit("asked", &self.config.host, who, detail);
-        let gone = Arc::new(AtomicBool::default());
-        self.close_at_the_end(stream, &id, &gone);
-        self.follow(&id, &on, out, &gone)
+        let end = Arc::new(End::default());
+        self.close_at_the_end(stream, &id, who, &end);
+        self.follow(&id, &on, out, &end)
     }
 
-    /// When the CLI leaves, or this ends: the hub forgets it, and the other host stops waiting for an answer.
-    fn close_at_the_end(&self, stream: &UnixStream, id: &str, gone: &Arc<AtomicBool>) {
+    /// When the CLI leaves, this host locks the requester while it waits, or this ends: the hub forgets it, and the other
+    /// host stops waiting for an answer.
+    fn close_at_the_end(self: &Arc<Self>, stream: &UnixStream, id: &str, who: &Requester, end: &Arc<End>) {
         let Ok(mut reader) = stream.try_clone() else { return };
-        let _ = reader.set_read_timeout(None);
-        let (hub, path, gone) = (self.hub.clone(), path(id, "/close"), gone.clone());
+        let _ = reader.set_read_timeout(Some(Duration::from_secs(1)));
+        let (daemon, path, who, end) = (self.clone(), path(id, "/close"), who.clone(), end.clone());
         std::thread::spawn(move || {
-            let _ = reader.read(&mut [0u8; 1]);
-            gone.store(true, Ordering::SeqCst);
+            let why = loop {
+                match reader.read(&mut [0u8; 1]) {
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {}
+                    _ => break (EXIT_DENIED, "cancelled".into()),
+                }
+                // Only the host that asks knows this lock. A command that already runs goes on.
+                if !end.runs.load(Ordering::SeqCst)
+                    && let Err(why) = daemon.policy_for(&who)
+                {
+                    break (EXIT_REFUSED, why);
+                }
+            };
+            let _ = end.why.set(why);
             // Somebody could approve what nobody waits for, so it insists as long as a request lasts.
             let start = Instant::now();
-            while !matches!(hub.post_now(&path, b""), Ok(200 | 404)) && start.elapsed().as_secs() < REQUEST_SECONDS {
+            while !matches!(daemon.hub.post_now(&path, b""), Ok(200 | 404)) && start.elapsed().as_secs() < REQUEST_SECONDS {
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
     }
 
-    fn follow(&self, id: &str, on: &str, out: &Out, gone: &AtomicBool) -> std::result::Result<i32, Stop> {
+    fn follow(&self, id: &str, on: &str, out: &Out, end: &End) -> std::result::Result<i32, Stop> {
         let mut seen = 0usize;
         // Since when there is no hub, and since when the hub does not know it.
         let (mut alone, mut unknown): (Option<Instant>, Option<Instant>) = (None, None);
         loop {
+            // Whoever left does not read again: a hub that has started again would think that somebody still waits.
+            if let Some(why) = end.why.get() {
+                return Err(why.clone());
+            }
             let status = self.hub.follow(&path(id, &format!("/events/{seen}")), |line| {
+                if let Some(why) = end.why.get() {
+                    return Some(Err(why.clone()));
+                }
                 (alone, unknown) = (None, None);
                 if line.is_empty() {
                     return None;
@@ -316,7 +350,12 @@ impl Daemon {
                     Ok(CliEvent::Done { exit }) => return Some(Ok(exit)),
                     Ok(CliEvent::Refused { exit, why }) => return Some(Err((exit, format!("{on}: {why}")))),
                     Ok(CliEvent::Report { .. }) | Err(_) => {}
-                    Ok(event) => out.send(&event),
+                    Ok(event) => {
+                        if matches!(event, CliEvent::Started) {
+                            end.runs.store(true, Ordering::SeqCst);
+                        }
+                        out.send(&event);
+                    }
                 }
                 None
             });
@@ -329,9 +368,6 @@ impl Daemon {
                 _ => {
                     alone.get_or_insert_with(Instant::now);
                 }
-            }
-            if gone.load(Ordering::SeqCst) {
-                return Err((EXIT_DENIED, "cancelled".into()));
             }
             if unknown.is_some_and(|t| t.elapsed() > UNKNOWN) || alone.is_some_and(|t| t.elapsed() > PATIENCE) {
                 let why = format!("nobody knows how it ended: {on} or the hub stopped. See the log of nedryd on {on}");

@@ -38,7 +38,9 @@ unset "$KEY"
 
 id=$(docker compose ps -q "$SERVICE") && [ -n "$id" ] || no "the hub is not running"
 old=$(docker inspect --format '{{.Config.Image}}' "$id")
-old_version=$(docker exec "$id" nedry-hub version | awk 'NR == 1 { print $2 }') || no "the hub that is running does not say its version"
+old_version=$(docker exec "$id" nedry-hub version) || no "the hub that is running does not say its version"
+old_version=$(echo "$old_version" | awk 'NR == 1 { print $2 }')
+[ -n "$old_version" ] || no "the hub that is running does not say its version"
 env NEDRY_HUB_IMAGE="$new" docker compose config --images | grep -qxF "$new" || no "the image of $SERVICE has to be \${$KEY:-...} in the compose file"
 say "from $old_version to $version"
 # Before anything stops: a hub that cannot be downloaded, or is another version, changes nothing.
@@ -93,7 +95,9 @@ rm -rf "$DATA.before" "$DATA.copy"
 trap 'undo "it was interrupted"' INT TERM HUP
 trap 'undo "something failed"' EXIT
 stop
-cp -a "$DATA" "$DATA.copy" && mv "$DATA.copy" "$DATA.before"
+# Two commands: with `&&`, a copy that fails would not stop this.
+cp -a "$DATA" "$DATA.copy"
+mv "$DATA.copy" "$DATA.before"
 set_image "$new"
 start
 works "$version" || undo "the hub $version does not answer after $SECONDS_TO_WORK s"
