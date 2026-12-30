@@ -221,9 +221,12 @@ impl Daemon {
                 Ok(409) => sent = 0,
                 // Nobody waits for it, or the hub does not let it go back.
                 Ok(400 | 403 | 404 | 410 | 413) => return outbox.hang_up(),
-                // The hub forgets by itself what nobody waits for.
-                _ if outbox.given_up(PATIENCE) => return,
                 _ => std::thread::sleep(Duration::from_secs(1)),
+            }
+            // Also when all goes well: a host that only reads, and never closes it, does not keep a place here.
+            // The hub forgets by itself what nobody waits for.
+            if outbox.given_up(PATIENCE) {
+                return;
             }
         }
     }
