@@ -94,6 +94,10 @@ for (const f of ['README.md', 'examples/hub/compose.yaml', 'site/index.html', 's
   ok(named.length && named.every((v) => v === cargo), `${f} names ${named}, and this is ${cargo}`);
 }
 ok(files.length > 5, 'llms.txt links nothing');
+for (const [page, href] of [['index.html', 'llms.txt'], ['es/index.html', '../llms.txt']]) {
+  const foot = (await readFile(join(root, page), 'utf8')).match(/<footer[\s\S]*<\/footer>/)[0];
+  ok(foot.includes(`href="${href}"`), page + ' does not link llms.txt in its footer');
+}
 for (const f of files) await access(join(repo, f)).catch(() => ok(false, 'llms.txt names a file that is not there: ' + f));
 const readme = await readFile(join(repo, 'README.md'), 'utf8');
 for (const [, title] of llms.match(/- \[README\].*/)[0].matchAll(/"([^"]+)"/g)) ok(readme.includes(`\n## ${title}\n`), 'llms.txt names a section that is not in the README: ' + title);

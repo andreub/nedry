@@ -18,6 +18,8 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 
 - `--reason` says why, in one sentence, for somebody who does not see your conversation.
 - Join the steps of one job in one request with `--step`. They run in order and stop at the first that fails.
+- For another host, add `--on HOST`: `nedry run --on host-b --reason "..." -- systemctl restart web`. That host decides, and it runs in `/` there unless you say `--dir`. Do not look for SSH keys.
+- What a command prints on another host comes back through the hub, which could read it: do not ask there for something that prints secrets. If you read "the policy of that host keeps the output there", you only get the exit code. That is on purpose: do not ask again to see it, or send the output some other way. Tell the person where it ran.
 - There is no shell: for pipes or redirections write a script and run `nedry run --reason "..." -- bash fix.sh`. The person reads the script, and runs exactly what they read.
 - Options that avoid questions, such as `-y`: the command has no terminal.
 - **No secrets** in the command, the reason or a script. All of it is shown and logged.

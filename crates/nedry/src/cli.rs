@@ -16,9 +16,12 @@ Run a command as root, or as another user, once a person approves it on their ph
 
   nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
   nedry run [--as USER] [--dir DIR] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
+  nedry run --on HOST ...
+
+With --on it runs on that host, if its policy lets you ask from here. The approver sees both names.
 
 Without --as it runs as root. The policy of the host says which users are allowed.
-It runs in the current folder, or in the one of --dir.
+It runs in the current folder, or in the one of --dir. With --on, in / or in the one of --dir there.
 Files given with --file are shown to the approver; use {name} in the command for the approved copy.
 Exit code: the command's own, or 120 denied, 121 expired, 122 refused, 123 not available.";
 
@@ -51,7 +54,7 @@ pub fn socket() -> String {
 pub fn parse(args: &[String]) -> Result<Ask, String> {
     let cwd = std::env::current_dir().ok().and_then(|d| d.to_str().map(str::to_owned)).ok_or("no working directory")?;
     let mut ask = Ask { env: BTreeMap::new(), ..Ask::default() };
-    let mut dir = cwd.clone();
+    let mut dir: Option<String> = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
@@ -60,9 +63,10 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
             "--as" if ask.run_as.is_some() => return Err("--as is there twice".into()),
             "--as" => ask.run_as = Some(value()?),
             "--dir" => {
-                let path = Path::new(&cwd).join(value()?);
-                dir = path.to_str().ok_or("--dir: the name is not text")?.to_owned();
+                dir = Some(value()?);
             }
+            "--on" if ask.on.is_some() => return Err("--on is there twice".into()),
+            "--on" => ask.on = Some(value()?),
             "--file" => {
                 let path = value()?;
                 ask.files.push(attach(Path::new(&path))?);
@@ -85,9 +89,15 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
     if ask.steps.is_empty() {
         return Err("no command".into());
     }
+    // The folder of here means nothing on another host. The order of the options does not matter.
+    let dir = match (dir, &ask.on) {
+        (None, None) => cwd,
+        (None, Some(_)) => "/".into(),
+        (Some(dir), Some(_)) if !dir.starts_with('/') => return Err("with --on, --dir needs a whole path".into()),
+        (Some(dir), _) => Path::new(&cwd).join(dir).to_str().ok_or("--dir: the name is not text")?.to_owned(),
+    };
     let mut steps = std::mem::take(&mut ask.steps);
     for step in &mut steps {
-        // The order of the options does not matter.
         step.cwd = dir.clone();
         attach_script(step, &mut ask.files)?;
     }
@@ -135,7 +145,7 @@ fn leave_with_the_output(waiting: Arc<AtomicBool>) {
 pub fn no_service(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-            "this user may not ask here (it is not in requesters.yaml of this host), or the service is stopped".into()
+            "this user may not ask here (it is not a requester in the policy of this host), or the service is stopped".into()
         }
         _ => e.to_string(),
     }

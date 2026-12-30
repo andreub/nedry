@@ -341,18 +341,34 @@
       $('pol-status').textContent = state === 'pending' ? t.idle : t[state];
     }
 
-    // The lines of the file that change, between the first and the last different one.
+    // The lines of the file that change. The longest part that both share stays out.
     function showDiff(file, before, after) {
       if (before === after) { return; }
       var a = before.trim().split('\n');
       var b = after.trim().split('\n');
-      var start = 0;
-      var end = 0;
-      while (start < a.length && a[start] === b[start]) { start += 1; }
-      while (end < a.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) { end += 1; }
+      var same = a.concat('').map(function () { return b.concat('').map(function () { return 0; }); });
+      var i;
+      var j;
+      for (i = a.length - 1; i >= 0; i -= 1) {
+        for (j = b.length - 1; j >= 0; j -= 1) {
+          same[i][j] = a[i] === b[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+        }
+      }
       line(file, 'dim');
-      a.slice(start, a.length - end).forEach(function (text) { line('- ' + text, 'no'); });
-      b.slice(start, b.length - end).forEach(function (text) { line('+ ' + text, 'ok'); });
+      i = 0;
+      j = 0;
+      while (i < a.length || j < b.length) {
+        if (i < a.length && j < b.length && a[i] === b[j]) {
+          i += 1;
+          j += 1;
+        } else if (j === b.length || (i < a.length && same[i + 1][j] >= same[i][j + 1])) {
+          line('- ' + a[i], 'no');
+          i += 1;
+        } else {
+          line('+ ' + b[j], 'ok');
+          j += 1;
+        }
+      }
     }
 
     function list(id, changes, empty) {
@@ -371,7 +387,6 @@
       var s = data.scenarios[index];
       term.textContent = '';
       showDiff('policy.yaml', data.policy, s.policy);
-      showDiff('requesters.yaml', data.requesters, s.requesters);
       list('pol-gains', s.changes.filter(function (c) { return c.gain; }), t.none);
       list('pol-losses', s.changes.filter(function (c) { return !c.gain; }), t.noLoss);
       setState('pending');

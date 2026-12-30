@@ -8,7 +8,8 @@ Things to know before you help somebody with it:
 - **Host**: a Linux server with systemd that runs `nedryd`. It checks the signature of the person and runs the command. Its policy says what each requester may ask for.
 - **Requester**: a Unix user without privileges that asks with `nedry run`. It must not have `sudo`, nor be in the `docker` group, because both are root without asking.
 - The order is: first the hub, then each host. When you update, too.
-- The images are `ghcr.io/andreub/nedry-hub:0.3.1` and `ghcr.io/andreub/nedry-host:0.3.1`, for amd64 and arm64. The README says how to check who made them, and how to build them instead.
+- From 0.4.0 on, both can be updated with an approved request, and go back by themselves if the new version does not work: `nedry-hub-update` and `nedry-update`, in the README.
+- The images are `ghcr.io/andreub/nedry-hub:0.4.0` and `ghcr.io/andreub/nedry-host:0.4.0`, for amd64 and arm64. The README says how to check who made them, and how to build them instead.
 
 What only the person can do, so stop and ask them:
 
@@ -23,8 +24,8 @@ If you run as a requester on a host that already has Nedry, you do not need this
 - [README](https://raw.githubusercontent.com/andreub/nedry/main/README.md): "Run a hub" and "Install on a host" have every step, and "Try it with your phone" is a demo that installs nothing
 - [Compose file of the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/compose.yaml): the hub and its own Tailscale node
 - [Configuration of the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/hub.yaml): ready to copy, with the ID of the phone to fill in
-- [Policy of a host](https://raw.githubusercontent.com/andreub/nedry/main/examples/host/policy.yaml): ready to copy
-- [Requesters of a host](https://raw.githubusercontent.com/andreub/nedry/main/examples/host/requesters.yaml): which Unix user is behind each name
+- [Script to update the hub](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/nedry-hub-update) and [its settings](https://raw.githubusercontent.com/andreub/nedry/main/examples/hub/nedry-hub-update.conf): so that an approved request can change its version
+- [Policy of a host](https://raw.githubusercontent.com/andreub/nedry/main/examples/host/policy.yaml): ready to copy, with the requesters (which Unix user is behind each name)
 
 ## Reference
 

@@ -8,7 +8,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use nedry_core::valid_name;
-use nedry_policy::Policy;
 
 use crate::{approver, config};
 
@@ -21,7 +20,8 @@ On a host, as root:
 
 install copies this program, starts it as a service and creates /etc/nedry. Run it again to update: it keeps the passkeys
 and the key of the host, and --name and --hub are not needed.
-DIR has the two files that are different in each host, policy.yaml and requesters.yaml. Without them it refuses everything.";
+DIR has the policy of each host: policy.yaml, and requesters.yaml unless the policy has a requesters section. Without them it
+refuses everything.";
 
 const DIR: &str = "/etc/nedry";
 const NOTIFY_DIR: &str = "/etc/nedry-notify";
@@ -29,6 +29,10 @@ const PROGRAM: &str = "/usr/local/bin/nedry";
 const NOTIFY_PROGRAM: &str = "/usr/local/bin/nedry-notify";
 const UNIT: &str = "/etc/systemd/system/nedryd.service";
 const NOTIFY_UNIT: &str = "/etc/systemd/system/nedry-notify.service";
+/// To update this host with an approved request.
+const UPDATE: &str = "/usr/local/sbin/nedry-update";
+const UPDATE_TEXT: &str = include_str!("../../../systemd/nedry-update");
+const UPDATE_DIR: &str = "/var/lib/nedry-update";
 const NOTIFY_USER: &str = "nedry-notify";
 const UNIT_TEXT: &str = include_str!("../../../systemd/nedryd.service");
 const NOTIFY_UNIT_TEXT: &str = include_str!("../../../systemd/nedry-notify.service");
@@ -107,6 +111,17 @@ fn works(program: &str, args: &[&str]) -> bool {
 
 fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Empty when the file does not exist, so an empty file is an error.
+fn optional(path: &Path) -> Result<String, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => match read(path)? {
+            text if text.trim().is_empty() => Err(format!("{}: it is empty: delete it, or fill it in", path.display())),
+            text => Ok(text),
+        },
+    }
 }
 
 /// A restart, or removing the daemon, loses the output of the commands that are running.
@@ -197,6 +212,7 @@ fn install(options: &Options) -> Done {
     let copy = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     files.push(File::new(PROGRAM, copy(&program)?, 0o755, true));
     files.push(File::new(UNIT, UNIT_TEXT, 0o644, true));
+    files.push(File::new(UPDATE, UPDATE_TEXT, 0o755, false));
     // Notifications are another program. It is optional, and goes next to this one.
     let notify = program.with_file_name("nedry-notify");
     let with_notify = notify.exists();
@@ -213,22 +229,26 @@ fn install(options: &Options) -> Done {
             return Err(format!("this host is already {} with the hub {}: uninstall it first", now.host, now.hub_address));
         }
     }
+    let policy_text = match &options.files {
+        Some(from) => read(&from.join("policy.yaml"))?,
+        None if dir.join("policy.yaml").exists() => read(&dir.join("policy.yaml"))?,
+        None => "version: 1\nrequesters: {}\nrules: []\n".to_owned(),
+    };
+    let requesters_text = optional(&options.files.as_deref().unwrap_or(dir).join("requesters.yaml"))?;
+    // Everything is validated together, before anything is written.
     let passwd = read(Path::new("/etc/passwd"))?;
-    for (name, nothing) in [("policy.yaml", "version: 1\nrules: []\n"), ("requesters.yaml", "{}\n")] {
-        let path = dir.join(name);
-        let text = match &options.files {
-            Some(from) => read(&from.join(name))?,
-            None if path.exists() => read(&path)?,
-            None => nothing.to_owned(),
-        };
-        let checked = if name == "policy.yaml" {
-            Policy::parse(&text).map(drop)
-        } else {
-            nedry_policy::parse_requesters(&text, &passwd).map(drop)
-        };
-        checked.map_err(|e| format!("{name}: {e}"))?;
-        // The policy is read again for each request. The sockets of the requesters are made at the start.
-        files.push(File::new(path, text, 0o600, name == "requesters.yaml"));
+    nedry_policy::requesters_of(&policy_text, &requesters_text, &passwd)?;
+    // The policy is read again for each request. The sockets of the requesters are made at the start.
+    files.push(File::new(dir.join("policy.yaml"), policy_text, 0o600, false));
+    // Without the file, the policy has the section: a file that is left would refuse everything.
+    let mut removed = Vec::new();
+    let requesters_path = dir.join("requesters.yaml");
+    if requesters_text.is_empty() {
+        if std::fs::symlink_metadata(&requesters_path).is_ok() {
+            removed.push(requesters_path);
+        }
+    } else {
+        files.push(File::new(requesters_path, requesters_text, 0o600, true));
     }
     if !dir.join("approvers.yaml").exists() {
         files.push(File::new(dir.join("approvers.yaml"), "{}\n", 0o600, false));
@@ -237,11 +257,15 @@ fn install(options: &Options) -> Done {
     files.retain(|f| !f.is_the_same());
     let active = works("systemctl", &["-q", "is-active", "nedryd"]);
     let restart = !active || files.iter().any(|f| f.restart);
-    if active && restart {
+    // Only looking is always possible: `nedry-update` does it from an approved command.
+    if active && restart && !options.dry_run {
         nothing_is_running()?;
     }
     for file in &files {
         file.show();
+    }
+    for path in &removed {
+        println!("removed:  {}", path.display());
     }
     if options.dry_run {
         println!("Nothing was changed.");
@@ -259,6 +283,9 @@ fn install(options: &Options) -> Done {
     std::fs::set_permissions(dir, PermissionsExt::from_mode(0o700)).map_err(|e| format!("{DIR}: {e}"))?;
     for file in &files {
         file.write()?;
+    }
+    for path in &removed {
+        std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     // Before the daemon starts, so that only one of them creates the key of the host.
     let settings = config::load(dir)?;
@@ -338,10 +365,15 @@ fn verify() -> Done {
     };
     all.check(private(dir, 0o700), "only root can open /etc/nedry");
     for name in ["nedryd.yaml", "policy.yaml", "requesters.yaml", "approvers.yaml", "hub-token"] {
+        // Only when the policy has no requesters section.
+        if name == "requesters.yaml" && std::fs::symlink_metadata(dir.join(name)).is_err() {
+            continue;
+        }
         all.check(private(&dir.join(name), 0o600), &format!("only root can read {name}"));
     }
     all.check(only_root_changes(Path::new(PROGRAM)), "only root can change the program");
     all.check(only_root_changes(Path::new(UNIT)), "only root can change the service");
+    all.check(only_root_changes(Path::new(UPDATE)), "only root can change nedry-update");
     match config::policy(dir) {
         Ok(_) => all.check(true, "the policy is valid"),
         Err(e) => all.check(false, &e),
@@ -445,10 +477,10 @@ fn uninstall(yes: bool) -> Done {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{path}: {e}")),
         _ => Ok(()),
     };
-    for path in [UNIT, NOTIFY_UNIT, PROGRAM, NOTIFY_PROGRAM] {
+    for path in [UNIT, NOTIFY_UNIT, PROGRAM, NOTIFY_PROGRAM, UPDATE] {
         gone(std::fs::remove_file(path), path)?;
     }
-    for path in [DIR, NOTIFY_DIR, "/run/nedry"] {
+    for path in [DIR, NOTIFY_DIR, UPDATE_DIR, "/run/nedry"] {
         gone(std::fs::remove_dir_all(path), path)?;
     }
     run("systemctl", &["daemon-reload"])?;

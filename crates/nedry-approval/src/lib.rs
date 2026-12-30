@@ -227,7 +227,7 @@ mod tests {
         let ask = Ask { steps: vec![Step { argv: vec!["/bin/true".into()], cwd: "/".into() }], ..Ask::default() };
         let facts = HostFacts {
             host: "host-a".into(),
-            requester: Requester { uid: 1002, name: "bot".into() },
+            requester: Requester::local(1002, "bot".into()),
             run_as: "root".into(),
             rule: "any".into(),
             flags: Default::default(),

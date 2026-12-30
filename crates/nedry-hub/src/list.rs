@@ -50,7 +50,7 @@ impl Summary {
         }
         Summary {
             host: request.host.clone(),
-            requester: request.requester.name.clone(),
+            requester: request.requester.label(),
             run_as: request.run_as.clone(),
             code: code(bytes),
             command,
@@ -200,10 +200,18 @@ pub fn from_our_page(headers: &HeaderMap) -> bool {
     text(header::ORIGIN) == format!("https://{}", text(header::HOST))
 }
 
-/// Hosts with something pending: the phone asks when a push arrives, because the push itself says nothing.
-pub async fn pending(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<String>>, StatusCode> {
+/// A request that waits for an answer. With its id, the phone knows which ones it already told.
+#[derive(Serialize)]
+pub struct Waiting {
+    id: String,
+    host: String,
+}
+
+/// The phone asks when a push arrives, because the push itself says nothing.
+pub async fn waiting(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Result<Json<Vec<Waiting>>, StatusCode> {
     hub.viewer(peer).await.map_err(|_| StatusCode::FORBIDDEN)?;
-    Ok(Json(hub.items().into_iter().filter(|i| i.status.phase == Phase::Pending).map(|i| i.summary.host).collect()))
+    let pending = hub.items().into_iter().filter(|i| i.status.phase == Phase::Pending);
+    Ok(Json(pending.map(|i| Waiting { id: i.id, host: i.summary.host }).collect()))
 }
 
 /// Hosts and passkeys that came in or left lately, for the same moment.

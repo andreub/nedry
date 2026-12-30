@@ -1,0 +1,105 @@
+#!/bin/sh
+# Changes the version of the hub, and goes back to the one before if the new one does not work. As root, on the machine of
+# the hub, which is a host too:
+#
+#   nedry run --on HOST --reason "Update the hub" -- /usr/local/sbin/nedry-hub-update 0.4.1@sha256:...
+#
+# The hub goes away in the middle. That is fine: nedryd on this machine keeps the result until it is back.
+# Settings, in /etc/nedry-hub-update.conf (see nedry-hub-update.conf next to this file in the repository).
+# It ends with 0 if it is updated, 1 if it went back, 2 if nothing was changed, and 3 if neither version works.
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CONF=/etc/nedry-hub-update.conf
+KEY=NEDRY_HUB_IMAGE
+
+say() { echo "nedry-hub-update: $*"; }
+no() { say "$*. Nothing was changed" >&2; exit 2; }
+
+[ "$(id -u)" = 0 ] || no "only root can do this"
+[ "$#" = 1 ] || no "it needs one version, such as 0.4.1 or 0.4.1@sha256:..."
+# Only a version: which image it is, is not for whoever asks to choose.
+echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.4.1 or 0.4.1@sha256:..."
+version=${1%%@*}
+
+DIR='' SERVICE=hub DATA=data ENV='' IMAGE=ghcr.io/andreub/nedry-hub SECONDS_TO_WORK=120
+[ -f "$CONF" ] || no "$CONF is missing"
+[ -z "$(find "$CONF" \( ! -user 0 -o -perm -020 -o -perm -002 \))" ] || no "only root may change $CONF"
+. "$CONF"
+cd "${DIR:?DIR is missing in $CONF}" || no "no folder $DIR"
+[ -d "$DATA" ] || no "no folder $DATA in $DIR"
+new=$IMAGE:$1
+
+exec 9> /run/nedry-hub-update.lock
+flock -n 9 || no "another update is running"
+# What the compose file needs, if it does not come from its .env.
+if [ -n "$ENV" ]; then set -a; . "$ENV"; set +a; fi
+# The one of .env decides.
+unset "$KEY"
+
+id=$(docker compose ps -q "$SERVICE") && [ -n "$id" ] || no "the hub is not running"
+old=$(docker inspect --format '{{.Config.Image}}' "$id")
+old_version=$(docker exec "$id" nedry-hub version) || no "the hub that is running does not say its version"
+old_version=$(echo "$old_version" | awk 'NR == 1 { print $2 }')
+[ -n "$old_version" ] || no "the hub that is running does not say its version"
+env NEDRY_HUB_IMAGE="$new" docker compose config --images | grep -qxF "$new" || no "the image of $SERVICE has to be \${$KEY:-...} in the compose file"
+say "from $old_version to $version"
+# Before anything stops: a hub that cannot be downloaded, or is another version, changes nothing.
+timeout 300 docker pull -q "$new" > /dev/null || docker image inspect "$new" > /dev/null 2>&1 || no "$new cannot be downloaded"
+said=$(timeout 60 docker run --rm --network none --read-only --cap-drop ALL "$new" version | awk 'NR == 1 { print $2 }') || said=
+[ "$said" = "$version" ] || no "that image does not start, or says that it is '$said'"
+
+# Compose reads .env by itself, so the version stays after any later `docker compose up`.
+set_image() {
+  touch .env
+  cp -p .env .env.new
+  { grep -v "^$KEY=" .env || true; echo "$KEY=$1"; } > .env.new
+  mv .env.new .env
+}
+start() { docker compose up -d --no-deps --pull never "$SERVICE" 2>&1 | tail -3; }
+stop() { docker compose stop -t 10 "$SERVICE" > /dev/null 2>&1; }
+
+# The whole way, as an approval needs it: this host reaches that hub, by its name, and they understand each other. Several
+# times, and without a restart in between: one that falls over again and again answers now and then.
+steady() { [ "$(docker inspect --format '{{.State.Running}} {{.RestartCount}}' "$(docker compose ps -q "$SERVICE")" 2> /dev/null)" = 'true 0' ]; }
+works() {
+  good=0 left=$SECONDS_TO_WORK
+  while [ "$left" -gt 0 ]; do
+    sleep 3
+    left=$((left - 3))
+    if steady && nedry status 2> /dev/null | grep -qxF "hub: connected, Nedry $1"; then good=$((good + 1)); else good=0; fi
+    [ "$good" -lt 3 ] || return 0
+  done
+  return 1
+}
+
+undo() {
+  trap '' INT TERM HUP
+  trap - EXIT
+  say "$1. Going back to $old_version"
+  docker compose logs --tail 5 "$SERVICE" 2>&1 | cut -c1-300 || true
+  stop || true
+  # The new one may have written what the old one cannot read. It stays there, to look at it.
+  if [ -d "$DATA.before" ]; then
+    rm -rf "$DATA.failed"
+    mv "$DATA" "$DATA.failed" && mv "$DATA.before" "$DATA"
+  fi
+  set_image "$old"
+  start || true
+  if works "$old_version"; then say "$old_version works again"; exit 1; fi
+  say "$old_version does not work either: look at docker compose logs $SERVICE in $DIR" >&2
+  exit 3
+}
+
+rm -rf "$DATA.before" "$DATA.copy"
+# From here on, whatever ends this script goes back too.
+trap 'undo "it was interrupted"' INT TERM HUP
+trap 'undo "something failed"' EXIT
+stop
+# Two commands: with `&&`, a copy that fails would not stop this.
+cp -a "$DATA" "$DATA.copy"
+mv "$DATA.copy" "$DATA.before"
+set_image "$new"
+start
+works "$version" || undo "the hub $version does not answer after $SECONDS_TO_WORK s"
+trap - EXIT INT TERM HUP
+say "the hub has Nedry $version. Its data from before is in $DIR/$DATA.before"

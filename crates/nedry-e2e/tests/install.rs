@@ -31,8 +31,7 @@ fn main_pid() -> String {
     ok("systemctl show -p MainPID --value nedryd")
 }
 
-const NOTHING: &str =
-    "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && ! id nedry-notify";
+const NOTHING: &str = "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && test ! -e /usr/local/sbin/nedry-update && test ! -e /var/lib/nedry-update && ! id nedry-notify";
 
 #[test]
 #[ignore = "needs systemd"]
@@ -62,6 +61,10 @@ fn a_host_from_nothing_to_nothing() {
     policy(&POLICY.replacen("approval: required", "approval: never", 1));
     refused(&install, "policy.yaml");
     policy(POLICY);
+    // The requesters in the policy and in their own file: one or the other.
+    policy(&POLICY.replacen("rules:\n", "requesters:\n  bot:\n    user: bot\nrules:\n", 1));
+    refused(&install, "leave only one");
+    policy(POLICY);
     refused(&format!("{bin} install --config {dir}/mine"), "--name and --hub");
     refused(&format!("{bin} install --name 'x;y' --hub {hub}"), "lowercase");
     refused(&format!("{bin} install --name host-c --hub 'a.b/$(id)'"), "not the name of a hub");
@@ -69,7 +72,9 @@ fn a_host_from_nothing_to_nothing() {
     assert!(ok(&format!("{install} --dry-run")).contains("new:     /etc/nedry/policy.yaml"));
     // The files that people copy.
     let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/host");
-    assert!(ok(&format!("{bin} install --name host-c --hub {hub} --config {example} --dry-run")).contains("requesters.yaml"));
+    // The example is one file: the requesters are in its policy.
+    let shown = ok(&format!("{bin} install --name host-c --hub {hub} --config {example} --dry-run"));
+    assert!(shown.contains("policy.yaml") && !shown.contains("requesters.yaml"), "{shown}");
     ok(NOTHING);
 
     let text = ok(&install);
@@ -118,8 +123,11 @@ fn a_host_from_nothing_to_nothing() {
 
     // Again: nothing changes and it does not restart. A policy is used without a restart.
     let (pid, token) = (main_pid(), ok("sha256sum /etc/nedry/hub-token /etc/nedry/approvers.yaml"));
+    // An old host with its two files: an update without --config does not touch them.
+    let both = ok("sha256sum /etc/nedry/policy.yaml /etc/nedry/requesters.yaml");
     let text = ok(&format!("{bin} install"));
     assert!(!text.contains("changed:") && !text.contains("new:") && main_pid() == pid, "{text}");
+    assert_eq!(ok("sha256sum /etc/nedry/policy.yaml /etc/nedry/requesters.yaml"), both);
     policy(&POLICY.replacen("[root, www-data]", "[www-data]", 1));
     let text = ok(&install);
     assert!(text.contains("changed: /etc/nedry/policy.yaml") && text.contains("-    run_as: [root, www-data]"), "{text}");
@@ -128,6 +136,29 @@ fn a_host_from_nothing_to_nothing() {
     assert_eq!(end.status.code(), Some(nedry_core::EXIT_REFUSED));
     refused(&format!("{bin} install --name other"), "already host-c");
     refused(&format!("{bin} install --hub hub.example.net"), "already host-c");
+
+    // The requesters move into the policy: requesters.yaml goes, and the daemon does not restart.
+    let one = POLICY.replacen("[root, www-data]", "[www-data]", 1).replacen(
+        "rules:\n",
+        "requesters:\n  bot:\n    user: bot\n  reviewer:\n    user: reviewer\nrules:\n",
+        1,
+    );
+    policy(&one);
+    requesters("");
+    refused(&install, "requesters.yaml: it is empty");
+    std::fs::remove_file(w.dir.join("mine/requesters.yaml")).unwrap();
+    let shown = ok(&format!("{install} --dry-run"));
+    assert!(shown.contains("removed:  /etc/nedry/requesters.yaml"), "{shown}");
+    ok("test -f /etc/nedry/requesters.yaml");
+    let text = ok(&install);
+    assert!(text.contains("removed:  /etc/nedry/requesters.yaml") && text.contains("changed: /etc/nedry/policy.yaml"), "{text}");
+    assert_eq!(main_pid(), pid);
+    ok("test ! -e /etc/nedry/requesters.yaml");
+    ok("nedry verify");
+    // The policy now allows www-data only.
+    let asked = ask(&["--as", "www-data", "--", "true"]);
+    approve(&asked);
+    assert_eq!(asked.end().code, 0);
 
     // A new version does not cut a command that is running, and neither does removing it.
     ok("systemd-run --quiet --unit nedry-probe-1 sleep 300");
@@ -179,6 +210,9 @@ fn a_host_from_nothing_to_nothing() {
 
     // Without a policy it refuses everything.
     ok(&format!("{bin} install --name host-d --hub {NAME}:{}", w.hub_port));
-    assert!(ok("cat /etc/nedry/policy.yaml").contains("rules: []") && Path::new("/etc/nedry/approvers.yaml").exists());
+    assert!(
+        ok("cat /etc/nedry/policy.yaml").contains("requesters: {}") && ok("cat /etc/nedry/policy.yaml").contains("rules: []")
+    );
+    assert!(!Path::new("/etc/nedry/requesters.yaml").exists() && Path::new("/etc/nedry/approvers.yaml").exists());
     ok("nedry uninstall --yes");
 }

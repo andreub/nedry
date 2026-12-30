@@ -17,7 +17,8 @@ On a host, as root:
   nedry lock [REQUESTER]     refuse everything from now on, or everything of one requester
   nedry unlock [REQUESTER]
 
-DIR has policy.yaml, requesters.yaml or both. One that is missing stays as it is.
+DIR has policy.yaml, and requesters.yaml too unless the policy has a requesters section. A file that is missing stays as it
+is; a policy with the section has no requesters.yaml.
 A lock stays after a restart. A command that is already running goes on.
 Options: --config DIR (default /etc/nedry)";
 
@@ -64,7 +65,10 @@ fn show(dir: &Path) -> Result<(), String> {
         let _lock = config::lock_shared(dir)?;
         config::policy_texts(dir)?
     };
-    println!("# policy.yaml\n{}\n\n# requesters.yaml\n{}", policy.trim_end(), requesters.trim_end());
+    println!("# policy.yaml\n{}", policy.trim_end());
+    if !requesters.is_empty() {
+        println!("\n# requesters.yaml\n{}", requesters.trim_end());
+    }
     if let Err(why) = config::not_locked(dir, None) {
         println!("\n# {why}");
     }
@@ -85,11 +89,19 @@ fn change(dir: &Path, from: &Path, mode: Mode) -> Result<(), String> {
     };
     let file = |name: &str, now: &str| match std::fs::read_to_string(from.join(name)) {
         Ok(text) if text.len() > MAX_POLICY_BYTES => Err(format!("{name} is too long")),
+        // An empty text is how the rest knows that there is no file.
+        Ok(text) if text.trim().is_empty() => Err(format!("{name} is empty: delete it, or fill it in")),
         Ok(text) => Ok((text, true)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((now.to_owned(), false)),
         Err(e) => Err(format!("{}: {e}", from.join(name).display())),
     };
-    let ((policy, one), (requesters, two)) = (file("policy.yaml", &old.0)?, file("requesters.yaml", &old.1)?);
+    let (policy, one) = file("policy.yaml", &old.0)?;
+    let (requesters, two) = match file("requesters.yaml", &old.1)? {
+        (text, true) => (text, true),
+        // A policy with the section has no requesters.yaml: the one of the host goes too.
+        (_, false) if nedry_policy::has_section(&policy)? => (String::new(), false),
+        kept => kept,
+    };
     if !one && !two {
         return Err(format!("{} has no policy.yaml and no requesters.yaml", from.display()));
     }
@@ -137,6 +149,7 @@ fn line(change: &Change) -> String {
         What::Requester { name } => format!("{name} has rules"),
         What::RunAs { requester, user } => format!("{requester} may ask to run as {user}"),
         What::Account { requester, account } => format!("{requester} is the account {account}"),
+        What::Output { requester, user } => format!("{requester} gets the output of what it runs as {user}, through the hub"),
         What::Approver { requester, user, approver } => format!("{approver} may approve {requester} as {user}"),
     };
     format!("{}  {what}", if change.gain { "+ gains" } else { "- loses" })

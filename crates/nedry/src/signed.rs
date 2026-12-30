@@ -25,7 +25,7 @@ pub struct Proposal {
 /// What each requester would gain and lose. It fails if one of the files is not valid as a whole.
 pub fn compare(old: (&str, &str), new: (&str, &str)) -> Result<Vec<Change>, String> {
     let policy = |text: &str| Policy::parse(text).map_err(|e| format!("policy.yaml: {e}"));
-    let mut found = account_changes(&config::accounts_in(old.1)?, &config::accounts_in(new.1)?);
+    let mut found = account_changes(&config::accounts_in(old.0, old.1)?, &config::accounts_in(new.0, new.1)?);
     found.extend(changes(&policy(old.0)?, &policy(new.0)?));
     found.sort_by_key(|c| !c.gain);
     Ok(found)
@@ -140,7 +140,7 @@ impl Daemon {
         let signed = authorize_policy(pending, answer, &site, &pinned, &old, now()).map_err(|e| format!("{e:?}"))?;
         let new = signed.change();
         // The accounts of the host may have changed while it waited.
-        let accounts = config::requesters_in(&new.requesters)?;
+        let accounts = config::requesters_in(&new.policy, &new.requesters)?;
         let now_changes = compare((&policy, &requesters), (&new.policy, &new.requesters))?;
         if serde_json::to_value(now_changes).ok().as_ref() != Some(&new.changes) {
             return Err("the accounts of this host changed while it waited".into());

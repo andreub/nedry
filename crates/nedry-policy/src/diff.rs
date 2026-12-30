@@ -27,24 +27,35 @@ pub enum What {
     Account { requester: String, account: String },
     /// Who may approve it.
     Approver { requester: String, user: String, approver: String },
+    /// What the command prints leaves this host, through the hub. Only for who asks from another one.
+    Output { requester: String, user: String },
 }
 
-/// Who may approve each (requester, user) pair, as `decide` answers it.
-type Grants = BTreeMap<(String, String), BTreeSet<String>>;
+struct Grant {
+    approvers: BTreeSet<String>,
+    /// The output goes to another host.
+    output: bool,
+}
+
+/// What each (requester, user) pair has, as `decide` answers it.
+type Grants = BTreeMap<(String, String), Grant>;
 
 fn grants(policy: &Policy) -> Grants {
     let mut grants = Grants::new();
     for rule in &policy.rules {
         for user in &rule.run_as {
             // The first rule for the pair decides; a later one has no effect.
-            grants.entry((rule.who.clone(), user.clone())).or_insert_with(|| rule.approvers.iter().cloned().collect());
+            grants.entry((rule.label(), user.clone())).or_insert_with(|| Grant {
+                approvers: rule.approvers.iter().cloned().collect(),
+                output: rule.from.is_some() && rule.return_output.unwrap_or(true),
+            });
         }
     }
     grants
 }
 
 fn requesters(policy: &Policy) -> BTreeSet<String> {
-    policy.rules.iter().map(|r| r.who.clone()).collect()
+    policy.rules.iter().map(crate::Rule::label).collect()
 }
 
 fn change(gain: bool, what: What) -> Change {
@@ -63,22 +74,27 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
     for name in names_before.difference(&names_after) {
         found.push(change(false, What::Requester { name: name.clone() }));
     }
-    for ((requester, user), approvers) in &after {
-        match before.get(&(requester.clone(), user.clone())) {
-            None => {
-                found.push(change(true, run_as(requester, user)));
-                found.extend(approvers.iter().map(|a| change(true, approver(requester, user, a))));
-            }
-            Some(previous) => {
-                found.extend(approvers.difference(previous).map(|a| change(true, approver(requester, user, a))));
-            }
+    let output = |requester: &str, user: &str| What::Output { requester: requester.into(), user: user.into() };
+    for ((requester, user), grant) in &after {
+        let previous = before.get(&(requester.clone(), user.clone()));
+        if previous.is_none() {
+            found.push(change(true, run_as(requester, user)));
         }
+        if grant.output && !previous.is_some_and(|p| p.output) {
+            found.push(change(true, output(requester, user)));
+        }
+        let new = grant.approvers.iter().filter(|a| !previous.is_some_and(|p| p.approvers.contains(*a)));
+        found.extend(new.map(|a| change(true, approver(requester, user, a))));
     }
-    for ((requester, user), approvers) in &before {
-        match after.get(&(requester.clone(), user.clone())) {
-            None => found.push(change(false, run_as(requester, user))),
-            Some(now) => found.extend(approvers.difference(now).map(|a| change(false, approver(requester, user, a)))),
+    for ((requester, user), grant) in &before {
+        let Some(now) = after.get(&(requester.clone(), user.clone())) else {
+            found.push(change(false, run_as(requester, user)));
+            continue;
+        };
+        if grant.output && !now.output {
+            found.push(change(false, output(requester, user)));
         }
+        found.extend(grant.approvers.difference(&now.approvers).map(|a| change(false, approver(requester, user, a))));
     }
     found.sort_by(|a, b| order(a).cmp(&order(b)));
     found
@@ -112,7 +128,7 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
     };
     let (requester, user, approver) = match &c.what {
         What::Requester { name } => (name.as_str(), "", ""),
-        What::RunAs { requester, user } => (requester.as_str(), user.as_str(), ""),
+        What::RunAs { requester, user } | What::Output { requester, user } => (requester.as_str(), user.as_str(), ""),
         What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
     };
@@ -131,9 +147,7 @@ mod tests {
             let data: serde_json::Value = serde_json::from_str(data).unwrap();
             let policy = |v: &serde_json::Value| Policy::parse(v["policy"].as_str().unwrap()).unwrap();
             let accounts = |v: &serde_json::Value| -> BTreeMap<String, String> {
-                let file: BTreeMap<String, BTreeMap<String, String>> =
-                    serde_saphyr::from_str(v["requesters"].as_str().unwrap()).unwrap();
-                file.into_iter().map(|(name, one)| (name, one["user"].clone())).collect()
+                policy(v).requesters.unwrap().into_iter().map(|(name, one)| (name, one.user)).collect()
             };
             let scenarios = data["scenarios"].as_array().unwrap();
             assert_eq!(scenarios.len(), 3);
@@ -197,6 +211,26 @@ mod tests {
 
     fn base() -> Vec<String> {
         vec![rule("bot-root", "bot", &["root"], &["admin"])]
+    }
+
+    /// It has to be seen before signing: the output of what runs here would leave this host.
+    #[test]
+    fn output_that_starts_to_leave_the_host_is_a_gain() {
+        let far = |more: &str| {
+            policy(&[rule("a", "bot", &["root"], &["admin"]).replace("can: any", &format!("can: any\n    from: host-a{more}"))])
+        };
+        let (kept, sent) = (far("\n    return_output: false"), far(""));
+        let output = || What::Output { requester: "bot@host-a".into(), user: "root".into() };
+        assert_eq!(changes(&kept, &sent), [gain(output())]);
+        assert_eq!(changes(&sent, &kept), [loss(output())]);
+        assert!(changes(&sent, &far("\n    return_output: true")).is_empty());
+        assert!(changes(&policy(&[]), &sent).contains(&gain(output())));
+        assert!(!changes(&policy(&[]), &kept).contains(&gain(output())));
+        // The first rule decides, so a later one changes nothing.
+        let later = rule("b", "bot", &["root"], &["admin"]).replace("can: any", "can: any\n    from: host-a");
+        let first =
+            rule("a", "bot", &["root"], &["admin"]).replace("can: any", "can: any\n    from: host-a\n    return_output: false");
+        assert!(changes(&kept, &policy(&[first, later])).is_empty());
     }
 
     #[test]
@@ -320,7 +354,7 @@ mod tests {
     }
 
     fn effective(p: &Policy, who: &str, user: &str) -> Option<BTreeSet<String>> {
-        match p.decide(who, user) {
+        match p.decide(&nedry_core::Requester::local(1002, who.into()), user) {
             Decision::Required { approvers, .. } => Some(approvers.into_iter().collect()),
             Decision::Refused => None,
         }

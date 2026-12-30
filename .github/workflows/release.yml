@@ -49,6 +49,9 @@ jobs:
         with:
           subject-name: ghcr.io/andreub/nedry-host
           subject-digest: ${{ steps.publish.outputs.host }}
+    outputs:
+      hub: ${{ steps.publish.outputs.hub }}
+      host: ${{ steps.publish.outputs.host }}
   # The section of the changelog, as a release of GitHub. Only this job can write in the repository.
   notes:
     needs: images
@@ -62,6 +65,12 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
+          HUB: ${{ needs.images.outputs.hub }}
+          HOST: ${{ needs.images.outputs.host }}
         run: |
-          ./changelog.sh "${GITHUB_REF_NAME#v}" > /tmp/notes.md
+          v=${GITHUB_REF_NAME#v}
+          ./changelog.sh "$v" > /tmp/notes.md
+          # To copy as they are: with the digest, the phone shows exactly which image it is.
+          # shellcheck disable=SC2016 # the marks are Markdown
+          printf '\n### Update from the phone\n\nFirst the hub, then each host. They need 0.4.0 or newer already.\n\n```\nnedry run --reason "Update the hub" -- nedry-hub-update %s\nnedry run --reason "Update Nedry" -- nedry-update %s\n```\n' "$v@$HUB" "$v@$HOST" >> /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nedry ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md
