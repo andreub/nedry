@@ -149,6 +149,32 @@ fn a_push_to_remove_a_notification_waits_until_the_browser_can() {
     assert_eq!(service.calls.lock().unwrap().len(), 5, "a Mac gets nothing, and the others only once");
 }
 
+/// The approved command may be the one that updates the hub.
+#[test]
+fn a_push_that_waits_for_an_iphone_survives_a_restart_of_the_hub() {
+    let mut w = world();
+    let port = w.push.as_ref().unwrap().port;
+    let body = serde_json::json!({ "endpoint": format!("https://localhost:{port}/later"), "closes": "later" });
+    assert_eq!(push_with(&w, "on", ORIGIN, &body), 200);
+    let asked = w.ask("host-a", &["--", "true"]);
+    w.push.as_ref().unwrap().wait(1);
+    w.deny(&asked.id);
+    asked.end();
+    let kept = w.dir.join("data/push-late.json");
+    let start = std::time::Instant::now();
+    while !kept.exists() {
+        assert!(start.elapsed() < Duration::from_secs(5), "it is not on the disk");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    w.stop_hub();
+    w.start_hub();
+    std::thread::sleep(Duration::from_secs(33).saturating_sub(start.elapsed()));
+    assert_eq!(w.push.as_ref().unwrap().calls.lock().unwrap().len(), 1, "too early for an iPhone");
+    assert!(w.push.as_ref().unwrap().wait(2)[1].0.starts_with("POST /later "));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!kept.exists(), "only once");
+}
+
 #[test]
 fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
     let w = world();

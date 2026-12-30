@@ -38,7 +38,7 @@ impl Page {
                 source(SCRIPT),
                 source(STYLE)
             ),
-            id: nedry_core::b64(&sha256(&[SCRIPT.as_bytes(), STYLE.as_bytes()])),
+            id: nedry_core::b64(&sha256(&[PAGE.as_bytes(), SCRIPT.as_bytes(), STYLE.as_bytes()])),
         }
     }
 

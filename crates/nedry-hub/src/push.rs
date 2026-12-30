@@ -160,6 +160,26 @@ struct Late {
 }
 
 impl Late {
+    /// What a hub that stopped still had to send. It is not known when the last notification was sent, so it waits all the time.
+    fn read(file: &std::path::Path, now: Instant) -> Self {
+        let except = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice::<Option<String>>(&bytes).ok());
+        Late { rang: None, due: except.map(|e| (now.checked_add(CLOSES_AFTER).unwrap_or(now), e)) }
+    }
+
+    fn keep(&self, file: &std::path::Path) {
+        let done = match &self.due {
+            Some((_, except)) => {
+                serde_json::to_vec(except).map_err(std::io::Error::other).and_then(|bytes| write_private(file, &bytes))
+            }
+            None => {
+                std::fs::remove_file(file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            }
+        };
+        if let Err(e) = done {
+            eprintln!("nedry-hub: {}: {e}", file.display());
+        }
+    }
+
     fn sent(&mut self, next: &Next, now: Instant) {
         let except = match next {
             Next::New { settled, .. } => {
@@ -325,7 +345,9 @@ impl Sender {
         subscriptions: &Mutex<Subscriptions>,
         file: &std::path::Path,
     ) {
-        let mut late = Late::default();
+        // On the disk, because the approved command may be the one that updates this hub, and that is quicker.
+        let kept = file.with_file_name("push-late.json");
+        let mut late = Late::read(&kept, Instant::now());
         loop {
             let ring = match late.left(Instant::now()) {
                 Some(left) => rings.recv_timeout(left),
@@ -346,8 +368,10 @@ impl Sender {
                     }
                 }
                 late.sent(&next, Instant::now());
+                late.keep(&kept);
             }
             if let Some(except) = late.take(Instant::now()) {
+                late.keep(&kept);
                 self.push_to(|c| c == Closes::Later, except.as_ref(), SETTLED_LASTS, false, subscriptions, file);
             }
         }

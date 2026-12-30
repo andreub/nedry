@@ -235,7 +235,7 @@ export function hostList(hosts, passkeys, again, version) {
     }));
     return row;
   });
-  return section(T.hosts, small(T.hubHas(version)), ...(rows.length ? rows : [small(T.noHosts)]), ...(rows.length && !passkeys.length ? [small(T.removeNeeds)] : []));
+  return section(T.hosts, ...(version ? [small(T.hubHas(version))] : []), ...(rows.length ? rows : [small(T.noHosts)]), ...(rows.length && !passkeys.length ? [small(T.removeNeeds)] : []));
 }
 
 /** For the settings. */
