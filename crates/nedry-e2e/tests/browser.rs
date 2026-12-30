@@ -725,6 +725,18 @@ fn the_settings_say_where_nobody_can_approve() {
     b.no_problems();
 }
 
+/// A phone keeps a page open for days, also while the hub is updated.
+#[test]
+#[ignore = "needs the browser image"]
+fn an_open_list_of_an_older_hub_loads_itself_again() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "en-GB", true);
+    b.open("/");
+    assert_eq!(b.act(json!({ "op": "oldPage" })), 2, "the old one, the new one, and no more");
+    assert!(b.text("main").contains("Nothing is waiting"));
+    b.no_problems();
+}
+
 /// The hub restarts while the pages are open on the phone.
 #[test]
 #[ignore = "needs the browser image"]

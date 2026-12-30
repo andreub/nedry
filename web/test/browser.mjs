@@ -93,6 +93,23 @@ const operations = {
     PushManager.prototype.subscribe = async () => { localStorage.setItem('pretend-push', 'on'); return on; };
     PushManager.prototype.getSubscription = async () => (localStorage.getItem('pretend-push') ? on : null);
   }, endpoint),
+  // Opens the list as if it were of an older hub, and says how many times it was loaded until it is the one of this hub.
+  oldPage: async () => {
+    const cdp = await page.createCDPSession();
+    let loads = 0;
+    page.on('load', () => { loads++; });
+    cdp.on('Fetch.requestPaused', async ({ requestId, responseHeaders, responseStatusCode }) => {
+      const { body, base64Encoded } = await cdp.send('Fetch.getResponseBody', { requestId });
+      const text = Buffer.from(body, base64Encoded ? 'base64' : 'utf8').toString();
+      const old = loads ? text : text.replace(/"page":"[^"]+"/, '"page":"old"');
+      await cdp.send('Fetch.fulfillRequest', { requestId, responseCode: responseStatusCode, responseHeaders, body: Buffer.from(old).toString('base64') });
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ requestStage: 'Response', resourceType: 'Document' }] });
+    await page.goto(new URL('/', page.url()).href);
+    await new Promise((r) => setTimeout(r, 2500));
+    await cdp.detach();
+    return loads;
+  },
   // Counts what the page asks the worker to tidy. The 31 seconds of the page are one here.
   countTidy: async () => page.evaluateOnNewDocument(() => {
     window.tidied = 0;

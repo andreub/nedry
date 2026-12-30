@@ -105,6 +105,8 @@ pub struct Item {
 /// What changes while the page is open.
 #[derive(Serialize)]
 pub struct Live {
+    /// Which page this hub has. An open one of another version loads itself again.
+    page: String,
     items: Vec<Item>,
     /// Hosts that show their QR code now.
     joining: Vec<pairings::Joining>,
@@ -143,7 +145,12 @@ pub enum Screen {
 
 impl Hub {
     fn live(&self) -> Live {
-        Live { items: self.items(), joining: self.pairings.joining(), history: self.history.shown() }
+        Live {
+            page: self.page.id().to_owned(),
+            items: self.items(),
+            joining: self.pairings.joining(),
+            history: self.history.shown(),
+        }
     }
 
     /// Waiting ones first, and then the last ones that ended. Newest first in both.

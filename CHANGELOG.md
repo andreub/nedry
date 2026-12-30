@@ -9,6 +9,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 - **News that the browser loses are told again**: if the notification of a new host or passkey is not there after it was shown, the next push tells it once more.
 - **An iPhone removes the notification of what was answered.** It ignores that during the first 30 seconds of a notification, so Nedry asks again later. On another iPhone, "Already handled" takes its place until Nedry is opened.
 - **A Mac with Safari does not get "Already handled" any more**: Safari cannot remove the old notification there, so it was one more. The old one has to be closed by hand.
+- **After an update of the hub, an open list loads itself again**, so a phone does not go on with the old page.
 - **The settings say which version the hub has.**
 - **"There is more below" never skips a part**, not even in a very low window: it goes on by less than what is in view.
 
