@@ -7,6 +7,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 ### New
 
 - **Ask on one host for another**: `nedry run --on HOST`. Nobody needs SSH keys between them. The other host decides with its own policy, in a rule with `from`, and the exit code comes back, with the output: up to about 1 MiB, through the hub, which could read it. `return_output: false` in the rule keeps the output on its host. It goes on if the hub starts again in the middle.
+- **Update the hub from the phone**: `nedry-hub-update`, a script for its machine. If the new version does not work, the one before comes back by itself, with its data. The README says how to install it.
 
 ### When you update
 
