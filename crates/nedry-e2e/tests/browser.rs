@@ -893,6 +893,10 @@ fn a_policy_is_changed_from_the_phone() {
     let file = view.as_str().unwrap().strip_prefix("https://view.example.com/").unwrap().to_owned();
     assert!(std::fs::read_to_string(w.dir.join("view-host-a").join(file)).unwrap().contains("<b>stranger</b>"));
     b.shot("P3-sign");
+    // It gives permissions, so a tap is not enough.
+    b.act(json!({ "op": "tap", "at": ".actions button.go" }));
+    b.act(json!({ "op": "status", "has": "Mantenlo pulsado un segundo" }));
+    assert_eq!(b.act(json!({ "op": "phaseNow" })), "pending");
     assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), POLICY);
     b.click(".actions button.go");
     b.phase("succeeded");
@@ -910,6 +914,14 @@ fn a_policy_is_changed_from_the_phone() {
     assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(POLICY));
     b.click("#discard");
     assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(wanted));
+    // One that only takes away needs one tap.
+    let less = wanted.replace(", www-data", "");
+    b.act(json!({ "op": "fill", "at": "#policy", "text": less }));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".losses", "text": "www-data" }));
+    b.act(json!({ "op": "tap", "at": ".actions button.go" }));
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(etc.join("policy.yaml")).unwrap(), less);
     // The browser writes down the "no" of the host as an error, and nothing else.
     let problems = b.act(json!({ "op": "problems" }));
     assert!(problems.as_array().unwrap().len() == 1 && problems[0].as_str().unwrap().contains("422"), "{problems}");

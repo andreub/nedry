@@ -47,7 +47,6 @@ export function answer({ data, bytes, request, context, phases, header, top, clo
       say(e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : T.failedSend, 'bad');
     }
   };
-  // A new policy already shows what it gives and takes, and asks to compare it: one tap.
   const settled = confirmed(approve, dangerous(request) ? way() : 'once', say, () => send(async () => {
     say(T.signing);
     const { assertion } = await sign(context, bytes, data.credentials);
