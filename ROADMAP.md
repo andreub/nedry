@@ -23,9 +23,10 @@ In this order:
 3. **`nedryd` updates itself** with an approved request. Today `nedry install` refuses while an approved command runs, and here that command is the update. [Design](docs/design.md#asking-for-another-host).
 4. **Read private GitHub repositories without asking**, only the ones in the policy (phase 4). It is written, in its own branch: it needs a trial with a real private repository.
 5. **`git push` with approval** (phase 4).
-6. **A skill for the assistant of the admin**: run a hub, install and update hosts, write a policy and check it, and understand what `nedry verify` says. It is apart from `nedry skill`, which only teaches how to ask, and it is never installed for a requester: whoever Nedry controls has no reason to know how to change it. Creating a passkey and adding a host stay on the phone.
+6. **One file for the policy**: `requesters.yaml`, which only says which Unix user is behind each name, becomes a `requesters:` section of `policy.yaml`. Hosts with the two files keep working, `nedry policy set` accepts either form, and a host with both the section and the file refuses to load them instead of choosing one. It goes before the skill, which teaches how to write it.
+7. **A skill for the assistant of the admin**: run a hub, install and update hosts, write a policy and check it, and understand what `nedry verify` says. It is apart from `nedry skill`, which only teaches how to ask, and it is never installed for a requester: whoever Nedry controls has no reason to know how to change it. Creating a passkey and adding a host stay on the phone.
 
-**Done when** the hub and a `nedryd` are updated with an approval from the phone, asked from another host, a version that does not start is undone without anybody, and an assistant with that skill sets up a hub and a host from nothing.
+**Done when** the hub and a `nedryd` are updated with an approval from the phone, asked from another host, a version that does not start is undone without anybody, a host with the two old files updates without touching them, and an assistant with that skill sets up a hub and a host from nothing.
 
 ## 1. First version
 
