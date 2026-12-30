@@ -163,7 +163,7 @@ docker pull $image
 gh attestation verify "oci://$(docker inspect --format '{{index .RepoDigests 0}}' $image)" -R andreub/nedry
 ```
 
-To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.4.1 .` in a clone of the version (`git clone -b v0.4.0 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
+To build it yourself instead: `docker build --target host -t ghcr.io/andreub/nedry-host:0.4.1 .` in a clone of the version (`git clone -b v0.4.1 …`). The registry `ghcr.io` has no post-quantum key exchange, and that signature is not post-quantum either: building it, from a clone that you trust, avoids both. The licences of the libraries are in the images, in `/THIRD-PARTY.txt`.
 
 **Changing the policy from the phone** is off until you turn it on, on the host:
 
