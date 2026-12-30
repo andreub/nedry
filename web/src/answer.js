@@ -68,7 +68,7 @@ export function answer({ data, bytes, request, context, phases, panel }) {
   // To where it starts, or one screen further if it does not fit, so that nothing is skipped.
   const next = (node) => {
     const { top: from, bottom: to } = node.getBoundingClientRect(), edge = dock.getBoundingClientRect().top;
-    scrollBy({ top: Math.min(to - edge + 16, Math.max(from - 80, edge - 100)) });
+    scrollBy({ top: Math.min(to - edge + 16, Math.max(from - 80, edge - 100, 40)) });
   };
   const look = () => {
     const warning = hides(bad);
