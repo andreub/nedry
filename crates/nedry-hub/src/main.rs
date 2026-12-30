@@ -239,7 +239,8 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     if request.host != host {
         return StatusCode::FORBIDDEN;
     }
-    let summary = list::Summary::new(&request, &bytes);
+    let mut summary = list::Summary::new(&request, &bytes);
+    summary.host_version = hub.version_before(&request);
     let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials(&headers), summary));
     if status == StatusCode::OK {
         hub.close_in_time(request.id, request.expires_at);
@@ -344,6 +345,7 @@ struct View {
     credentials: Vec<String>,
     /// It is a new policy, not a command.
     policy: bool,
+    host_version: Option<String>,
 }
 
 /// The id has 256 random bits, so whoever has it received the link.
@@ -356,7 +358,13 @@ impl Hub {
         let requests = lock(&self.requests);
         let entry = requests.get(id)?;
         let status = *entry.status.borrow();
-        Some(View { status, request: b64(&entry.bytes), credentials: entry.credentials.clone(), policy: entry.summary.policy })
+        Some(View {
+            status,
+            request: b64(&entry.bytes),
+            credentials: entry.credentials.clone(),
+            policy: entry.summary.policy,
+            host_version: entry.summary.host_version.clone(),
+        })
     }
 }
 

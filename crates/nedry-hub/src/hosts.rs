@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use nedry_approval::{Site, check_host_removal};
-use nedry_core::{Fit, HostRemoval, PROTOCOL_HEADER, Speaks, hex, host_code, sha256, valid_name};
+use nedry_core::{Fit, HostRemoval, PROTOCOL_HEADER, Request, Speaks, hex, host_code, sha256, valid_name};
 use serde::{Deserialize, Serialize};
 
 use crate::history::What;
@@ -243,6 +243,15 @@ impl Hub {
                 name,
             })
             .collect()
+    }
+
+    /// For a request that updates Nedry: the version that is there now. Only for the page, which says from which one it goes.
+    pub fn version_before(&self, request: &Request) -> Option<String> {
+        match request.steps.first()?.argv.first()?.as_str() {
+            "/usr/local/sbin/nedry-hub-update" => Some(env!("CARGO_PKG_VERSION").to_owned()),
+            "/usr/local/sbin/nedry-update" => lock(&self.hosts.speaks).get(&request.host).map(|s| s.version().to_owned()),
+            _ => None,
+        }
     }
 
     /// `from` is the device where somebody did it, if it was not here.
