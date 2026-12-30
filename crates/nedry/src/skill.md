@@ -25,6 +25,18 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 - **No secrets** in the command, the reason or a script. All of it is shown and logged.
 - `nedry run --help` has every option, and `nedry whoami` says what you may ask for on this host.
 
+## GitHub
+
+If `nedry whoami` lists repositories, you can use them without any key: `nedry git setup` once, and then `git clone` and `git pull` as always, with addresses such as `git@github.com:owner/name.git`.
+
+```
+nedry push --reason "Fixes the login with spaces, as you asked" origin bot/login
+```
+
+- Every push waits for a person, who sees the commits and the files. Push when the work is ready, not after each commit.
+- One branch at a time, and only the branches that `nedry whoami` says. No tags or deletions.
+- Git ends with its own code: read the message. After "denied", **stop**, as below. After "fetch and try again", somebody else pushed: do that, and do not force yours over it.
+
 ## It waits for a person
 
 - Up to {minutes} minutes. Give the call a longer time limit than that, or run it in the background.

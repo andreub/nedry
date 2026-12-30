@@ -192,7 +192,7 @@ sudo nedry policy check my-host  # what each requester would gain and lose
 sudo nedry policy set my-host    # the same, asks, and changes it without a restart
 ```
 
-To let a requester read private repositories of GitHub without asking, add a rule to its policy and make a key for each one:
+**To let a requester use private repositories of GitHub** (0.6.0) without giving it a key: it reads without asking, and each push waits for your approval. Add the rules to its policy, and make one key for each thing:
 
 ```yaml
   - id: bot-read
@@ -200,12 +200,23 @@ To let a requester read private repositories of GitHub without asking, add a rul
     can: git-read
     repos: ["github:example/web"]
     approval: never
+  - id: bot-push
+    who: bot
+    can: git-push
+    repos: ["github:example/web"]
+    branches: ["bot/*"]
+    approval: required
+    approvers: [admin]
 ```
 
 ```bash
-sudo nedry key add bot github:example/web   # says where to register the key, without write access
-nedry git setup                             # as the user of the requester: git pull works as always
+sudo nedry key add bot github:example/web           # says where to register the key, without write access
+sudo nedry key add bot github:example/web --write   # another key, with write access: only for approved pushes
+nedry git setup                                     # as the user of the requester: git pull and git push work as always
+nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
 ```
+
+Protect the main branch at GitHub too. The key that writes can push to any branch that GitHub lets it: which ones is decided by Nedry.
 
 **To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
 

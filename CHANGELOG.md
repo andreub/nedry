@@ -2,9 +2,19 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
-## Next (not published yet)
+## 0.6.0 (not published yet)
+
+### New
 
 - **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
+- **`git push` with your approval**: the agent uses `nedry push`, or a normal `git push`, and the phone shows the repository, the branch, the commits and the files, as the host saw them. Only that push goes to GitHub, with a key that the agent never has. It needs a rule with `can: git-push`, which says the branches, and `sudo nedry key add REQUESTER REPO --write`. One that does not only add commits, or that changes the workflows of GitHub, is red and has to be held. Tags and deletions do not work yet.
+
+To explore it, with a pretend GitHub: `demo/demo.sh tour 0.6`.
+
+### When you update
+
+- Update the hub first: an older one does not know the page of a push.
+- A policy with `can: git-push` is not valid for an older host, which then refuses everything: update the host before you write it.
 
 ## 0.5.1 (not published yet)
 

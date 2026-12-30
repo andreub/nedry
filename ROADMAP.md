@@ -8,7 +8,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 1 | First version | 🔶 In use on a real host, first real package pending |
 | 2 | Push and live list | ✅ Done |
 | 3 | Central policy | 🔶 Built, not used on a real host yet |
-| 4 | External services | ⬜ Next |
+| 4 | External services | 🔶 Built in part, no trial with a real repository yet |
 | 5 | Timed permissions | ⬜ |
 | 6 | More hosts and people | ⬜ Partly built |
 | 7 | Native app | ⬜ Only if push falls short |
@@ -30,8 +30,8 @@ A clearer page for the phone, for the list with its history and for one request:
 
 GitHub without credentials in the hands of the requesters (phase 4):
 
-1. **Read private repositories without asking**, only the ones in the policy. It is written, in [#38](https://github.com/andreub/nedry/pull/38): it needs a trial with a real private repository.
-2. **`git push` with approval**, with the commits on the page.
+1. **Read private repositories without asking**, only the ones in the policy. Written: it needs a trial with a real private repository.
+2. **`git push` with approval**, with the commits on the page. Written: the same trial.
 
 ## 1. First version
 
@@ -69,7 +69,8 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 
 - [x] Reads that never ask, only from the repositories in the policy
 - [ ] The first `git pull` of a real private repository, on a real host
-- [ ] `git-push`, with the commits on the page
+- [x] `git-push`, with the commits on the page
+- [ ] The first approved push to a real repository
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked

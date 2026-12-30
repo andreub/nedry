@@ -311,6 +311,7 @@
       <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
       <li>The policy is changed from the phone, and signed. The hub cannot change it alone.</li>
       <li>An agent reads the private GitHub repositories that you choose without asking, and never has the key.</li>
+      <li>A <code>git push</code> waits for you. The phone shows the branch, the commits and the files.</li>
       <li>A request on one host can run on another one, with <code>--on</code>. Nobody needs SSH keys between them, and the other host decides with its own policy.</li>
       <li>Hosts and the hub are updated with an approved request. If the new version does not work, the one before comes back.</li>
       <li><code>nedry lock</code> refuses everything at once.</li>
@@ -319,8 +320,7 @@
     <h3 class="subhead">not yet</h3>
     <ul class="list">
       <li>A security audit by somebody else.</li>
-      <li>Reading private repositories without asking you.</li>
-      <li>Pushing to git with your approval, with a key that only Nedry has.</li>
+      <li>Creating repositories, and pushing tags, with your approval.</li>
     </ul>
   </div>
 </section>

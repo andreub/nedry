@@ -15,9 +15,10 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-cert
 COPY --from=build /usr/local/bin/nedry /usr/local/bin/nedry-hub /usr/local/bin/nedry-notify /usr/local/bin/
 ENV USER=bot
 
-# A host with a real systemd, for reading repositories.
+# A host with a real systemd and a pretend GitHub, for the repositories.
 FROM demo AS git
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd dbus git openssh-client >/dev/null && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd dbus git openssh-client openssh-server >/dev/null && rm -rf /var/lib/apt/lists/*
+COPY demo/github.sh /usr/local/bin/
 CMD ["/lib/systemd/systemd"]
 
 FROM demo
