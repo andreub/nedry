@@ -21,3 +21,8 @@ for (let i = 0; i < 500; i++) {
 const start = performance.now();
 assert.equal(lines(`# a\n${'\n'.repeat(16000)}x`, `# b\n${'#\n'.repeat(8000)}y`).length, 24004);
 assert.ok(performance.now() - start < 500);
+// One side is empty, or is very long: nothing is compared, and it ends at once.
+const blank = '\n'.repeat(400000), since = Date.now();
+assert.equal(lines(`${blank}a`, 'a').length, 400000);
+assert.equal(lines(`x${blank}a`, 'y\na').length, 400001);
+assert(Date.now() - since < 2000);

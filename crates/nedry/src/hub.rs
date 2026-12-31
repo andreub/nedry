@@ -278,13 +278,14 @@ impl Hub {
             let _ = std::fs::remove_file(&mark);
             return;
         };
-        let written = || std::fs::metadata(&mark).and_then(|m| m.modified());
-        let since = *lock(&self.differs).get_or_insert_with(|| {
-            written().or_else(|_| std::fs::write(&mark, "").and_then(|()| written())).unwrap_or_else(|e| {
-                eprintln!("nedryd: {}: {e}", mark.display());
-                SystemTime::now()
-            })
-        });
+        let written = std::fs::metadata(&mark).and_then(|m| m.modified());
+        let since = *lock(&self.differs).get_or_insert_with(|| written.as_ref().map_or_else(|_| SystemTime::now(), |at| *at));
+        // Again each time, if the disk was full.
+        if written.is_err()
+            && let Err(e) = std::fs::File::create(&mark).and_then(|file| file.set_modified(since))
+        {
+            eprintln!("nedryd: {}: {e}", mark.display());
+        }
         let after = daemon.config.policy_folder.as_ref().map_or(0, |f| f.after_minutes);
         let long = Duration::from_secs(after.saturating_mul(60));
         if since.elapsed().unwrap_or_default() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
