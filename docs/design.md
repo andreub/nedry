@@ -2,7 +2,7 @@
 
 <img src="assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="160">
 
-Status: **in use, not audited** (0.4.0, 2026-12-30). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
+Status: **in use, not audited**. [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
 
 Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
 will run, on their phone, and approves it with their face, fingerprint or PIN; only then does the machine run it. One hub serves any number of machines.
@@ -473,7 +473,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 ### Updating the hub
 
-[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update 0.5.1@sha256:…`.
+[`nedry-hub-update`](../examples/hub/nedry-hub-update) is a fixed script on the machine of the hub, asked for like any other command, from that host or from another one: `nedry-hub-update VERSION@sha256:…`.
 
 - **Only the version is chosen by whoever asks.** The image, the folder and the service are in `/etc/nedry-hub-update.conf`, which only root may change. With the digest, the phone shows exactly which image it is.
 - **Before the hub stops**, the image is downloaded, and it has to start and say that version. Otherwise nothing changes.
@@ -484,7 +484,7 @@ Typical case: from the phone, the user tells an assistant on host A to update ho
 
 ### Updating a host
 
-`nedry-update 0.5.1@sha256:…` is installed with `nedry`, and asked for like any other command.
+`nedry-update VERSION@sha256:…` is installed with `nedry`, and asked for like any other command.
 
 - **The approved command does not install it.** `nedryd` does not restart while one runs, and this is one. It gets the image, checks that the program says that version and accepts the files of this host (`install --dry-run`), and ends. So whoever asked gets an answer before the restart. For another host, `nedryd` counts the results that the hub does not have yet (`undelivered` in `nedry status --json`, for root), and the unit waits until there are none. If the hub does not come back in a minute, the requester reads that nobody knows how it ended, and `nedry status` says the version.
 - **Another unit does the rest**, `nedryd-update`: it waits until no approved command runs, keeps the programs and services of now, installs the new ones and looks if they work.

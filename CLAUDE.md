@@ -15,6 +15,7 @@ Gatekeeper for privileged commands. `docs/design.md` is the source of truth: cha
 ## Each version
 
 - `CHANGELOG.md` says what changes for whoever uses it, in the same PR as the change.
+- What a person copies (`README.md`, above all "Install on a host", the site, `examples/`) installs the latest version: `:latest`, or `VERSION` in an update, never a number, so nothing stays behind after a release. An update always takes an exact version, never `latest`. The test `the_instructions_have_no_old_version` finds a number. "Since 0.4.0" is history, and stays.
 - The demo grows with it: `demo/demo.sh tour` lets a person explore what is new, step by step (`demo/tour-X.Y.sh`). The owner tries the whole version there **before** the tag; nothing is published until they say that it works.
 - The site (`site/`, English and Spanish) shows a new function if it matters to somebody who does not know Nedry yet.
 - Before the tag, run the end-to-end tests with the hub of the last version and the hosts of this one, and the other way round. The changelog says if they work together.
