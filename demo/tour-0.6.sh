@@ -7,7 +7,7 @@ enter() {
   mine || { echo "Another tour started after this one, which ends here. Go on in the other one."; exit 0; }
 }
 # Two tours would use the same host: the last one that started has it.
-turn=${TMPDIR:-/tmp}/nedry-demo-tour
+turn=${TMPDIR:-/tmp}/nedry-demo-tour-$(id -u)
 echo $$ > "$turn"
 mine() { [ "$(cat "$turn" 2>/dev/null)" = $$ ]; }
 in_a() { docker exec -i -u root nedry-demo-host-a "$@"; }
@@ -28,7 +28,8 @@ if [ -z "$(in_a nedry approver list)" ]; then
   say "First, your passkey on host-a"
   docker exec -it -u root nedry-demo-host-a nedry approver add admin
 fi
-trap '! mine || { clean; docker restart nedry-demo-host-a >/dev/null; }' EXIT
+news=
+trap '[ -z "$news" ] || kill "$news" 2>/dev/null || true; ! mine || { clean; docker restart nedry-demo-host-a >/dev/null; }' EXIT
 trap 'exit 1' INT TERM HUP
 
 step "1/5  A user that may only ask for updates"
@@ -64,7 +65,8 @@ step "2/5  Nedry asks for its own update"
 echo "The checker is the real one; GitHub and the update are pretend. The request says how long it waits: a day."
 echo "Do NOT answer it yet. In a few seconds an even newer version comes out."
 newest 9.1.0
-(sleep 25; newest 9.2.0) &
+(sleep 25; ! mine || newest 9.2.0) &
+news=$!
 echo "When the one of 9.2.0 arrives, look at the list: the one of 9.1.0 is cancelled. Then DENY the one of 9.2.0."
 look
 enter
