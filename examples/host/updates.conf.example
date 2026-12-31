@@ -1,0 +1,4 @@
+# Optional: as updates.conf next to policy.yaml, this host looks for a new version of Nedry once a day and asks for it on the
+# phone. Only on one host. It goes to /etc/nedry-updates.conf. The policy needs the requester `nedry-updates` (README.md).
+# The host where the hub runs, if it has nedry-hub-update. Without it, only the hosts are updated.
+HUB_HOST=host-a

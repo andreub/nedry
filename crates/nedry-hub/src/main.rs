@@ -172,7 +172,7 @@ impl Hub {
                 (Phase::Pending, Phase::Pending) => {}
                 (Phase::Pending, _) => push.settled(from),
                 // The answer was lost on its way to the host, so it waits again, and its notification is gone.
-                (_, Phase::Pending) => push.wake(),
+                (_, Phase::Pending) => push.wake(entry.expires_at),
                 _ => {}
             }
         }
@@ -199,7 +199,8 @@ impl Hub {
 /// After its time plus this, a request without news is over: its host is gone. The host decides with its own clock.
 const GRACE: u64 = 10;
 /// No request lasts longer than this, whatever the host says.
-const MAX_LIFE: u64 = 3600;
+const MAX_LIFE: u64 = nedry_core::MAX_REQUEST_SECONDS;
+const HOUR: Duration = Duration::from_secs(3600);
 
 impl Hub {
     fn close_in_time(self: &Arc<Self>, id: String, expires_at: u64) {
@@ -230,7 +231,7 @@ impl Hub {
                 if old.is_empty() {
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(MAX_LIFE)).await;
+                tokio::time::sleep(HOUR).await;
                 let requests = lock(&hub.requests);
                 old.retain(|id| {
                     let Some(entry) = requests.get(id).filter(|e| matches!(e.phase(), Phase::Answered | Phase::Running)) else {
@@ -300,10 +301,11 @@ impl Hub {
             let oldest = requests.iter().min_by_key(|(_, e)| (!e.phase().is_final(), e.expires_at)).map(|(id, _)| id.clone());
             oldest.and_then(|id| requests.remove(&id));
         }
+        let expires_at = new.expires_at;
         requests.insert(id, new);
         self.refresh();
         if let Some(push) = &self.push {
-            push.wake();
+            push.wake(expires_at);
         }
         StatusCode::OK
     }
@@ -531,6 +533,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tokio::spawn(asks::keep_tidy(hub.clone()));
     let app = Router::new()
+        .route("/api/v1/hosts", get(hosts::all))
         .route("/api/v1/hosts/join", post(hosts::join))
         .route("/api/v1/requests", post(publish))
         .route("/api/v1/requests/{id}", get(show))

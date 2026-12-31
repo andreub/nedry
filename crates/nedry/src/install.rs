@@ -21,7 +21,7 @@ On a host, as root:
 install copies this program, starts it as a service and creates /etc/nedry. Run it again to update: it keeps the passkeys
 and the key of the host, and --name and --hub are not needed.
 DIR has the policy of each host: policy.yaml, and requesters.yaml unless the policy has a requesters section. Without them it
-refuses everything.";
+refuses everything. With updates.conf too, this host looks for new versions of Nedry and asks for them.";
 
 const DIR: &str = "/etc/nedry";
 const NOTIFY_DIR: &str = "/etc/nedry-notify";
@@ -33,8 +33,18 @@ const NOTIFY_UNIT: &str = "/etc/systemd/system/nedry-notify.service";
 const UPDATE: &str = "/usr/local/sbin/nedry-update";
 const UPDATE_TEXT: &str = include_str!("../../../systemd/nedry-update");
 const UPDATE_DIR: &str = "/var/lib/nedry-update";
+/// Optional: looks for new versions and asks for them, as its own user.
+const UPDATES: &str = "/usr/local/bin/nedry-updates";
+const UPDATES_CONF: &str = "/etc/nedry-updates.conf";
+const UPDATES_UNIT: &str = "/etc/systemd/system/nedryd-updates.service";
+const UPDATES_TIMER: &str = "/etc/systemd/system/nedryd-updates.timer";
+const UPDATES_USER: &str = "nedry-updates";
+const UPDATES_DIR: &str = "/var/lib/nedry-updates";
 const NOTIFY_USER: &str = "nedry-notify";
 const UNIT_TEXT: &str = include_str!("../../../systemd/nedryd.service");
+const UPDATES_TEXT: &str = include_str!("../../../systemd/nedry-updates");
+const UPDATES_UNIT_TEXT: &str = include_str!("../../../systemd/nedryd-updates.service");
+const UPDATES_TIMER_TEXT: &str = include_str!("../../../systemd/nedryd-updates.timer");
 const NOTIFY_UNIT_TEXT: &str = include_str!("../../../systemd/nedry-notify.service");
 const AUTHORITIES: [&str; 2] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"];
 /// Whoever is in one of these is root already, without asking anybody.
@@ -122,6 +132,11 @@ fn optional(path: &Path) -> Result<String, String> {
             text => Ok(text),
         },
     }
+}
+
+fn add_user(name: &str) -> Done {
+    let words = ["--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", name];
+    run("useradd", &words).map(|_| ())
 }
 
 /// A restart, or removing the daemon, loses the output of the commands that are running.
@@ -235,8 +250,22 @@ fn install(options: &Options) -> Done {
         None => "version: 1\nrequesters: {}\nrules: []\n".to_owned(),
     };
     let requesters_text = optional(&options.files.as_deref().unwrap_or(dir).join("requesters.yaml"))?;
+    let updates_text = optional(&options.files.as_ref().map_or_else(|| UPDATES_CONF.into(), |d| d.join("updates.conf")))?;
+    let updates = !updates_text.is_empty();
+    if updates {
+        // A script that is no root program reads it.
+        files.push(File::new(UPDATES_CONF, updates_text, 0o644, false));
+        files.push(File::new(UPDATES, UPDATES_TEXT, 0o755, false));
+        files.push(File::new(UPDATES_UNIT, UPDATES_UNIT_TEXT, 0o644, false));
+        files.push(File::new(UPDATES_TIMER, UPDATES_TIMER_TEXT, 0o644, false));
+    }
     // Everything is validated together, before anything is written.
-    let passwd = read(Path::new("/etc/passwd"))?;
+    let mut passwd = read(Path::new("/etc/passwd"))?;
+    let new_user = updates && !works("id", &[UPDATES_USER]);
+    if new_user {
+        // It does not exist yet, and the policy names it. Only its name is checked with this number.
+        passwd += &format!("{UPDATES_USER}:x:{}:{}::/nonexistent:/usr/sbin/nologin\n", u32::MAX - 2, u32::MAX - 2);
+    }
     nedry_policy::requesters_of(&policy_text, &requesters_text, &passwd)?;
     // The policy is read again for each request. The sockets of the requesters are made at the start.
     files.push(File::new(dir.join("policy.yaml"), policy_text, 0o600, false));
@@ -273,10 +302,10 @@ fn install(options: &Options) -> Done {
     }
 
     if with_notify && !works("id", &[NOTIFY_USER]) {
-        run(
-            "useradd",
-            &["--system", "--no-create-home", "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", NOTIFY_USER],
-        )?;
+        add_user(NOTIFY_USER)?;
+    }
+    if new_user {
+        add_user(UPDATES_USER)?;
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{DIR}: {e}"))?;
     std::os::unix::fs::chown(dir, Some(0), Some(0)).map_err(|e| format!("{DIR}: {e}"))?;
@@ -303,6 +332,9 @@ fn install(options: &Options) -> Done {
     if with_notify && Path::new(NOTIFY_DIR).join("channels.yaml").exists() {
         run("systemctl", &["enable", "nedry-notify"])?;
         run("systemctl", &["restart", "nedry-notify"])?;
+    }
+    if updates {
+        run("systemctl", &["enable", "--now", "nedryd-updates.timer"])?;
     }
     let version = env!("CARGO_PKG_VERSION");
     if !first {
@@ -470,22 +502,25 @@ fn uninstall(yes: bool) -> Done {
         }
     }
     let host = config::load(Path::new(DIR)).map(|c| c.host);
-    for unit in ["nedryd", "nedry-notify"] {
+    for unit in ["nedryd-updates.timer", "nedryd-updates", "nedryd", "nedry-notify"] {
         let _ = run("systemctl", &["disable", "--now", unit]);
     }
     let gone = |result: std::io::Result<()>, path: &str| match result {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{path}: {e}")),
         _ => Ok(()),
     };
-    for path in [UNIT, NOTIFY_UNIT, PROGRAM, NOTIFY_PROGRAM, UPDATE] {
+    let updates = [UPDATES_TIMER, UPDATES_UNIT, UPDATES, UPDATES_CONF];
+    for path in [UNIT, NOTIFY_UNIT, PROGRAM, NOTIFY_PROGRAM, UPDATE].into_iter().chain(updates) {
         gone(std::fs::remove_file(path), path)?;
     }
-    for path in [DIR, NOTIFY_DIR, UPDATE_DIR, "/run/nedry"] {
+    for path in [DIR, NOTIFY_DIR, UPDATE_DIR, UPDATES_DIR, "/run/nedry"] {
         gone(std::fs::remove_dir_all(path), path)?;
     }
     run("systemctl", &["daemon-reload"])?;
-    if works("id", &[NOTIFY_USER]) {
-        run("userdel", &[NOTIFY_USER])?;
+    for user in [NOTIFY_USER, UPDATES_USER] {
+        if works("id", &[user]) {
+            run("userdel", &[user])?;
+        }
     }
     println!("Removed. On the hub: nedry-hub host remove {}", host.as_deref().unwrap_or("HOST"));
     Ok(())

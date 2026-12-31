@@ -12,7 +12,7 @@ IMAGE=ghcr.io/andreub/nedry-host
 WORK=/var/lib/nedry-update
 # Not `nedry-...`: those are the approved commands.
 UNIT=nedryd-update
-FILES='/usr/local/bin/nedry /usr/local/bin/nedry-notify /usr/local/sbin/nedry-update /etc/systemd/system/nedryd.service /etc/systemd/system/nedry-notify.service'
+FILES='/usr/local/bin/nedry /usr/local/bin/nedry-notify /usr/local/sbin/nedry-update /etc/systemd/system/nedryd.service /etc/systemd/system/nedry-notify.service /usr/local/bin/nedry-updates /etc/systemd/system/nedryd-updates.service /etc/systemd/system/nedryd-updates.timer'
 
 say() { echo "nedry-update: $*"; }
 no() { say "$*. Nothing was changed" >&2; exit 2; }

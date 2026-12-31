@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use nedry_approval::{Site, check_host_removal};
-use nedry_core::{Fit, HostRemoval, PROTOCOL_HEADER, Request, Speaks, hex, host_code, sha256, valid_name};
+use nedry_core::{Fit, HostRemoval, HostReport, PROTOCOL_HEADER, Request, Speaks, hex, host_code, sha256, valid_name};
 use serde::{Deserialize, Serialize};
 
 use crate::history::What;
@@ -225,6 +226,14 @@ pub struct Shown {
     /// Its version, if it has called since the hub started.
     version: Option<String>,
     fit: Option<Fit>,
+}
+
+/// For a host: which ones there are and which version they have.
+pub async fn all(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Result<Response, StatusCode> {
+    hub.host(&headers, peer).await?;
+    let hosts = hub.known_hosts().into_iter();
+    let hosts = hosts.map(|h| HostReport { name: h.name, connected: h.connected, version: h.version });
+    Ok(Json(hosts.collect::<Vec<_>>()).into_response())
 }
 
 impl Hub {

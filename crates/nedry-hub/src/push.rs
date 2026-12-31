@@ -19,10 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::lock;
 
 const MAX_SUBSCRIPTIONS: usize = 50;
-/// How long the push service keeps it for a phone that is off: as long as a request lasts.
+/// The least that the push service keeps it for a phone that is off. One that waits longer is kept as long as it waits.
 const REQUEST_LASTS: u32 = 300;
 /// A request does not wait any more. As long as the longest request, so that a phone that was off removes it later.
-const SETTLED_LASTS: u32 = 3600;
+const SETTLED_LASTS: u32 = 86_400;
 /// As long as its QR code works.
 const JOINING_LASTS: u32 = 900;
 /// Somebody has to know that a host or a passkey came in, also after a night without the phone.
@@ -267,8 +267,10 @@ impl Push {
     }
 
     /// A request is waiting. Does not wait. Several at once may become one notification.
-    pub fn wake(&self) {
-        self.tell_all(REQUEST_LASTS);
+    pub fn wake(&self, expires_at: u64) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let left = u32::try_from(expires_at.saturating_sub(now)).unwrap_or(u32::MAX);
+        self.tell_all(left.clamp(REQUEST_LASTS, SETTLED_LASTS));
     }
 
     /// A request was answered, cancelled or expired. `except` is the address of the page that answered, if it said so.

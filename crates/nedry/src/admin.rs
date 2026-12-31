@@ -148,6 +148,10 @@ fn line(change: &Change) -> String {
     let what = match &change.what {
         What::Requester { name } => format!("{name} has rules"),
         What::RunAs { requester, user } => format!("{requester} may ask to run as {user}"),
+        What::Updates { requester } => format!("{requester} may ask to update Nedry, and nothing else"),
+        What::Waits { requester, user, hours } => {
+            format!("what {requester} asks as {user} waits {hours} h for an answer, instead of the usual minutes")
+        }
         What::Account { requester, account } => format!("{requester} is the account {account}"),
         What::Output { requester, user } => format!("{requester} gets the output of what it runs as {user}, through the hub"),
         What::Approver { requester, user, approver } => format!("{approver} may approve {requester} as {user}"),

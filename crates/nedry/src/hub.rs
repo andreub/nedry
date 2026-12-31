@@ -6,7 +6,9 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nedry_core::{ActivePolicy, Assertion, CREDENTIALS_HEADER, HubMessage, HubReport, PROTOCOL_HEADER, PolicyRefused, Speaks};
+use nedry_core::{
+    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PolicyRefused, Speaks,
+};
 use nedry_http::{Client, Connection, Head};
 
 use crate::approver::Trusted;
@@ -234,6 +236,12 @@ impl Hub {
         // Room for what the hub adds.
         let max = nedry_core::MAX_MESSAGE_BYTES.saturating_add(1024);
         self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
+    }
+
+    /// The hosts that the hub has. Nothing if it does not say it, as an older one.
+    pub fn hosts(&self) -> Option<Vec<HostReport>> {
+        let (status, body) = self.get_now("/api/v1/hosts").ok()?;
+        (status == 200).then(|| serde_json::from_slice(&body).ok()).flatten()
     }
 
     /// Reads the lines of a stream until `each` has an end or the connection is lost. The status, and that end.

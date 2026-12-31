@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Policy;
+use crate::{Can, Policy};
 
 /// One difference. `gain` is true when the new policy allows more.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,10 @@ pub enum What {
     Requester { name: String },
     /// May now ask, or no longer, to run any command as that user.
     RunAs { requester: String, user: String },
+    /// May now ask, or no longer, to change the version of Nedry. Not said of who can run any command.
+    Updates { requester: String },
+    /// Its requests wait these hours for an answer, or do not wait so long any more.
+    Waits { requester: String, user: String, hours: u64 },
     /// Which account of the host asks with that name.
     Account { requester: String, account: String },
     /// Who may approve it.
@@ -35,19 +39,25 @@ struct Grant {
     approvers: BTreeSet<String>,
     /// The output goes to another host.
     output: bool,
+    /// Zero if it is only the usual minutes.
+    hours: u64,
 }
 
-/// What each (requester, user) pair has, as `decide` answers it.
-type Grants = BTreeMap<(String, String), Grant>;
+/// What each (requester, user, any command or only updates) has, as `decide` answers it.
+type Grants = BTreeMap<(String, String, Can), Grant>;
 
 fn grants(policy: &Policy) -> Grants {
     let mut grants = Grants::new();
     for rule in &policy.rules {
         for user in &rule.run_as {
-            // The first rule for the pair decides; a later one has no effect.
-            grants.entry((rule.label(), user.clone())).or_insert_with(|| Grant {
+            // After a rule for any command, a later one has no effect.
+            if grants.contains_key(&(rule.label(), user.clone(), Can::Any)) {
+                continue;
+            }
+            grants.entry((rule.label(), user.clone(), rule.can)).or_insert_with(|| Grant {
                 approvers: rule.approvers.iter().cloned().collect(),
                 output: rule.from.is_some() && rule.return_output.unwrap_or(true),
+                hours: rule.wait_hours.unwrap_or(0),
             });
         }
     }
@@ -75,10 +85,18 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
         found.push(change(false, What::Requester { name: name.clone() }));
     }
     let output = |requester: &str, user: &str| What::Output { requester: requester.into(), user: user.into() };
-    for ((requester, user), grant) in &after {
-        let previous = before.get(&(requester.clone(), user.clone()));
+    let given = |requester: &str, user: &str, can: Can| match can {
+        Can::Any => run_as(requester, user),
+        Can::Updates => What::Updates { requester: requester.into() },
+    };
+    let waits = |requester: &str, user: &str, hours| What::Waits { requester: requester.into(), user: user.into(), hours };
+    for ((requester, user, can), grant) in &after {
+        let previous = before.get(&(requester.clone(), user.clone(), *can));
         if previous.is_none() {
-            found.push(change(true, run_as(requester, user)));
+            found.push(change(true, given(requester, user, *can)));
+        }
+        if grant.hours > previous.map_or(0, |p| p.hours) {
+            found.push(change(true, waits(requester, user, grant.hours)));
         }
         if grant.output && !previous.is_some_and(|p| p.output) {
             found.push(change(true, output(requester, user)));
@@ -86,11 +104,14 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
         let new = grant.approvers.iter().filter(|a| !previous.is_some_and(|p| p.approvers.contains(*a)));
         found.extend(new.map(|a| change(true, approver(requester, user, a))));
     }
-    for ((requester, user), grant) in &before {
-        let Some(now) = after.get(&(requester.clone(), user.clone())) else {
-            found.push(change(false, run_as(requester, user)));
+    for ((requester, user, can), grant) in &before {
+        let Some(now) = after.get(&(requester.clone(), user.clone(), *can)) else {
+            found.push(change(false, given(requester, user, *can)));
             continue;
         };
+        if grant.hours > now.hours {
+            found.push(change(false, waits(requester, user, grant.hours)));
+        }
         if grant.output && !now.output {
             found.push(change(false, output(requester, user)));
         }
@@ -127,8 +148,10 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
         (false, _) => 2,
     };
     let (requester, user, approver) = match &c.what {
-        What::Requester { name } => (name.as_str(), "", ""),
-        What::RunAs { requester, user } | What::Output { requester, user } => (requester.as_str(), user.as_str(), ""),
+        What::Requester { name } | What::Updates { requester: name } => (name.as_str(), "", ""),
+        What::RunAs { requester, user } | What::Output { requester, user } | What::Waits { requester, user, .. } => {
+            (requester.as_str(), user.as_str(), "")
+        }
         What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
     };
@@ -211,6 +234,23 @@ mod tests {
 
     fn base() -> Vec<String> {
         vec![rule("bot-root", "bot", &["root"], &["admin"])]
+    }
+
+    #[test]
+    fn updates_and_a_longer_wait_are_gains() {
+        let one = |more: &str| policy(&[rule("a", "bot", &["root"], &["admin"]).replace("can: any", more)]);
+        let updates = || What::Updates { requester: "bot".into() };
+        let waits = |hours| What::Waits { requester: "bot".into(), user: "root".into(), hours };
+        let runs = || What::RunAs { requester: "bot".into(), user: "root".into() };
+        let new = changes(&policy(&[]), &one("can: updates\n    wait_hours: 24"));
+        assert!(new.contains(&gain(updates())) && new.contains(&gain(waits(24))) && !new.contains(&gain(runs())));
+        assert_eq!(changes(&one("can: any"), &one("can: any\n    wait_hours: 2")), [gain(waits(2))]);
+        assert_eq!(changes(&one("can: any\n    wait_hours: 2"), &one("can: any")), [loss(waits(2))]);
+        // From updates to anything is more, and it has to be seen.
+        assert!(changes(&one("can: updates"), &one("can: any")).contains(&gain(runs())));
+        // After a rule for any command, one for updates gives nothing.
+        let after = rule("b", "bot", &["root"], &["other"]).replace("can: any", "can: updates");
+        assert!(changes(&one("can: any"), &policy(&[base().concat(), after])).is_empty());
     }
 
     /// It has to be seen before signing: the output of what runs here would leave this host.
@@ -354,7 +394,7 @@ mod tests {
     }
 
     fn effective(p: &Policy, who: &str, user: &str) -> Option<BTreeSet<String>> {
-        match p.decide(&nedry_core::Requester::local(1002, who.into()), user) {
+        match p.decide(&nedry_core::Requester::local(1002, who.into()), user, crate::Wish::Command) {
             Decision::Required { approvers, .. } => Some(approvers.into_iter().collect()),
             Decision::Refused => None,
         }
