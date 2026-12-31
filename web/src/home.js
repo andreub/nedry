@@ -84,7 +84,8 @@ export async function homePage(app, data) {
   };
   show(data);
   setInterval(clocks, 1000);
-  follow('/api/v1/list/stream', (live) => { status.textContent = ''; show(live); }, () => { status.textContent = T.lost; });
+  // After an update of the hub, a phone that kept this page open would go on with the old one for days.
+  follow('/api/v1/list/stream', (live) => { if (live.page !== data.page) { location.reload(); return; } status.textContent = ''; show(live); }, () => { status.textContent = T.lost; });
   if (data.push_key) refreshPush();
   // iOS freezes the page in the background and may show an old one later.
   addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });

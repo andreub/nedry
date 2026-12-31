@@ -5,18 +5,18 @@ import vm from 'node:vm';
 
 const cache = new Map(), on = {};
 // `shown` is what the last event showed, and `there` what the person can see now.
-let answers, showFails = false, shown = [], there = [], timers = [];
+let answers, showFails = false, loses = false, shown = [], there = [], timers = [];
 const box = { match: async (k) => cache.has(k) ? { text: async () => cache.get(k) } : undefined, put: async (k, v) => cache.set(k, await v.text()), delete: async (k) => cache.delete(k) };
 const self = {
   navigator: { language: 'en' }, addEventListener: (name, f) => { on[name] = f; }, clients: {},
   registration: {
     getNotifications: async ({ tag }) => there.filter((n) => n.tag === tag),
     // Like some phones, it does not replace the one with the same tag.
-    showNotification: async (title, { tag, renotify, silent }) => {
+    showNotification: async (title, { body, tag, renotify, silent }) => {
       if (showFails && tag !== 'pending') throw new Error();
       assert.ok(!(renotify && silent));
-      const one = { title, tag, close: () => { there = there.filter((n) => n !== one); } };
-      there.push(one);
+      const one = { title, body, tag, close: () => { there = there.filter((n) => n !== one); } };
+      if (!loses || tag !== 'news') there.push(one);
       shown.push(silent ? `(${title})` : title);
     },
   },
@@ -56,6 +56,25 @@ showFails = false;
 assert.deepEqual(await push(), ['Add web?', 'phone: passkey created'], 'what failed is told now');
 assert.ok(!visible().includes('There is something new'));
 assert.deepEqual(await push(), ['(Add web?)'], 'a push always shows something');
+
+// The browser says that it showed the news and does not keep them: the next push tells them again, but not every push.
+answers = hub([change('4'), change('3')]);
+loses = true;
+there = [];
+assert.deepEqual(await push(), ['phone: passkey created']);
+loses = false;
+assert.deepEqual(await push(), ['phone: passkey created'], 'it was lost');
+assert.ok(visible().includes('phone: passkey created'));
+assert.deepEqual(await push(), ['(Already handled)']);
+answers = hub([change('5'), change('4')]);
+loses = true;
+there = [];
+assert.deepEqual(await push(), ['phone: passkey created']);
+assert.deepEqual(await push(), ['phone: passkey created']);
+assert.deepEqual(await push(), ['(Already handled)'], 'this browser never lists them');
+loses = false;
+answers = hub([change('3')]);
+cache.set('/seen', JSON.stringify(change('3')));
 
 // A test from the settings, once.
 answers = hub([change('3')]);

@@ -212,7 +212,7 @@ const leftOver = ({ device, waiting, refused }) => card('', el('p', {}, el('stro
   ...(refused.length ? [small(`${T.byHand} `, ...names(refused), ': sudo nedry approver list')] : []));
 
 /** For the settings: where each host is, who can approve there, and a way out. */
-export function hostList(hosts, passkeys, again) {
+export function hostList(hosts, passkeys, again, version) {
   const here = new Set(passkeys.map((p) => p.id));
   const rows = hosts.map((h) => {
     const nobody = h.passkeys?.length === 0, broken = { too_old: T.tooOld, too_new: T.tooNew }[h.fit], attention = nobody || broken;
@@ -235,7 +235,7 @@ export function hostList(hosts, passkeys, again) {
     }));
     return row;
   });
-  return section(T.hosts, ...(rows.length ? rows : [small(T.noHosts)]), ...(rows.length && !passkeys.length ? [small(T.removeNeeds)] : []));
+  return section(T.hosts, ...(version ? [small(T.hubHas(version))] : []), ...(rows.length ? rows : [small(T.noHosts)]), ...(rows.length && !passkeys.length ? [small(T.removeNeeds)] : []));
 }
 
 /** For the settings. */
