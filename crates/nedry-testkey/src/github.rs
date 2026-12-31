@@ -167,7 +167,10 @@ impl Api {
                             ("GET", p)
                                 if p.starts_with(&format!("{repo}/actions/runs?event=pull_request&status=action_required&")) =>
                             {
-                                (200, json!({ "workflow_runs": [{ "id": 31 }] }))
+                                // It waits until somebody approves it.
+                                let done =
+                                    seen.lock().unwrap().iter().any(|(what, _)| what.ends_with("/actions/runs/31/approve"));
+                                (200, json!({ "workflow_runs": if done { json!([]) } else { json!([{ "id": 31 }]) } }))
                             }
                             ("POST", p) if p == format!("{repo}/actions/runs/31/approve") => (201, json!({})),
                             _ => (404, json!({ "message": "Not Found" })),

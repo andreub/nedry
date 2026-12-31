@@ -19,7 +19,7 @@ const en = {
     offline: () => 'GitHub does not answer. Try again.', github: (d) => `GitHub said no: ${d}`, install: () => 'The App does not have that repository. Give it at GitHub and try again here.', exists: () => 'There is already a repository with that name.',
     archived: () => 'That repository is archived: nobody can change it.', othergate: () => 'That repository has a workflow nedry.yml of another hub, or that Nedry did not write. Nothing changed.', protected: () => 'The rules of that repository do not let the App change its main branch. Add the App to those that may skip them.',
     key: () => 'That key is already at GitHub and can write. Nothing was given.', writers: (d) => `These workflows can write in the repository: ${d.join(', ')}. If one of them runs code of a branch, an agent could change the main branch with it.`,
-    stranger: () => 'This page does not know that host. Run on it: sudo nedry approver access', forged: () => 'The host did not sign this request. Somebody changed it on the way. Nothing was approved.', rules: () => 'The branches or the passkeys of this request are not right. Nothing was approved.', noapp: () => 'First you need your GitHub App.',
+    stranger: () => 'This page does not know that host. Run on it: sudo nedry approver access', forged: () => 'The host did not sign this request. Somebody changed it on the way. Nothing was approved.', rules: () => 'The branches or the passkeys of this request are not right. Nothing was approved.', late: () => 'This request ended while it was open. Nothing was approved: it has to be asked for again.', noapp: () => 'First you need your GitHub App.',
   },
   atGithub: 'Open GitHub', makeApp: 'Create the App',
 };
@@ -42,7 +42,7 @@ const es = {
     offline: () => 'GitHub no contesta. Vuelve a intentarlo.', github: (d) => `GitHub ha dicho que no: ${d}`, install: () => 'La App no tiene ese repositorio. Dáselo en GitHub y vuelve a intentarlo aquí.', exists: () => 'Ya hay un repositorio con ese nombre.',
     archived: () => 'Ese repositorio está archivado: nadie puede cambiarlo.', othergate: () => 'Ese repositorio tiene un workflow nedry.yml de otro hub, o que no ha escrito Nedry. No ha cambiado nada.', protected: () => 'Las reglas de ese repositorio no dejan que la App cambie su rama principal. Añade la App a quienes pueden saltárselas.',
     key: () => 'Esa clave ya está en GitHub y puede escribir. No se ha dado nada.', writers: (d) => `Estos workflows pueden escribir en el repositorio: ${d.join(', ')}. Si alguno ejecuta código de una rama, un agente podría cambiar con él la rama principal.`,
-    stranger: () => 'Esta página no conoce ese servidor. Ejecuta en él: sudo nedry approver access', forged: () => 'El servidor no ha firmado esta petición. Alguien la ha cambiado por el camino. No se ha aprobado nada.', rules: () => 'Las ramas o las passkeys de esta petición no son correctas. No se ha aprobado nada.', noapp: () => 'Primero necesitas tu GitHub App.',
+    stranger: () => 'Esta página no conoce ese servidor. Ejecuta en él: sudo nedry approver access', forged: () => 'El servidor no ha firmado esta petición. Alguien la ha cambiado por el camino. No se ha aprobado nada.', rules: () => 'Las ramas o las passkeys de esta petición no son correctas. No se ha aprobado nada.', late: () => 'Esta petición ha caducado mientras estaba abierta. No se ha aprobado nada: hay que volver a pedirla.', noapp: () => 'Primero necesitas tu GitHub App.',
   },
   atGithub: 'Abrir GitHub', makeApp: 'Crear la App',
 };

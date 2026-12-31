@@ -1630,6 +1630,17 @@ fn the_page_that_gives_access_does_it_with_one_approval() {
     b.phase("denied");
     assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
 
+    // The page was open for too long: the host does not wait any more, so nothing is made at GitHub.
+    let asked = ask(&w, "github:example/web");
+    open(&mut b);
+    b.act(json!({ "op": "later", "by": 3600 }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "ha caducado" }));
+    assert_eq!(b.act(json!({ "op": "github" }))["calls"].as_array().unwrap().len(), 1, "only the App");
+    b.click("button.no");
+    b.phase("denied");
+    assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
+
     // A workflow that can write needs another yes. After it everything is in place.
     let asked = ask(&w, "github:example/web");
     open(&mut b);

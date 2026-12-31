@@ -121,7 +121,8 @@ impl Place {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", &run)
             .env("SETTINGS", settings.to_string())
-            .env("REPO", "example/web")
+            // As GitHub says it: with the capital letters that its owner chose.
+            .env("REPO", "Example/Web")
             .env("MAIN", "main")
             .env("REF", bad.from.unwrap_or("refs/heads/main"))
             .env("REMOTE", self.dir.join("server.git"))

@@ -66,7 +66,8 @@ async function writers(key, at) {
   const files = need(list, 'workflows', 200).filter((f) => f.type === 'file' && /\.ya?ml$/.test(f.name) && f.path !== FILE);
   const found = await Promise.all(files.map(async (f) => {
     const said = unbase64(need(await call(key, 'GET', `${at}/contents/${f.path.split('/').map(encodeURIComponent).join('/')}`), f.name, 200).content);
-    return /\bcontents['"]?\s*:\s*['"]?write\b|\bwrite-all\b/.test(said.replace(/#.*$/gm, '')) ? f.name : null;
+    // Only the lines that are a comment: a `#` further on may be part of a name.
+    return /\bcontents['"]?\s*:\s*['"]?write\b|\bwrite-all\b/.test(said.replace(/^[ \t]*#.*$/gm, '')) ? f.name : null;
   }));
   return found.filter(Boolean);
 }

@@ -154,15 +154,14 @@ impl GitHub {
     fn pull_request(&self, push: &Push, main: &str) -> Result<String> {
         let (mut slot, branch) = (None, push.branch.as_str());
         // A name of a branch may have signs that mean something in an address.
-        let name: String = branch.bytes().map(|b| format!("%{b:02X}")).collect();
-        let path = format!("/pulls?state=open&base={main}&head={}:{name}", push.repo.owner());
+        let safe = |name: &str| name.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+        let path = format!("/pulls?state=open&base={}&head={}:{}", safe(main), push.repo.owner(), safe(branch));
         let open = self.call(&mut slot, "GET", &path, &Value::Null)?;
         let open = open.as_array().and_then(|all| all.first()).map(|p| text(p, "html_url").to_owned());
         if let Some(address) = open {
-            if let Some(new) = &push.new {
-                self.start_checks(&mut slot, new.as_str());
-            }
-            return Ok(plain(&address));
+            let started = push.new.as_ref().is_none_or(|new| self.start_checks(&mut slot, new.as_str()));
+            let note = if started { "" } else { " (its workflows wait: press \"Approve workflows to run\" there)" };
+            return Ok(format!("{}{note}", plain(&address)));
         }
         let title = push.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty()).unwrap_or(branch);
         let body = json!({ "title": title, "head": branch, "base": main, "body": push.reason });
@@ -170,23 +169,27 @@ impl GitHub {
     }
 
     /// GitHub makes the workflows of a pull request wait for somebody when a workflow, here the gate, brought the new commits.
-    /// The person approved this push already. If it does not work, that button is still there.
-    fn start_checks(&self, slot: &mut Option<Connection>, new: &str) {
-        let waiting = format!("/actions/runs?event=pull_request&status=action_required&head_sha={new}");
-        let start = Instant::now();
+    /// The person approved this push already. `false` if some still wait: that button is there.
+    fn start_checks(&self, slot: &mut Option<Connection>, new: &str) -> bool {
+        let waiting = format!("/actions/runs?event=pull_request&status=action_required&per_page=100&head_sha={new}");
+        let (start, mut seen, mut left) = (Instant::now(), false, false);
         while start.elapsed() < CHECKS {
-            let said = self.call(slot, "GET", &waiting, &Value::Null).unwrap_or_default();
-            let runs = said.get("workflow_runs").and_then(Value::as_array).cloned().unwrap_or_default();
-            let ids: Vec<_> = runs.iter().filter_map(|r| r.get("id").and_then(Value::as_u64)).collect();
-            for id in &ids {
-                let _ = self.call(slot, "POST", &format!("/actions/runs/{id}/approve"), &Value::Null);
-            }
-            // They appear together, some seconds after the push.
-            if !ids.is_empty() {
-                return;
+            // An answer that is lost says nothing about them.
+            if let Ok(said) = self.call(slot, "GET", &waiting, &Value::Null) {
+                let runs = said.get("workflow_runs").and_then(Value::as_array).cloned().unwrap_or_default();
+                for id in runs.iter().filter_map(|r| r.get("id").and_then(Value::as_u64)) {
+                    let _ = self.call(slot, "POST", &format!("/actions/runs/{id}/approve"), &Value::Null);
+                }
+                left = !runs.is_empty();
+                // They appear some seconds after the push. Once they were there, none left means that all of them started.
+                if seen && !left {
+                    return true;
+                }
+                seen |= left;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
+        !left
     }
 
     /// The parts that were made, in order, and whether they are all of them.

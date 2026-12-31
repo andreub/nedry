@@ -127,6 +127,8 @@ async function givePage({ id, hub, sealed, vault: kept, credentials }) {
       if (!await verified(sealed, host) || r.id !== id) throw new Stop('forged');
       if (!/^github:[\w-]+\/[\w.-]+$/.test(r.repo) || !/^ssh-ed25519 [\w+/=]+( [\w./@-]+)?$/.test(r.read_key)) throw new Stop('forged');
       if (!inside.app) throw new Stop('noapp');
+      // The host does not wait for this any more, and would not keep its key: nothing is made for nobody.
+      if (Date.now() / 1000 >= r.expires_at) throw new Stop('late');
       const peers = Object.values(inside.hosts).filter((h) => h.hub === host.hub).flatMap((h) => h.keys);
       await give(inside.app, host, r, { sure, peers, already: repo.made, made: () => { repo.made = true; }, say: (step) => say(A.steps[step]) });
       const { assertion } = opened;
@@ -136,7 +138,7 @@ async function givePage({ id, hub, sealed, vault: kept, credentials }) {
       const stop = e instanceof Stop ? e.code : e.message === 'rules' ? 'rules' : null;
       say(stop === 'rules' ? A.stops.rules() : explain(e), 'bad');
       deny.disabled = false;
-      if (['stranger', 'forged', 'rules', 'key', 'othergate'].includes(stop)) return;
+      if (['stranger', 'forged', 'rules', 'key', 'othergate', 'late'].includes(stop)) return;
       approve.disabled = false;
       if (opened) approve.textContent = stop === 'writers' ? A.sure : A.retry;
       sure = stop === 'writers' || sure;

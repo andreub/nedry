@@ -66,6 +66,8 @@ const operations = {
     await seen;
     await page.waitForFunction((t) => document.querySelector('main').innerText.includes(t), { timeout: 5000 }, to);
   },
+  // The clock of the page, some seconds ahead.
+  later: async ({ by }) => { await page.evaluate((s) => { const now = Date.now; Date.now = () => now() + s * 1000; }, by); },
   where: async ({ starts }) => { await page.waitForFunction((s) => location.href.startsWith(s), { timeout: 8000 }, starts); return page.url(); },
   goto: async ({ url }) => { const r = await page.goto(url); await page.waitForSelector('h1'); return { status: r.status(), bytes: (await r.buffer()).length }; },
   click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); 

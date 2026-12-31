@@ -98,4 +98,7 @@ await give(app, host, access, { peers: points });
 assert.deepEqual(settingsOf(now().files[FILE]).rules.map((r) => r.branches[0]), ['guest/*', 'bot/*']);
 // What this host asks for is still only for its own.
 start(); await no(give(app, host, { ...access, gate: guest }, { peers: points }), 'rules');
+// A `#` inside of a name does not hide what comes after it.
+start({ files: { '.github/workflows/one.yml': '{"name":"CI #1","on":"push","permissions":{"contents":"write"},"jobs":{}}' } });
+await no(give(app, host, access), 'writers');
 console.log('access: ok');

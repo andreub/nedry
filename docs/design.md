@@ -965,7 +965,7 @@ To read private repositories without asking (since 0.5.0), only for requesters o
     approval: never           # only for reads
 ```
 
-**Not yet.** This is how a later version will allow pushing. Today a file with this rule is rejected as a whole:
+And one that lets it ask to push (0.7.0; an older host refuses the whole file). It needs `approval: required`, who approves, the repositories, and the names of the branches or tags, never all of them:
 
 ```yaml
   - id: bot-push

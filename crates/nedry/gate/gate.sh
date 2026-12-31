@@ -18,7 +18,8 @@ for field in v repo branch old new pack_sha256 expires_at; do
   [ "$(grep -cxF "\"$field\"" <<<"$fields")" = 1 ] || no "the request is not in the form that Nedry writes"
 done
 [ "$(of '.v')" = 1 ] || no "a request of another version"
-[ "$(of '.repo')" = "github:$REPO" ] || no "the request is for another repository"
+# GitHub keeps the capital letters of a name, and Nedry writes it without them.
+[ "$(of '.repo')" = "github:${REPO,,}" ] || no "the request is for another repository"
 
 now=$(date +%s) ends=$(of '.expires_at')
 [[ "$ends" =~ ^[1-9][0-9]{9}$ ]] || no "the request has no end"
