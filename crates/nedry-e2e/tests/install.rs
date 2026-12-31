@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::*;
 
@@ -108,7 +108,7 @@ fn a_host_from_nothing_to_nothing() {
     let ask = |args: &[&str]| {
         let start = Instant::now();
         while !ok("journalctl -u nedryd --no-pager").contains("ready") {
-            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(start.elapsed() < PATIENCE);
         }
         let mut c = w.nedry("host-a", "bot", BOT, args);
         Asked::wait(c.env("NEDRY_SOCKET", "/run/nedry/r/bot.sock").spawn().unwrap())
@@ -116,7 +116,7 @@ fn a_host_from_nothing_to_nothing() {
     let approve = |asked: &Asked| {
         w.approve(&asked.id);
     };
-    std::thread::sleep(Duration::from_millis(2500)); // The daemon asks again every two seconds.
+    w.has_stream("host-c");
     let asked = ask(&["--", "id", "-u"]);
     approve(&asked);
     assert_eq!(asked.end().stdout, "0\n");

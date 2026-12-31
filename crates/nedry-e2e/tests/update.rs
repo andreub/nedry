@@ -76,7 +76,7 @@ fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
     let terminal = Terminal::start(Path::new("/usr/local/bin/nedry"), Path::new("/etc/nedry"), &[]);
     assert_eq!(w.pair(&terminal.secret, &w.key), 200);
     assert!(terminal.end().0);
-    std::thread::sleep(Duration::from_millis(2500));
+    w.has_stream("host-c");
 
     // The same version with other bytes, one that does not work, one that says that it is another, and one that refuses.
     ok(&format!("cp {} /images/{VERSION}/nedry; printf x >> /images/{VERSION}/nedry", binary("nedry").display()));
@@ -123,7 +123,7 @@ fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
 
     // Two at once.
     let mut other = Command::new("sh").args(["-c", "exec 9> /run/nedry-update.lock; flock 9; exec sleep 60"]).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    soon("nobody has the lock", || !sh("flock -n /run/nedry-update.lock true").0);
     let (code, text) = update(VERSION);
     assert!(code == 2 && text.contains("another update is running"), "{text}");
     other.kill().unwrap();
