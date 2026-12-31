@@ -224,10 +224,14 @@ fn a_new_version_is_asked_for_in_order_and_only_once() {
     c.w.approve(&id);
     let (code, text) = c.end(child);
     assert!(code == 1 && text.contains("the update of hub host-b failed"), "{text}");
-    c.ends(0);
+    // Another update that still runs is no fault of this version: it is asked for again.
     c.newest("9.5.0");
+    c.ends(75);
     let child = c.start();
     let id = c.asks("host-b", HUB_PROGRAM, "9.5.0");
+    c.w.approve(&id);
+    let id = c.asks("host-b", HUB_PROGRAM, "9.5.0");
+    c.ends(0);
     c.w.approve(&id);
     let (code, text) = c.end(child);
     assert!(code == 1 && text.contains("does not have 9.5.0 after"), "{text}");

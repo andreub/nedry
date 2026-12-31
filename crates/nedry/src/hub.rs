@@ -271,12 +271,14 @@ impl Hub {
     fn compare(&self, daemon: &Daemon, policy: &mut ActivePolicy) {
         let Some(folder) = &daemon.config.policy_folder else { return };
         let mut since = lock(&self.differs);
-        let Some((_, other)) = signed::folder(&daemon.dir, &daemon.config) else {
+        let Some((_, age, other)) = signed::folder(&daemon.dir, &daemon.config) else {
             *since = None;
             return;
         };
         let long = Duration::from_secs(folder.after_minutes.saturating_mul(60));
-        if since.get_or_insert_with(Instant::now).elapsed() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
+        // The files say since when, or each start of nedryd would hide it from the phone and then tell it again.
+        let start = || Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+        if since.get_or_insert_with(start).elapsed() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
             (policy.differs, policy.folder) = (true, other);
         }
     }

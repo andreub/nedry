@@ -35,6 +35,7 @@ pub enum What {
     Output { requester: String, user: String },
 }
 
+#[derive(Clone)]
 struct Grant {
     approvers: BTreeSet<String>,
     /// The output goes to another host.
@@ -75,7 +76,16 @@ fn change(gain: bool, what: What) -> Change {
 /// The differences from the active policy to a new one: serious gains first, then other gains, then losses; inside
 /// each group by requester, user and approver.
 pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
-    let (before, after) = (grants(old), grants(new));
+    let (mut before, mut after) = (grants(old), grants(new));
+    // A rule for any command covers updates too. If one of the two has a rule only for them, both say what decides about them.
+    let both: Vec<_> = before.keys().chain(after.keys()).filter(|k| k.2 == Can::Updates).cloned().collect();
+    for key in both {
+        for side in [&mut before, &mut after] {
+            if let Some(any) = side.get(&(key.0.clone(), key.1.clone(), Can::Any)).cloned() {
+                side.entry(key.clone()).or_insert(any);
+            }
+        }
+    }
     let (names_before, names_after) = (requesters(old), requesters(new));
     let mut found = Vec::new();
     for name in names_after.difference(&names_before) {
@@ -118,7 +128,14 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
         found.extend(grant.approvers.difference(&now.approvers).map(|a| change(false, approver(requester, user, a))));
     }
     found.sort_by(|a, b| order(a).cmp(&order(b)));
-    found
+    // What changes for any command may change for updates in the same way.
+    let mut once: Vec<Change> = Vec::new();
+    for change in found {
+        if !once.contains(&change) {
+            once.push(change);
+        }
+    }
+    once
 }
 
 /// The same for `requesters.yaml`: the account of each requester, by name. Another account is a loss and a gain.
@@ -251,6 +268,17 @@ mod tests {
         // After a rule for any command, one for updates gives nothing.
         let after = rule("b", "bot", &["root"], &["other"]).replace("can: any", "can: updates");
         assert!(changes(&one("can: any"), &policy(&[base().concat(), after])).is_empty());
+        // Before it, it decides about updates. Without it, the rule for any command does: other approvers and another wait.
+        let approves = |a: &str| What::Approver { requester: "bot".into(), user: "root".into(), approver: a.into() };
+        let first = |more: &str| rule("u", "bot", &["root"], &["other"]).replace("can: any", more);
+        let any = rule("a", "bot", &["root"], &["admin"]).replace("can: any", "can: any\n    wait_hours: 24");
+        let (with, without) = (policy(&[first("can: updates\n    wait_hours: 1"), any.clone()]), policy(&[any]));
+        assert_eq!(changes(&with, &without), [gain(waits(24)), gain(approves("admin")), loss(approves("other"))]);
+        assert!(!changes(&without, &with).iter().any(|c| matches!(c.what, What::Updates { .. })));
+        // One that says the same as the rule for any command changes nothing.
+        let same = rule("u", "bot", &["root"], &["admin"]).replace("can: any", "can: updates");
+        let redundant = policy(&[same, base().concat()]);
+        assert!(changes(&redundant, &one("can: any")).is_empty() && changes(&one("can: any"), &redundant).is_empty());
     }
 
     /// It has to be seen before signing: the output of what runs here would leave this host.

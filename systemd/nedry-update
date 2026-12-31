@@ -16,6 +16,7 @@ FILES='/usr/local/bin/nedry /usr/local/bin/nedry-notify /usr/local/sbin/nedry-up
 
 say() { echo "nedry-update: $*"; }
 no() { say "$*. Nothing was changed" >&2; exit 2; }
+busy() { say "another update is running. Nothing was changed" >&2; exit 75; }
 says() { timeout 20 "$1" version 2> /dev/null | awk 'NR == 1 { print $2 }'; }
 
 # Everything that an approval needs: it runs, reads its policy, and reaches the hub. Several times, without falling over.
@@ -106,8 +107,8 @@ version=${1%%@*}
 command -v docker > /dev/null || no "it needs Docker to get the image. Without it, get the program by hand and run: sudo ./nedry install"
 # Until the other unit runs: two approved ones at once would prepare the same folder.
 exec 9> /run/nedry-update.lock
-flock -n 9 || no "another update is running"
-! systemctl -q is-active "$UNIT" || no "another update is running"
+flock -n 9 || busy
+! systemctl -q is-active "$UNIT" || busy
 # Otherwise it would look as if the new one were the broken one.
 nedry status > /dev/null 2>&1 || no "nedry status shows a problem: solve it first"
 

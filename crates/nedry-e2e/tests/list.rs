@@ -238,6 +238,17 @@ fn a_policy_that_is_not_the_one_of_its_folder_is_told_once() {
     soon("the hub still says it", || !shown("host-a"));
     assert!(policy().contains(r#""differs":false,"folder":null"#) && !policy().contains("bot-other"));
     assert!(!status("host-a").contains("NOTE"));
+
+    // A host that starts again goes on saying it, and it is not news.
+    std::fs::write(&file, &other).unwrap();
+    soon("the hub does not know it", || shown("host-a"));
+    let calls = w.push.as_ref().unwrap().wait(2).len();
+    w.stop_host("host-a");
+    w.start_host("host-a");
+    w.connected();
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(String::from_utf8(w.call(None, "GET", "/policy/host-a", b"").1).unwrap().contains(r#""differs":true"#));
+    assert_eq!(w.push.as_ref().unwrap().calls.lock().unwrap().len(), calls);
 }
 
 #[test]

@@ -141,9 +141,16 @@ N
       without="$without$name "
       ;;
     123)
-      # nedryd or the hub started again while it waited.
+      # nedryd started again while it waited, or a host was lost.
       lost=$((lost + 1))
       [ "$lost" -le 10 ] || { say "$name cannot be asked"; exit 1; }
+      sleep "$ASK_AGAIN"
+      continue
+      ;;
+    75)
+      # The one before was approved at the very moment when this one took its place. That says nothing about this version.
+      lost=$((lost + 1))
+      [ "$lost" -le 10 ] || { say "another update of $name does not end"; exit 1; }
       sleep "$ASK_AGAIN"
       continue
       ;;
