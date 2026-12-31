@@ -1,6 +1,7 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
+#   demo/demo.sh tour 0.6       what is new in 0.6: Nedry asks for its own updates
 #   demo/demo.sh tour 0.5       what is new in 0.5: the new pages, and a history that stays
 #   demo/demo.sh tour 0.4       what is new in 0.4: ask on one host for another, updates that go back
 #   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, status, lock…
@@ -173,7 +174,7 @@ telegram() {
 case "${1:-}" in
   tour)
     # shellcheck disable=SC1090
-    case "${2:-}" in 0.3 | 0.4 | 0.5) . "demo/tour-$2.sh"; exit ;; esac
+    case "${2:-}" in 0.3 | 0.4 | 0.5 | 0.6) . "demo/tour-$2.sh"; exit ;; esac
     start
     say "3/4  Your passkey"
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
@@ -188,7 +189,7 @@ case "${1:-}" in
     say "Your list of requests: https://$name"
     echo "For notifications: turn them on in the settings of that page. On an iPhone, first Share, Add to Home Screen, and open it from the icon."
     say "Try more, for example:"
-    echo "  demo/demo.sh tour 0.5"
+    echo "  demo/demo.sh tour 0.6"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
     echo "  demo/demo.sh down" ;;
   up) start; say "Ready: https://$name" ;;
