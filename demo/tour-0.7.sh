@@ -91,5 +91,7 @@ echo "The branch is not needed any more. It is always red, and shows what it had
 agent 'nedry push --reason "It was only a trial" origin --delete bot/title'
 echo "What is there now, main and the tag:"; root github.sh log --all
 
+echo
+echo "Not in this tour: nedry access, with which an agent asks for a repository and you approve once. It needs your own GitHub (see the README)."
 say "That is all. If something was not right, it is not ready to be published."
 echo "To remove the demo: demo/demo.sh down"
