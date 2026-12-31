@@ -1,12 +1,17 @@
 // The policy of a host: see it, propose another one, and sign it. The host decides and compares; this page only shows.
 import { T, spanish } from './texts.js';
 import { answer } from './answer.js';
+import { lines } from './diff.js';
 import { challenge, hex, unb64 } from './sign.js';
 import { cell, fold, panel, whereCell } from './panel.js';
 import { bar, card, el, icon, post, safe, section, small, title } from './ui.js';
 
 /** What only helps to look into a problem, at the end of a request. */
-export const pageFoot = (code, { expires_at }) => el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', {}, `${T.expires} ${new Date(expires_at * 1000).toLocaleTimeString(spanish ? 'es' : 'en', { timeStyle: 'short' })}`));
+export function pageFoot(code, { expires_at }) {
+  const today = expires_at - Date.now() / 1000 <= 3600;
+  const when = new Date(expires_at * 1000).toLocaleString(spanish ? 'es' : 'en', { timeStyle: 'short', ...(today ? {} : { dateStyle: 'short' }) });
+  return el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', {}, `${today ? T.expires : T.expiresOn} ${when}`));
+}
 
 const name = (text) => el('strong', {}, ...safe(text));
 
@@ -14,6 +19,8 @@ const name = (text) => el('strong', {}, ...safe(text));
 function change({ gain, serious, what }) {
   const say = { requester: () => [name(what.name), ` ${T.hasRules}`], 'run-as': () => [name(what.requester), ` ${T.runsAs} `, name(what.user)],
     account: () => [name(what.requester), ` ${T.isAccount} `, name(what.account)],
+    updates: () => [name(what.requester), ` ${T.asksUpdates}`],
+    waits: () => [name(what.requester), ` ${T.asksAs} `, name(what.user), ` ${T.andWaits(what.hours)}`],
     output: () => [name(what.requester), ` ${T.getsOutput} `, name(what.user)],
     approver: () => [name(what.approver), ` ${T.approvesFor} `, name(what.requester), ` ${T.asksAs} `, name(what.user)] }[what.kind];
   return el('li', { class: gain && serious ? 'serious' : '' }, ...(say ? say() : safe(JSON.stringify(what))));
@@ -36,12 +43,29 @@ export async function policyRequestPage(app, data) {
   start();
 }
 
-export function policyPage(app, { host, signed, versions }) {
+// More than this helps nobody on a phone, and could stop the page.
+const MOST = 300;
+
+/** What is not the same in the folder where the files come from. */
+function difference(now, folder, use) {
+  const named = (place) => { place.id = 'differs'; return place; };
+  if (!folder) return named(section(T.differs, small(T.differsNoText), el('code', { class: 'command' }, 'sudo nedry status')));
+  const files = [['policy.yaml', now.policy, folder.policy], ['requesters.yaml', now.requesters, folder.requesters]].filter(([, a, b]) => a !== b);
+  const shown = files.map(([file, a, b]) => {
+    const found = lines(a, b);
+    return el('div', { class: 'diff', 'data-file': file }, el('b', {}, file), ...found.slice(0, MOST).map(([which, line]) => el('div', { class: which === '-' ? 'here' : 'there' }, el('span', {}, which === '-' ? '\u2212' : '+'), el('code', {}, ...(line ? safe(line) : [T.emptyLine])))),
+      ...(found.length > MOST ? [small(T.moreLines(found.length - MOST))] : []));
+  });
+  return named(section(T.differs, small(T.differsWhat), el('p', { class: 'legend' }, el('span', { class: 'here' }, `\u2212 ${T.onlyHere}`), el('span', { class: 'there' }, `+ ${T.onlyThere}`)), ...shown,
+    ...(use ? [el('button', { class: 'plain', type: 'button', id: 'folder', onclick: use }, T.useFolder)] : [small(T.differsFile)])));
+}
+
+export function policyPage(app, { host, signed, differs, folder, versions }) {
   document.title = `Nedry: ${host}`;
   const heading = bar(title(T.policyOf(host))), now = versions[0];
   if (!now) return app.replaceChildren(heading, section(T.policy, small(T.noPolicy)));
   if (!signed) {
-    return app.replaceChildren(heading, section(T.policy, small(T.policyFile)),
+    return app.replaceChildren(heading, ...(differs ? [difference(now, folder)] : []), section(T.policy, small(T.policyFile)),
       ...[['policy.yaml', now.policy], ['requesters.yaml', now.requesters]].filter(([, text]) => text).map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n')))));
   }
   // Only on this device, until the host has it.
@@ -57,15 +81,17 @@ export function policyPage(app, { host, signed, versions }) {
   const reveal = () => { seen = true; requestersSection.hidden = false; };
   const propose = el('button', { class: 'go', type: 'button', id: 'propose' }, T.propose), discard = el('button', { class: 'no plain', type: 'button', id: 'discard' }, T.undo);
   const status = el('p', { class: 'status', role: 'status' });
-  const texts = () => ({ policy: policy.value, requesters: seen ? requesters.value : '' });
+  // What was loaded, until somebody writes: a box changes the ends of the lines.
+  let loaded = null;
+  const texts = () => loaded ?? { policy: policy.value, requesters: seen ? requesters.value : '' };
   const changed = () => {
     const is = !same(texts());
     if (is) localStorage.setItem(key, JSON.stringify(texts())); else localStorage.removeItem(key);
     propose.disabled = !is;
     discard.hidden = !is;
   };
-  const load = (version) => { if (version.requesters) reveal(); policy.value = version.policy; requesters.value = version.requesters; status.textContent = ''; changed(); };
-  policy.oninput = requesters.oninput = changed;
+  const load = (version) => { if (version.requesters) reveal(); policy.value = version.policy; requesters.value = version.requesters; loaded = { policy: version.policy, requesters: version.requesters }; status.textContent = ''; changed(); };
+  policy.oninput = requesters.oninput = () => { loaded = null; changed(); };
   discard.onclick = () => load(now);
   propose.onclick = async () => {
     propose.disabled = true;
@@ -82,7 +108,8 @@ export function policyPage(app, { host, signed, versions }) {
   };
   const when = (at) => new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
   const before = versions.slice(1).map((v) => el('button', { class: 'no plain', type: 'button', onclick: () => { load(v); scrollTo(0, 0); } }, when(v.at)));
-  app.replaceChildren(heading, section('policy.yaml', small(T.policyWhat), policy), requestersSection,
+  const use = () => { load(folder); propose.scrollIntoView({ block: 'center' }); propose.focus({ preventScroll: true }); };
+  app.replaceChildren(heading, ...(differs ? [difference(now, folder, use)] : []), section('policy.yaml', small(T.policyWhat), policy), requestersSection,
     small(T.proposeMeans), el('div', { class: 'actions' }, propose, discard), status,
     ...(before.length ? [section(T.earlier, small(T.earlierWhat), ...before)] : []));
   requestersSection.hidden = !seen;

@@ -125,7 +125,7 @@ fn a_host_updates_itself_with_an_approval_and_undoes_what_does_not_work() {
     let mut other = Command::new("sh").args(["-c", "exec 9> /run/nedry-update.lock; flock 9; exec sleep 60"]).spawn().unwrap();
     soon("nobody has the lock", || !sh("flock -n /run/nedry-update.lock true").0);
     let (code, text) = update(VERSION);
-    assert!(code == 2 && text.contains("another update is running"), "{text}");
+    assert!(code == 75 && text.contains("another update is running. Nothing was changed"), "{text}");
     other.kill().unwrap();
     other.wait().unwrap();
 

@@ -170,7 +170,7 @@ States:
 | `running` | `succeeded`, `failed`, `timed_out` | the command |
 
 - `nedryd` keeps the authoritative state. The hub's copy is only for display.
-- A request lives **5 minutes**. If the CLI disconnects while it is pending, or its output closes (a cut `ssh` without a terminal sends no signal), it is cancelled: nobody should approve something
+- A request lives **5 minutes**, or the `wait_hours` of its rule (1 to 24), which the host puts into `expires_at` before it is signed. A command is asked for by somebody who waits, and hours later the machine may be different. An update of Nedry is the same command at any hour, so its rule can wait a day. Never without an end: a forgotten request would be a way in. A hub before protocol 3 closes everything after an hour, so with one of those the host keeps the 5 minutes. If the CLI disconnects while it is pending, or its output closes (a cut `ssh` without a terminal sends no signal), it is cancelled: nobody should approve something
   that no one is waiting for. Once running, it finishes even if the CLI leaves.
 - Pending requests live in memory. A restart of `nedryd` drops them, and a late approval then matches nothing.
 
@@ -403,6 +403,7 @@ nedry run --as deploy --reason "update X" -- git -C /srv/x pull
 nedry run --reason "deploy X" --step "git -C /srv/x pull" --step "systemctl restart x"
 nedry run --on host-b --reason "update" -- apt-get upgrade -y
 nedry status [--json]    # if the hub answers, versions, locks, and what waits
+nedry status --hosts     # the version of the hub and of every host, for root and for whoever may ask for updates
 nedry whoami [--json]    # who this user is here, and what the policy lets it do
 nedry logs ID | cancel ID    # later
 ```
@@ -679,7 +680,7 @@ would run unreviewed code next to the tokens.
 **Web push is the exception**: its subscriptions are created by the hub's page, so the hub sends it, only to devices with the `viewer` role.
 
 - **It also tells that a host shows its QR code**, so that the admin knows which one is waiting, on the home page too. It cannot open the link: the secret is only in that terminal, and the hub does not have it. Any device that reaches the hub can cause it, so it rings once every 5 seconds at most.
-- **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for 5 minutes. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
+- **It also tells that a host or a passkey came in or left**, to every device, because somebody else could have done it. The push service keeps that one for a day, and the one of a request for as long as it waits. Several changes at once are one notification with their number. It comes only through web push: `nedry-notify` runs on the hosts and does not know it.
 - **It also tells that a request does not wait any more**, because somebody answered on another device, it was cancelled or it expired. The phone then removes its notification, or corrects it without a sound if others still wait.
   - iOS takes the permission away from a page that gets a push and shows nothing. So the phone says "Already handled", without a sound, and removes that after 3 seconds, or when Nedry is opened.
   - Safari ignores the closing of a notification in its first 30 seconds (seen in the source of WebKit and on an iPhone, 2026-12-30). So the page that answered asks again after 31 seconds and each time it comes to the front, and the hub sends that push to an iPhone or iPad only 35 seconds after the last new one, also if it restarts in between (`data/push-late.json`). There "Already handled" stays until Nedry is opened or another push comes.
@@ -777,7 +778,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 ### Against tired approvals
 
 - For a **dangerous** request, Approve has to be held for a second. Today that is a command as root, one with the flags `guardrail`, `network-exec` or `docker-privileged` for any user, or a new policy that gives something to anybody (one that only takes away needs one press). One function of the page decides it (`dangerous` in `web/src/confirm.js`), and each new kind of request, such as `git-push`, adds its case there. Each device can change it in the settings: hold, press twice or press once. It is a brake for the person and nothing else: it lives in the page, the host does not know about it, and the passkey is asked for in every case. A keyboard or a screen reader presses twice instead of holding.
-- At most 10 requests waiting at once and 20 per hour, for each requester and host (`limits` in `nedryd.yaml`). They are answered in any order, and each one has its own 5 minutes.
+- At most 10 requests waiting at once and 20 per hour, for each requester and host (`limits` in `nedryd.yaml`). They are answered in any order, and each one has its own time.
 - After 2 denials in a row, 5 minutes without new requests.
 - `sudo nedry lock` stops a host at once: it refuses new requests, the ones that were waiting even with a good signature, new policies and new passkeys. A passkey can still be removed. A command that is already running goes on. What waits on another host is cancelled within seconds. `sudo nedry lock NAME` stops one requester. It is a file that only root can write, so it stays after a restart, and one that cannot be read locks everything. Only root unlocks, with `sudo nedry unlock`. Stopping the hub stops all of them.
 
@@ -869,7 +870,7 @@ admin:
 - **It covers everything that goes through Nedry**: commands, reads and writes on external services, and which credential and which approvers apply. `nedryd` gives `nedry-read` only the part about
   reads, and both identify the requester by its Unix user (`SO_PEERCRED`).
 - **Permissions and credentials belong to the requester**, not to the host ([below](#requester-identity)).
-- The first matching rule applies. In v1, `can` accepts `any` (commands), `git-read`, `git-push`, `ssh`, `api-read` and `api-write`, each from the phase that builds it. `approval: never` is only valid
+- The first matching rule applies. `can: updates` accepts only one step, `/usr/local/sbin/nedry-update` or `nedry-hub-update` with `X.Y.Z@sha256:…`, without files or variables, as root ([updates](#new-versions)). In v1, `can` accepts `any` (commands), `git-read`, `git-push`, `ssh`, `api-read` and `api-write`, each from the phase that builds it. `approval: never` is only valid
   for `git-read` and `api-read`. A file with anything else, or with unknown fields, is rejected as a whole and `nedryd` refuses every request.
 - `nedry whoami` shows a requester its own permissions, so it knows what to ask for. `sudo nedry policy check DIR` validates the files and lists what each requester would gain or lose before applying them.
 - What a requester does **with its own user** is not decided here, but by the isolation of that user (files, groups, firewall).
@@ -1132,6 +1133,21 @@ The hub and the hosts are updated one by one, so for a while they have different
 - **If they do not work together, nothing is asked in vain.** The hub answers 426, the host refuses new requests at once (exit code 123), and both say what to update: `the hub has Nedry X, too new for this host (Y) … Update this host`. When it is updated, the link comes back alone.
 - **An older one that still works** keeps working, and the settings say that it is old.
 - **It only informs.** The number is not signed, and no check of a signature, a rule or an account looks at it. A hub that lies there can stop the requests, which it can do anyway, and nothing else. The hub says its version only to whoever brings a token.
+
+### New versions
+
+`nedry-updates` is a shell script, run once a day by systemd on one host as its own user. It is a requester like any other: it holds no key, and its rule (`can: updates`) allows nothing else.
+
+- **What it reads**: the newest release, from the redirect of `releases/latest`, and the digest of its image, from the registry. GitHub accepts no post-quantum TLS, so Nedry's own client cannot talk to it and `curl` does. All of it is public. Somebody in the middle could offer another version or digest: the phone shows both, and the README says how to check who made an image.
+- **The order**: the hub, the other hosts, and its own host at the end, because that update ends the script. The next run finds nothing to do. After each one it waits until the hub has seen the new version for 90 seconds, because an update that does not work goes back by itself. If that does not happen, it stops.
+- **One request for each version.** Every hour it looks again. If there is a newer one it leaves, which cancels the request: an approval that arrives later is worth nothing. It does not leave once the command is approved (`nedry run --progress`). A version that was denied or that failed is written in `/var/lib/nedry-updates/skip`.
+- **If `nedryd` starts again**, its requests are lost, and the script asks once more. A hub that starts again keeps them: the hosts tell it what they wait for.
+- **If the older request was approved just when the newer one took its place**, its update still runs. The newer one then ends with 75, `another update is running`, and is asked for again: that says nothing about the version.
+- **Which versions there are** comes from the hub (`GET /api/v1/hosts`), which only answers to hosts. `nedryd` passes it on to root and to whoever has a rule for updates.
+
+Rejected: a signature for all the hosts at once (each host only trusts what it made itself), installing without asking, and Watchtower, which has no way back.
+
+**The policy and its folder.** The files usually come from a repository, and nothing said when they stopped being the same. With `policy_folder` in `nedryd.yaml`, the host compares them with every heartbeat and tells the hub `after_minutes` after they stopped being the same. A file in `/run/nedry` keeps since when, so a restart of `nedryd` neither hides it nor tells it again. It never applies them: whoever can write in that folder would then be root. The hub also gets what the folder has, so that the phone can show the differences, but only if it is a valid policy: a wrong path must not send another file to the phone. Otherwise it only learns that they are different, and `sudo nedry status` on the host says more. The notification opens the page of that host. If the host takes signed policies, that page can load the one of the folder and propose it, and the usual signature decides.
 
 Update the hub first, and then the hosts. `nedry version` prints the numbers, `nedry status` says how the link is, and the settings and `nedry-hub host list` show the version of each host.
 

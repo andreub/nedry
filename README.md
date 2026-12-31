@@ -40,7 +40,7 @@ Needs Docker, a [Tailscale](https://tailscale.com) account with HTTPS certificat
 
 ```bash
 demo/demo.sh tour      # about 5 minutes: it guides you step by step
-demo/demo.sh tour 0.5  # what is new in 0.5, step by step
+demo/demo.sh tour 0.6  # what is new in 0.6, step by step
 demo/demo.sh up        # update it later, keeping your hosts and passkeys
 demo/demo.sh telegram  # optional: get the links in Telegram, with a bot of yours
 demo/demo.sh down      # removes everything here, and says what to delete in Tailscale and on your phone
@@ -211,6 +211,38 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y upgrade`. Commands run as root unless you say `--as USER`. The phone shows both names, and the output comes back through the hub, which could read it. With `return_output: false` in the rule, only the exit code comes back, and nobody keeps the output: use it for commands that may print secrets. The hub and both hosts need 0.4.0 or newer.
 
 **To update a host from the phone** (0.4.0): `nedry run --reason "Update Nedry" -- nedry-update VERSION`, with `--on HOST` from another one. It needs Docker on that host, to get the image. The command checks the new version and ends; a minute later `nedry status` says which one runs. If it does not work, the one before comes back by itself (`journalctl -u nedryd-update`). A host with 0.3.1 or older has no `nedry-update` yet: install the new version by hand, once.
+
+**To be asked on the phone when there is a new version** (0.6.0), choose one host that is always on. It looks once a day, and asks first for the hub, then for each host, and for itself at the end. Nothing is installed without your approval, and it stops at the first one that does not work.
+
+1. Copy [`updates.conf.example`](examples/host/updates.conf.example) to `my-host/updates.conf`. `HUB_HOST` is the host where the hub runs, if it has `nedry-hub-update`.
+2. In the policy of that host, add its requester and a rule that allows updates and nothing else:
+
+   ```yaml
+   requesters:
+     nedry-updates:
+       user: nedry-updates   # `nedry install` creates it
+   rules:
+     - id: updates
+       who: nedry-updates
+       can: updates          # only nedry-update and nedry-hub-update, with an exact version
+       wait_hours: 24        # instead of 5 minutes
+       run_as: [root]
+       approval: required
+       approvers: [admin]
+   ```
+
+   In the policy of every other host, the hub's too, add the same rule with `from:` and the name of that host. There it needs no requester.
+3. Install it: `sudo ./nedry install --config my-host`. It needs `curl`.
+
+A host whose policy has no such rule is left out. A newer version cancels the request of the one before and takes its place. One that you deny, or that did not work, is not asked for again. `journalctl -u nedryd-updates` says what it did, and `sudo systemctl start nedryd-updates` looks now. To turn it off: `sudo systemctl disable --now nedryd-updates.timer`.
+
+**To hear when a policy is not the one of your repository** (0.6.0), add this to `/etc/nedry/nedryd.yaml` on the host, and restart `nedryd`:
+
+```yaml
+policy_folder: {path: /srv/config/nedry, after_minutes: 60}
+```
+
+It only compares `policy.yaml` and `requesters.yaml`: it never applies them. If they are different for an hour, the phone gets a notification. It opens the page of that host, with the lines that are different. With `policy: signed`, you can also load the one of the folder there and sign it. The hub gets what the folder has only if it is a valid policy; otherwise, `sudo nedry status` says what is wrong.
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 

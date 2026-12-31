@@ -198,10 +198,12 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
 
 #[test]
 #[ignore = "needs node"]
-fn no_message_is_only_for_apple() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/texts.mjs");
-    let out = Command::new("node").arg(script).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+fn no_message_is_only_for_apple_and_the_lines_that_differ_are_right() {
+    for script in ["texts", "diff"] {
+        let script = format!("{}/../../web/test/{script}.mjs", env!("CARGO_MANIFEST_DIR"));
+        let out = Command::new("node").arg(script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// From the link of a host to a passkey that the host trusts.
@@ -238,7 +240,7 @@ fn from_a_new_passkey_to_an_approved_command() {
     std::fs::write(w.home(BOT).join("deploy.sh"), "#!/bin/bash\nset -eu\necho \"Desplegando $1\"\n").unwrap();
     let asked = w.ask("host-a", &["--reason", "Publicar la corrección", "--", "bash", "deploy.sh", "web app"]);
     let page = b.open(&format!("/r/{}", asked.id));
-    assert!(page["bytes"].as_u64().unwrap() < 100_000, "{page}");
+    assert!(page["bytes"].as_u64().unwrap() < 110_000, "{page}");
     assert_eq!(b.text("h1"), "Petición");
     let seen = b.text("main");
     for part in [
@@ -531,6 +533,92 @@ fn a_notification_says_who_came_in() {
     assert_eq!(ring(&mut b), json!([HANDLED]));
     assert_eq!(w.register(&SoftKey::new()), 200);
     assert_eq!(ring(&mut b), json!(["news: my-phone: passkey created | From my-phone, TIME. Was it not you? Check it now."]));
+}
+
+/// The notification leads to the page of that host, which says what is different and can take it.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_policy_that_is_not_the_one_of_its_folder_is_explained() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    w.sign_policies("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(w.dir.join("host-a")).output().unwrap().status.success());
+    let folder = w.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    for file in ["policy.yaml", "requesters.yaml"] {
+        std::fs::copy(w.dir.join("host-a").join(file), folder.join(file)).unwrap();
+    }
+    let line = format!("policy_folder: {{path: {}, after_minutes: 0}}\n", folder.display());
+    w.restart_with("host-a", "nedryd.yaml", |t| t + &line);
+    w.connected();
+    let port = w.push.as_ref().unwrap().port;
+    // Another device: the pretend passkey of a test browser does not get along with pretend notifications.
+    let mut other_device = Browser::new(&w, "es-ES", true);
+    other_device.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{port}/sub") }));
+    other_device.open("/settings");
+    other_device.click("#push");
+    other_device.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    other_device.act(json!({ "op": "ring" }));
+
+    let other = POLICY.replace(", www-data", "") + "# <b>last</b>\n";
+    std::fs::write(folder.join("policy.yaml"), &other).unwrap();
+    w.push.as_ref().unwrap().wait(1);
+    let told = "news: host-a: the policy is not the one of its folder | Open it to see what is different.";
+    assert_eq!(other_device.act(json!({ "op": "ring" })), json!([told]));
+    assert_eq!(other_device.act(json!({ "op": "leads" })), json!(["news: /policy/host-a"]));
+    // The history and the settings lead there too.
+    b.open("/");
+    assert_eq!(b.act(json!({ "op": "attribute", "at": "a.item.event", "name": "href" })), json!("/policy/host-a"));
+    b.open("/settings");
+    assert!(b.text(".host[data-name=host-a]").contains("Ver qué es distinto"));
+    b.click(".host[data-name=host-a] a.button");
+
+    let text = b.text("#differs");
+    for part in ["solo en el servidor", "solo en la carpeta", "policy.yaml", "run_as: [root, www-data]", "# <b>last</b>"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("requesters.yaml") && !text.contains("version: 1"), "only what is different: {text}");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#differs .diff .here" })), json!(1));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#differs .diff .there" })), json!(2));
+    b.shot("P6-folder");
+    b.click("#folder");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(other));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".losses", "text": "www-data" }));
+    b.act(json!({ "op": "tap", "at": ".actions button.go" }));
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), other);
+    soon("it still says that it is different", || {
+        b.open("/policy/host-a");
+        b.act(json!({ "op": "elements", "at": "#differs" })) == json!(0)
+    });
+    // Only the ends of the lines, in many lines: a box would lose them, and the page does not show them all.
+    let ends = format!("{other}{}", "# x\n".repeat(200)).replace('\n', "\r\n");
+    std::fs::write(folder.join("policy.yaml"), &ends).unwrap();
+    soon("it does not say that it is different", || {
+        b.open("/policy/host-a");
+        b.act(json!({ "op": "elements", "at": "#differs" })) == json!(1)
+    });
+    b.click("#folder");
+    b.click("#propose");
+    b.act(json!({ "op": "tap", "at": ".actions button.go" }));
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), ends);
+    std::fs::write(folder.join("policy.yaml"), format!("{other}{}", "# y\n".repeat(400))).unwrap();
+    soon("it does not count the lines that it leaves out", || {
+        b.open("/policy/host-a");
+        b.act(json!({ "op": "elements", "at": "#differs .diff div" })) == json!(300) && b.text("#differs").contains("líneas más")
+    });
+    // What is not a policy is not shown.
+    std::fs::write(folder.join("policy.yaml"), "secret: 1\n").unwrap();
+    soon("it does not say that it is not a policy", || {
+        b.open("/policy/host-a");
+        b.text("#differs").contains("no es una política válida")
+    });
+    assert!(!b.text("#differs").contains("secret"));
+    b.no_problems();
 }
 
 /// Everything about passkeys, with one that already exists and a second host.
@@ -1041,6 +1129,28 @@ fn a_request_from_another_host_says_so() {
     b.no_problems();
 }
 
+/// It ends tomorrow, so the page has to say the day too.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_request_that_waits_a_day_can_be_opened_and_approved() {
+    let w = with_list();
+    let slow = POLICY.replacen("approval: required", "wait_hours: 24\n    approval: required", 1);
+    assert_ne!(slow, POLICY);
+    std::fs::write(w.dir.join("host-a/policy.yaml"), slow).unwrap();
+    for (language, end) in [("es-ES", "Caduca el "), ("en-US", "Expires on ")] {
+        let asked = w.ask("host-a", &["--", "true"]);
+        let mut b = Browser::new(&w, language, true);
+        b.open(&format!("/r/{}", asked.id));
+        let foot = b.text("footer");
+        // A date and a time: 1/1/27, 12:30
+        assert!(foot.contains(end) && foot.matches('/').count() == 2 && foot.contains(':'), "{foot}");
+        w.approve(&asked.id);
+        b.phase("succeeded");
+        assert_eq!(asked.end().code, 0);
+        b.no_problems();
+    }
+}
+
 /// The whole way of a policy: written on the phone, compared by the host, signed, and used.
 #[test]
 #[ignore = "needs the browser image"]
@@ -1062,7 +1172,8 @@ fn a_policy_is_changed_from_the_phone() {
     assert_eq!(b.act(json!({ "op": "elements", "at": "#propose:disabled" })), json!(1), "nothing to propose yet");
 
     // The host explains what is wrong, and the draft is still there after leaving the page.
-    let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
+    let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any")
+        + "  - {id: up, who: bot-2, can: updates, wait_hours: 24, run_as: [root], approval: required, approvers: [admin]}\n";
     b.act(json!({ "op": "fill", "at": "#policy", "text": wanted.replace("approval: required", "approval: never") }));
     b.click("#propose");
     b.act(json!({ "op": "has", "at": ".status", "text": "El servidor dice que no" }));
@@ -1074,6 +1185,9 @@ fn a_policy_is_changed_from_the_phone() {
     b.shot("P2-edit");
     b.click("#propose");
     b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
+    for text in ["bot-2 pide actualizar Nedry, y nada más", "bot-2 pide como root y espera tu respuesta hasta 24 h"] {
+        b.act(json!({ "op": "has", "at": ".warn.gains", "text": text }));
+    }
     assert!(b.text(".losses").contains("reviewer pide ejecutar cualquier cosa como root"));
     let view = b.act(json!({ "op": "attribute", "at": "#view", "name": "href" }));
     let file = view.as_str().unwrap().strip_prefix("https://view.example.com/").unwrap().to_owned();

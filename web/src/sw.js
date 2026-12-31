@@ -4,8 +4,8 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 // They follow the name, which goes first because the phone cuts long titles.
 const WHAT = es
-  ? { 'host-added': ' añadido', 'host-trusts': ': passkey añadida', 'host-removed': ' quitado', 'passkey-created': ': passkey creada', 'passkey-removed': ': passkey quitada' }
-  : { 'host-added': ' added', 'host-trusts': ': passkey added', 'host-removed': ' removed', 'passkey-created': ': passkey created', 'passkey-removed': ': passkey removed' };
+  ? { 'host-added': ' añadido', 'host-trusts': ': passkey añadida', 'host-removed': ' quitado', 'policy-differs': ': la política no es la de su carpeta', 'passkey-created': ': passkey creada', 'passkey-removed': ': passkey quitada' }
+  : { 'host-added': ' added', 'host-trusts': ': passkey added', 'host-removed': ' removed', 'policy-differs': ': the policy is not the one of its folder', 'passkey-created': ': passkey created', 'passkey-removed': ': passkey removed' };
 // `done` of the two below writes down that it was told. Call it only after showing it, or a failure would lose it.
 /** Asks the hub, and not the push service, what it is about. */
 async function ask(path) {
@@ -58,7 +58,9 @@ function newsText([one, ...more]) {
   if (more.length) return es ? [`${more.length + 1} cambios`, 'En los servidores o las passkeys. Ábrelo para verlos.'] : [`${more.length + 1} changes`, 'In the hosts or passkeys. Open it to see them.'];
   const time = new Date(one.at * 1000).toLocaleTimeString(es ? 'es' : 'en', { timeStyle: 'short' });
   const where = one.from ? (es ? `Desde ${one.from}` : `From ${one.from}`) : (es ? 'En el propio hub' : 'On the hub itself');
-  return [`${one.name}${WHAT[one.what] ?? `: ${one.what}`}`, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
+  const title = `${one.name}${WHAT[one.what] ?? `: ${one.what}`}`;
+  if (one.what === 'policy-differs') return [title, es ? 'Ábrelo para ver qué es distinto.' : 'Open it to see what is different.'];
+  return [title, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
 }
 function pendingText(hosts) {
   if (!hosts.length) return es ? ['No hay nada pendiente', 'Los avisos funcionan.'] : ['Nothing is waiting', 'Notifications work.'];
@@ -66,7 +68,9 @@ function pendingText(hosts) {
   return es ? [`${hosts[0]} pide permiso`, 'Espera tu respuesta.'] : [`${hosts[0]} asks for permission`, 'It is waiting for your answer.'];
 }
 const HANDLED = es ? ['Ya gestionada', 'No queda nada pendiente.'] : ['Already handled', 'Nothing is waiting any more.'];
-const show = (tag, [title, body], renotify, silent = false) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify, silent });
+const show = (tag, [title, body], renotify, silent = false, to) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify, silent, data: { to } });
+/** The page that explains it, if there is only one thing to explain. */
+const about = ([one, ...more]) => (!more.length && one.what === 'policy-differs' ? `/policy/${encodeURIComponent(one.name)}` : '/');
 /** Not every phone replaces a notification with the same tag, so the old one is closed first. */
 async function close(tag, title) {
   for (const old of await self.registration.getNotifications({ tag })) if (!title || old.title === title) old.close();
@@ -82,7 +86,7 @@ async function notify() {
     await joins.done();
     if (news.length) {
       if (!joins.all.length) await close('join');
-      await show('news', newsText(news), true);
+      await show('news', newsText(news), true, false, about(news));
     }
     if (!news.length || !await lost('news', newsText(news), news[0]).catch(() => false)) await done();
     const other = news.length || joins.fresh.length || quiet;
@@ -126,7 +130,7 @@ self.addEventListener('message', (e) => { if (e.data === 'tidy') e.waitUntil(inT
 // The notification does not know which request it is about, so the home page decides: /?next opens the only one waiting.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const to = e.notification.tag === 'pending' ? '/?next' : '/';
+  const to = e.notification.tag === 'pending' ? '/?next' : e.notification.data?.to ?? '/';
   e.waitUntil((async () => {
     const [open] = await self.clients.matchAll({ type: 'window' });
     if (!open) return self.clients.openWindow(to);

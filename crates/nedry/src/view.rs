@@ -164,6 +164,13 @@ fn what(what: &What) -> String {
         What::RunAs { requester, user } => {
             format!("{}: ask to run anything as / pedir ejecutar cualquier cosa como {}", b(requester), b(user))
         }
+        What::Updates { requester } => {
+            format!("{}: ask to update Nedry, and nothing else / pedir actualizar Nedry, y nada más", b(requester))
+        }
+        What::Waits { requester, user, hours } => {
+            let as_user = format!("what it asks as / lo que pide como {}", b(user));
+            format!("{}: {as_user} waits / espera {hours} h", b(requester))
+        }
         What::Account { requester, account } => {
             format!("{}: used by the account / lo usa la cuenta {}", b(requester), b(account))
         }
@@ -350,6 +357,7 @@ mod tests {
             rule: "bot-any".into(),
             flags: BTreeSet::new(),
             now: 1_700_000_000,
+            seconds: nedry_core::REQUEST_SECONDS,
         };
         build(ask, facts).unwrap()
     }

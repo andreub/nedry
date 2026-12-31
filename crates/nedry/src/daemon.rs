@@ -15,10 +15,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nedry_approval::{AuthorizedRequest, Site, authorize};
 use nedry_core::{
     Ask, AskReport, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts,
-    MAX_MESSAGE_BYTES, PendingRequest, PolicyChange, Report, Request, Requester, WaitingReport, b64, build, check, code,
-    policy_code,
+    MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, REQUEST_SECONDS, Report, Request, Requester, WaitingReport,
+    b64, build, check, code, policy_code,
 };
-use nedry_policy::{Decision, Policy, can_enter, flags, refused_program};
+use nedry_policy::{Decision, Policy, Wish, can_enter, flags, refused_program};
 
 use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
@@ -27,6 +27,7 @@ use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
+use crate::signed;
 use crate::view::View;
 
 /// Of one requester: the ones that wait and the ones that run.
@@ -312,8 +313,8 @@ impl Daemon {
     fn handle(self: &Arc<Self>, stream: &UnixStream, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
-        if serde_json::from_str::<AskReport>(&line).is_ok() {
-            cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who))) });
+        if let Ok(ask) = serde_json::from_str::<AskReport>(&line) {
+            cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who), ask.hosts)) });
             return Ok(0);
         }
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
@@ -329,11 +330,17 @@ impl Daemon {
         // Policy first: what it does not allow never reaches the hub or the phone.
         let policy = self.policy_for(who).map_err(refuse)?;
         let run_as = ask.run_as.clone().unwrap_or_else(|| "root".into());
-        let Decision::Required { rule, approvers, .. } = policy.decide(who, &run_as) else {
-            return Err(refuse(format!("the policy does not allow it as {}", run_as.escape_debug())));
-        };
+        let no = || refuse(format!("the policy does not allow it as {}", run_as.escape_debug()));
+        // Whoever has no rule at all does not learn which programs are here. An update is what every rule covers.
+        if policy.decide(who, &run_as, Wish::Update) == Decision::Refused {
+            return Err(no());
+        }
         let user = config::account(&run_as).map_err(refuse)?;
         let ask = check(ask).map_err(refuse)?;
+        let wish = Wish::of(&ask.steps, ask.files.len(), &ask.env);
+        let Decision::Required { rule, approvers, seconds, .. } = policy.decide(who, &run_as, wish) else { return Err(no()) };
+        // An older hub would close it before.
+        let seconds = if self.hub.link().protocol < PROTOCOL_LONG { seconds.min(REQUEST_SECONDS) } else { seconds };
         let groups = std::fs::read_to_string("/etc/group").map_err(|e| refuse(e.to_string()))?;
         ask.steps.iter().try_for_each(|s| can_enter(&user, &groups, &s.cwd)).map_err(refuse)?;
         if let Some(why) = ask.steps.iter().find_map(refused_program) {
@@ -350,7 +357,8 @@ impl Daemon {
         // An agent with the same name here is probably the same one.
         let uid = who.uid.or_else(|| config::requesters(&self.dir).ok()?.get(&who.name).copied());
         let flags = flags(&ask, uid);
-        let facts = HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now() };
+        let facts =
+            HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now(), seconds };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
         let event = Event {
@@ -412,8 +420,8 @@ impl Daemon {
     }
 
     /// How this host is. For a requester only what is its own; `None` is root, which sees all.
-    fn report(&self, who: Option<&Requester>) -> Report {
-        let _reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
+    fn report(&self, who: Option<&Requester>, hosts: bool) -> Report {
+        let reading = self.rules.read().unwrap_or_else(PoisonError::into_inner);
         let mut report = Report {
             host: self.config.host.clone(),
             version: env!("CARGO_PKG_VERSION").into(),
@@ -431,8 +439,12 @@ impl Daemon {
             }
             config::policy(&self.dir)
         });
+        let mut may_see = who.is_none();
         match (rules, who) {
-            (Ok(policy), Some(who)) => report.can = policy.permissions(&who.name),
+            (Ok(policy), Some(who)) => {
+                report.can = policy.permissions(&who.name);
+                may_see = policy.may_update(&who.name);
+            }
             (Ok(_), None) => {}
             (Err(e), _) => report.policy_error = Some(e),
         }
@@ -457,6 +469,13 @@ impl Daemon {
             report.waiting.extend(one.ok().filter(|_| mine));
         }
         report.waiting.sort_by_key(|w| w.expires_at);
+        if who.is_none() {
+            report.policy_note = signed::folder_note(&self.dir, &self.config);
+        }
+        drop(reading);
+        if hosts && may_see {
+            report.hosts = self.hub.hosts();
+        }
         report
     }
 
@@ -467,10 +486,9 @@ impl Daemon {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
             let asked = nedry_http::read_line(&mut BufReader::new(&stream), MAX_MESSAGE_BYTES);
-            if !root || !asked.is_ok_and(|line| serde_json::from_str::<AskReport>(&line).is_ok()) {
-                continue;
-            }
-            if let Ok(mut line) = serde_json::to_vec(&CliEvent::Report { report: Box::new(self.report(None)) }) {
+            let asked = asked.ok().and_then(|line| serde_json::from_str::<AskReport>(&line).ok());
+            let Some(asked) = asked.filter(|_| root) else { continue };
+            if let Ok(mut line) = serde_json::to_vec(&CliEvent::Report { report: Box::new(self.report(None, asked.hosts)) }) {
                 line.push(b'\n');
                 let _ = stream.write_all(&line);
             }
@@ -513,8 +531,10 @@ impl Daemon {
             }
         };
         let unavailable = |e| (EXIT_UNAVAILABLE, e);
-        let Decision::Required { rule, approvers, return_output } =
-            self.policy_for(who).map_err(unavailable)?.decide(who, &pending.request().run_as)
+        let asked = pending.request();
+        let wish = Wish::of(&asked.steps, asked.files.len(), &asked.env);
+        let Decision::Required { rule, approvers, return_output, .. } =
+            self.policy_for(who).map_err(unavailable)?.decide(who, &asked.run_as, wish)
         else {
             return Err((EXIT_REFUSED, "the policy does not allow it any more".into()));
         };

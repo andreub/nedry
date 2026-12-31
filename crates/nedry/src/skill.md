@@ -27,7 +27,7 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 
 ## It waits for a person
 
-- Up to {minutes} minutes. Give the call a longer time limit than that, or run it in the background.
+- Up to {minutes} minutes, or the hours that the policy gives to that rule (`nedry whoami` says them). Give the call a longer time limit than that, or run it in the background.
 - Stopping it cancels the request. Do not ask again while one waits.
 - Tell the person that you are waiting. The link that it prints is for them: you cannot approve it.
 

@@ -232,6 +232,7 @@ mod tests {
             rule: "any".into(),
             flags: Default::default(),
             now: 1000,
+            seconds: nedry_core::REQUEST_SECONDS,
         };
         build(ask, facts).unwrap()
     }

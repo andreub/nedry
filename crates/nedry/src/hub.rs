@@ -2,11 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use nedry_core::{ActivePolicy, Assertion, CREDENTIALS_HEADER, HubMessage, HubReport, PROTOCOL_HEADER, PolicyRefused, Speaks};
+use nedry_core::{
+    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PROTOCOL_LONG,
+    PolicyRefused, Speaks,
+};
 use nedry_http::{Client, Connection, Head};
 
 use crate::approver::Trusted;
@@ -60,6 +64,8 @@ pub struct Hub {
     sending: Arc<Slot>,
     /// The policy that the hub knows. Locked while it is read and sent, so an older one never arrives after a newer one.
     policy: Arc<Mutex<Option<ActivePolicy>>>,
+    /// Since when the policy is not the one of its folder.
+    differs: Arc<Mutex<Option<SystemTime>>>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
@@ -75,6 +81,7 @@ impl Hub {
             code,
             sending: Arc::default(),
             policy: Arc::default(),
+            differs: Arc::default(),
             waiting: Arc::default(),
             reports,
             link: Arc::default(),
@@ -236,6 +243,12 @@ impl Hub {
         self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
     }
 
+    /// The hosts that the hub has. Nothing if it does not say it, as an older one.
+    pub fn hosts(&self) -> Option<Vec<HostReport>> {
+        let (status, body) = self.get_now("/api/v1/hosts").ok()?;
+        (status == 200).then(|| serde_json::from_slice(&body).ok()).flatten()
+    }
+
     /// Reads the lines of a stream until `each` has an end or the connection is lost. The status, and that end.
     pub fn follow<T>(&self, path: &str, mut each: impl FnMut(&str) -> Option<T>) -> Result<(u16, Option<T>)> {
         let (head, mut stream) = self.client.open_stream(self.client.connect(SILENCE)?, path)?;
@@ -254,10 +267,40 @@ impl Hub {
         Ok(post(&self.client, &self.sending, path, &[], &body)? == 200)
     }
 
+    /// Adds to the policy the one of its folder, if they have been different for long enough to tell the phone. An older hub
+    /// does not know it.
+    fn compare(&self, daemon: &Daemon, policy: &mut ActivePolicy) {
+        // Written when they stopped being the same. It outlives nedryd, or each start would hide it from the phone and tell
+        // it again. After a restart of the machine, it waits again.
+        let mark = Path::new(&daemon.config.run_dir).join("policy-differs");
+        let Some((_, other)) = signed::folder(&daemon.dir, &daemon.config) else {
+            *lock(&self.differs) = None;
+            let _ = std::fs::remove_file(&mark);
+            return;
+        };
+        let written = std::fs::metadata(&mark).and_then(|m| m.modified());
+        let since = *lock(&self.differs).get_or_insert_with(|| written.as_ref().map_or_else(|_| SystemTime::now(), |at| *at));
+        // Again each time, if the disk was full. One with another time would be worse than none.
+        if written.is_err()
+            && let Err(e) = std::fs::File::create(&mark).and_then(|file| file.set_modified(since))
+        {
+            let _ = std::fs::remove_file(&mark);
+            eprintln!("nedryd: {}: {e}", mark.display());
+        }
+        let after = daemon.config.policy_folder.as_ref().map_or(0, |f| f.after_minutes);
+        let long = Duration::from_secs(after.saturating_mul(60));
+        if since.elapsed().unwrap_or_default() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
+            (policy.differs, policy.folder) = (true, other);
+        }
+    }
+
     /// Whether the hub knows the policy of now.
     pub fn tell_policy(&self, daemon: &Daemon) -> Result<bool> {
         let mut told = lock(&self.policy);
-        let policy = signed::active(&daemon.dir, daemon.config.policy);
+        let mut policy = signed::active(&daemon.dir, daemon.config.policy);
+        if let Some(policy) = &mut policy {
+            self.compare(daemon, policy);
+        }
         if policy.is_some() && *told != policy {
             if !self.takes("/api/v1/policies/active", &policy)? {
                 return Ok(false);

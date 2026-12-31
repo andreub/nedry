@@ -6,7 +6,8 @@
 #
 # The hub goes away in the middle. That is fine: nedryd on this machine keeps the result until it is back.
 # Settings, in /etc/nedry-hub-update.conf (see nedry-hub-update.conf next to this file in the repository).
-# It ends with 0 if it is updated, 1 if it went back, 2 if nothing was changed, and 3 if neither version works.
+# It ends with 0 if it is updated, 1 if it went back, 2 if nothing was changed, 3 if neither version works, and 75 if
+# another update is running.
 set -eu
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/nedry-hub-update.conf
@@ -14,6 +15,7 @@ KEY=NEDRY_HUB_IMAGE
 
 say() { echo "nedry-hub-update: $*"; }
 no() { say "$*. Nothing was changed" >&2; exit 2; }
+busy() { say "another update is running. Nothing was changed" >&2; exit 75; }
 
 [ "$(id -u)" = 0 ] || no "only root can do this"
 [ "$#" = 1 ] || no "it needs one version, such as 1.2.3 or 1.2.3@sha256:..."
@@ -30,7 +32,7 @@ cd "${DIR:?DIR is missing in $CONF}" || no "no folder $DIR"
 new=$IMAGE:$1
 
 exec 9> /run/nedry-hub-update.lock
-flock -n 9 || no "another update is running"
+flock -n 9 || busy
 # What the compose file needs, if it does not come from its .env.
 if [ -n "$ENV" ]; then set -a; . "$ENV"; set +a; fi
 # The one of .env decides.

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
+#   demo/demo.sh tour 0.6       what is new in 0.6: Nedry asks for its own updates
 #   demo/demo.sh tour 0.5       what is new in 0.5: the new pages, and a history that stays
 #   demo/demo.sh tour 0.4       what is new in 0.4: ask on one host for another, updates that go back
 #   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, status, lock…
@@ -32,9 +33,16 @@ run_host() {
   docker create --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -v nedry-demo-view:/view -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
     umask 077; mkdir -p /etc/nedry; cd /etc/nedry
     printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\npolicy: signed\nview_dir: /view/%s\nview_url: https://%s:8443/%s\n" "$HOST" "$NAME" "$NAME" "$HOST" "$NAME" "$HOST" > nedryd.yaml
+    # What a tour adds for a while.
+    test ! -s more.yaml || cat more.yaml >> nedryd.yaml
     # The rest stays as it was when the demo is updated.
     test -s policy.yaml || printf "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
     test -s approvers.yaml || echo "{}" > approvers.yaml
+    # A demo made before 0.4 has its requesters in a file of their own: now there is only one.
+    if [ -s requesters.yaml ] && ! grep -q "^requesters:" policy.yaml; then
+      { grep "^version:" policy.yaml; echo "requesters:"; sed "s/^/  /" requesters.yaml; echo; grep -vE "^(version:|---)" policy.yaml; } > policy.new
+      mv policy.new policy.yaml; rm requesters.yaml
+    fi
     umask 022; exec nedry daemon' >/dev/null
   # Its passkeys, its policy and its token go to the new container.
   if [ -n "$old" ]; then
@@ -173,7 +181,7 @@ telegram() {
 case "${1:-}" in
   tour)
     # shellcheck disable=SC1090
-    case "${2:-}" in 0.3 | 0.4 | 0.5) . "demo/tour-$2.sh"; exit ;; esac
+    case "${2:-}" in 0.3 | 0.4 | 0.5 | 0.6) . "demo/tour-$2.sh"; exit ;; esac
     start
     say "3/4  Your passkey"
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
@@ -188,7 +196,7 @@ case "${1:-}" in
     say "Your list of requests: https://$name"
     echo "For notifications: turn them on in the settings of that page. On an iPhone, first Share, Add to Home Screen, and open it from the icon."
     say "Try more, for example:"
-    echo "  demo/demo.sh tour 0.5"
+    echo "  demo/demo.sh tour 0.6"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
     echo "  demo/demo.sh down" ;;
   up) start; say "Ready: https://$name" ;;

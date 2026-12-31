@@ -215,19 +215,20 @@ const leftOver = ({ device, waiting, refused }) => card('', el('p', {}, el('stro
 export function hostList(hosts, passkeys, again, version) {
   const here = new Set(passkeys.map((p) => p.id));
   const rows = hosts.map((h) => {
-    const nobody = h.passkeys?.length === 0, broken = { too_old: T.tooOld, too_new: T.tooNew }[h.fit], attention = nobody || broken;
+    const nobody = h.passkeys?.length === 0, broken = { too_old: T.tooOld, too_new: T.tooNew }[h.fit], attention = nobody || broken || h.differs;
     // One that the host trusts. If it trusts none of these, any of them.
     const able = passkeys.filter((p) => h.passkeys?.includes(p.id)), ids = (able.length ? able : passkeys).map((p) => p.id);
     // Closed, unless there is something to do: most of the time only the state matters.
     const row = el('details', { class: `card host${attention ? ' nobody' : ''}`, 'data-name': h.name, ...(attention ? { open: '' } : {}) },
-      el('summary', { class: 'top' }, el('span', {}, ...safe(h.name)), el('span', { class: 'state' }, broken ? T.notCompatible : nobody ? T.nobody : h.connected ? T.connected : T.notConnected)));
+      el('summary', { class: 'top' }, el('span', {}, ...safe(h.name)), el('span', { class: 'state' }, broken ? T.notCompatible : nobody ? T.nobody : h.differs ? T.differs : h.connected ? T.connected : T.notConnected)));
     if (h.version) row.append(small('Nedry ', ...safe(h.version), h.fit === 'older' ? `. ${T.older}` : ''));
     if (broken) row.append(small(broken));
+    if (h.differs) row.append(small(T.differsHow));
     const on = passkeys.filter((p) => h.passkeys?.includes(p.id));
     if (on.length) row.append(small(`${T.approvesHere} `, ...names(on.map((p) => p.device))));
     if (nobody) row.append(small(T.nobodyHow), el('code', { class: 'command' }, 'sudo nedry approver add admin'));
     else if (h.passkeys && !h.passkeys.some((id) => here.has(id))) row.append(small(T.otherHub));
-    if (h.policy) row.append(el('a', { class: 'button no plain', href: `/policy/${encodeURIComponent(h.name)}` }, T.policy));
+    if (h.policy) row.append(el('a', { class: 'button no plain', href: `/policy/${encodeURIComponent(h.name)}` }, h.differs ? T.seeDiffers : T.policy));
     if (ids.length) row.append(...twice(T.removeHost, T.removeHostSure, T.removeHostMeans, async () => {
       const at = now();
       await checked(await post('/api/v1/hosts/remove', { host: h.name, at, by: await proof('nedry/v1/remove-host', [h.name, at], ids, passkeys) }));

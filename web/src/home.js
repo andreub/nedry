@@ -39,7 +39,9 @@ function ended(item) {
 /** A host or a passkey that came in or left. */
 function eventRow({ at, what, name, from }) {
   const kind = what.startsWith('passkey') ? 'passkey' : 'host';
-  return el('div', { class: `item old event k-${kind} ${TONE[what] ?? 'off'}` }, dot(what, T.events[what] ?? what), tag(kind), when(at),
+  // What is different is on the page of that host.
+  const page = what === 'policy-differs' ? ['a', { href: `/policy/${encodeURIComponent(name)}` }] : ['div', {}];
+  return el(page[0], { class: `item old event k-${kind} ${TONE[what] ?? 'off'}`, ...page[1] }, dot(what, T.events[what] ?? what), tag(kind), when(at),
     el('div', { class: 'clamp' }, `${T.events[what] ?? what}: `, ...safe(name)), small(...(from ? [`${T.from} `, ...safe(from)] : [T.onHub])));
 }
 

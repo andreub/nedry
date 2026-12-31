@@ -135,7 +135,7 @@ fn deliver(
     event: &Event,
     sent: &mut Sent,
 ) -> Result<(), SendError> {
-    let text = text(language, event);
+    let text = text(language, event, now());
     let message = Message { event, text: &text, button: (event.kind == EventKind::Pending).then(|| button(language)) };
     if event.kind == EventKind::Test {
         return platform.send(&message).map(|_| ());
