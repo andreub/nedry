@@ -164,9 +164,16 @@ impl Api {
                                 (204, Value::Null)
                             }
                             ("POST", p) if p == format!("{repo}/actions/workflows/nedry.yml/dispatches") => {
-                                let good = run_gate(&places, &body, number);
-                                runs.lock().unwrap().push(json!({ "display_title": format!("nedry {}", body["inputs"]["id"].as_str().unwrap()),
+                                // A machine that never comes: the run waits until somebody stops it.
+                                if places.at.join("slow").exists() {
+                                    runs.lock().unwrap().push(json!({ "id": 41, "display_title": format!("nedry {}", body["inputs"]["id"].as_str().unwrap()),
+                                        "status": "queued", "conclusion": null, "html_url": "https://github.example/run" }));
+                                }
+                                let good = !places.at.join("slow").exists() && run_gate(&places, &body, number);
+                                if !places.at.join("slow").exists() {
+                                    runs.lock().unwrap().push(json!({ "display_title": format!("nedry {}", body["inputs"]["id"].as_str().unwrap()),
                                 "status": "completed", "conclusion": if good { "success" } else { "failure" }, "html_url": "https://github.example/run" }));
+                                }
                                 (204, Value::Null)
                             }
                             ("GET", p) if p.starts_with(&format!("{repo}/actions/workflows/nedry.yml/runs?")) => {
@@ -180,6 +187,13 @@ impl Api {
                                     seen.lock().unwrap().iter().any(|(what, _)| what.ends_with("/actions/runs/31/approve"));
                                 let done = done && !places.at.join("stuck").exists();
                                 (200, json!({ "workflow_runs": if done { json!([]) } else { json!([{ "id": 31 }]) } }))
+                            }
+                            ("POST", p) if p == format!("{repo}/actions/runs/41/cancel") => {
+                                for run in runs.lock().unwrap().iter_mut().filter(|r| r["id"] == 41) {
+                                    run["status"] = json!("completed");
+                                    run["conclusion"] = json!("cancelled");
+                                }
+                                (202, json!({}))
                             }
                             ("POST", p) if p == format!("{repo}/actions/runs/31/approve") => {
                                 if places.at.join("stuck").exists() {

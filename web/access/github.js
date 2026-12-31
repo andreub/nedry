@@ -77,9 +77,10 @@ async function writers(key, at) {
  * changes nothing that is right already. `sure` is what the person said yes to after the first try, and `made` a repository
  * that this same request created before something failed. `peers` are the keys of every host of the same hub that this page knows,
  * for the rules that the repository has already. `until` is when the host stops waiting, and `lost` that an earlier try did not
- * hear whether the repository was created.
+ * hear whether the repository was created. `attempt` is told before the read key goes to GitHub, and `adding` says that an earlier
+ * try got that far.
  */
-export async function give(app, host, access, { sure = false, made = () => {}, already = false, lost = false, until = Infinity, peers = host.keys, say = () => {} } = {}) {
+export async function give(app, host, access, { sure = false, made = () => {}, already = false, lost = false, adding = false, attempt = () => {}, until = Infinity, peers = host.keys, say = () => {} } = {}) {
   const [owner, name] = access.repo.replace(/^github:/, '').split('/'), at = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
   const rules = rulesOf(settingsOf(access.gate), host.keys);
   const card = await badge(app);
@@ -102,6 +103,17 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
     made();
   }
   const key = await token(app, card, installation, { repositories: [name], permissions: PERMISSIONS });
+  const same = async () => need(await call(key, 'GET', `${at}/keys?per_page=100`), 'keys', 200).find((k) => k.key === access.read_key.split(' ').slice(0, 2).join(' '));
+  // The same, once the read key may be there: the host threw the other half away, and this one would be there for nobody.
+  const soon = async () => {
+    try { still(); } catch (e) {
+      if (!adding) throw e;
+      const mine = await same().catch(() => { throw new Stop('stays', access.key_title); });
+      if (mine && ![204, 404].includes((await call(key, 'DELETE', `${at}/keys/${mine.id}`).catch(() => ({}))).status)) throw new Stop('stays', access.key_title);
+      throw e;
+    }
+  };
+  if (adding) await soon();
   const repo = need(await call(key, 'GET', at), 'repository', 200);
   if (repo.archived) throw new Stop('archived');
 
@@ -116,7 +128,7 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
   if (before && kept?.origin_sha256 !== mine.origin_sha256) throw new Stop('othergate');
   const content = await workflow(rules, before ? rulesOf(kept, peers) : [], host.hub);
   if (settingsOf(content).rules.length > MOST) throw new Stop('full');
-  still();
+  await soon();
   if (content !== before) {
     const put = await call(key, 'PUT', `${at}/contents/${FILE}`, { message: 'Nedry: pushes that the owner approves', content: base64(text.encode(content)), ...(before ? { sha: old.body.sha } : {}) });
     if (put.status === 409 || (put.status === 422 && /rule|protect/i.test(put.body?.message ?? ''))) throw new Stop('protected');
@@ -128,16 +140,14 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
 
   // The last one, so nobody reads before the rest is right.
   say('key');
-  still();
-  const added = await call(key, 'POST', `${at}/keys`, { title: access.key_title, key: access.read_key, read_only: true });
-  if (added.status === 422) {
-    const same = need(await call(key, 'GET', `${at}/keys?per_page=100`), 'keys', 200).find((k) => k.key === access.read_key.split(' ').slice(0, 2).join(' '));
-    if (!same?.read_only) throw new Stop('key');
-  } else {
-    const { id } = need(added, 'key', 201);
-    // The host threw the other half away: this one would be there for nobody.
-    try { still(); } catch (e) { await call(key, 'DELETE', `${at}/keys/${id}`); throw e; }
-  }
+  if (!await same()) {
+    await soon();
+    attempt(); adding = true;
+    const added = await call(key, 'POST', `${at}/keys`, { title: access.key_title, key: access.read_key, read_only: true });
+    if (added.status === 422) throw new Stop('key');
+    need(added, 'key', 201);
+  } else if (!(await same()).read_only) throw new Stop('key');
+  await soon();
   call(key, 'DELETE', '/installation/token').catch(() => {});
 }
 

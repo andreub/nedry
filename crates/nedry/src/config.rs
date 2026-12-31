@@ -61,6 +61,8 @@ pub struct GitHub {
     pub api: String,
     /// The certificates that are good for that address.
     pub ca: String,
+    /// How long the gate has to do a push. GitHub gives a machine in seconds, except on a bad day.
+    pub gate_seconds: u64,
 }
 
 impl Default for GitHub {
@@ -72,6 +74,7 @@ impl Default for GitHub {
             host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
             api: "https://api.github.com".into(),
             ca: "/etc/ssl/certs/ca-certificates.crt".into(),
+            gate_seconds: 240,
         }
     }
 }

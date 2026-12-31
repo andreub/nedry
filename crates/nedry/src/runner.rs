@@ -299,7 +299,10 @@ fn apart<T: serde::de::DeserializeOwned>(nedry: &Path, id: &str, args: &[&str], 
 /// `deliver::main` runs inside of the unit, and gets the same bytes that were signed.
 pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &GitHub) -> Result<String, String> {
     let (push, (request, answer)) = (job.push(), job.proof());
-    let order = Order { id: push.id.clone(), repo: push.repo.clone(), token, request: b64(request), answer: answer.clone() };
+    // The unit has to have time left for the rest.
+    let wait = github.gate_seconds.min(240);
+    let order =
+        Order { id: push.id.clone(), repo: push.repo.clone(), token, wait, request: b64(request), answer: answer.clone() };
     let mut line = serde_json::to_vec(&order).map_err(|e| e.to_string())?;
     line.push(b'\n');
     let unit = format!("nedry-push-{}.service", push.id);

@@ -27,8 +27,10 @@ pub const MAX_PACK: u64 = 4_800_000;
 const AT_ONCE: usize = 4;
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// GitHub gives a machine in seconds, except on a bad day.
-const PATIENCE: Duration = Duration::from_secs(240);
+/// For a run that was told to stop.
+const STOPS: Duration = Duration::from_secs(30);
+/// The unit has 420 seconds. After this nothing more is deleted, so what was pushed is not told as something that failed.
+const CLEANS: Duration = Duration::from_secs(330);
 /// For the workflows of a pull request to appear. A repository may have none.
 const CHECKS: Duration = Duration::from_secs(12);
 const WORKFLOW: &str = "actions/workflows/nedry.yml";
@@ -41,6 +43,8 @@ pub struct Order {
     pub repo: Repo,
     /// Here and not in the command, which every user of the host can see.
     pub token: String,
+    /// Seconds for the gate.
+    pub wait: u64,
     /// What was signed, in the same base64 as the answer.
     pub request: String,
     pub answer: Assertion,
@@ -128,6 +132,7 @@ impl GitHub {
     fn deliver(&self, order: &Order, pack: &[u8]) -> Result<(String, Vec<String>)> {
         let again = |text: &str| unb64(text).map(|b| usual(&b)).ok_or("the answer is not valid");
         let request = again(&order.request)?;
+        let begin = Instant::now();
         let answer = json!({ "client": again(&order.answer.client_data)?, "auth": again(&order.answer.authenticator_data)?,
             "sig": again(&order.answer.es256)? });
         let (answer, data) = (answer.to_string(), usual(pack));
@@ -150,9 +155,11 @@ impl GitHub {
         let start = json!({ "ref": main, "inputs": inputs });
         let done = sent
             .and_then(|()| self.call(&mut slot, "POST", &format!("/{WORKFLOW}/dispatches"), &start))
-            .and_then(|_| self.wait(&mut slot, &order.id));
+            .and_then(|_| self.wait(&mut slot, &order.id, Duration::from_secs(order.wait)));
         // They have what was pushed, so they do not stay. A second try has a new connection.
-        let mut delete = |id: &u64| self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null).is_ok();
+        let mut delete = |id: &u64| {
+            begin.elapsed() < CLEANS && self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null).is_ok()
+        };
         let left = made.iter().filter(|id| !delete(id) && !delete(id)).count();
         let note = (left > 0)
             .then(|| format!("{left} deployments of the repository still have parts of this push: delete them at GitHub"));
@@ -234,24 +241,39 @@ impl GitHub {
     }
 
     /// GitHub does not say which run it started: it is the one with the id of the push in its name.
-    fn wait(&self, slot: &mut Option<Connection>, id: &str) -> Result<()> {
-        let (start, title) = (Instant::now(), format!("nedry {id}"));
-        while start.elapsed() < PATIENCE {
-            std::thread::sleep(Duration::from_secs(1));
-            // One answer that is lost changes nothing.
-            let Ok(said) = self.call(slot, "GET", &format!("/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30"), &Value::Null)
-            else {
-                continue;
+    fn wait(&self, slot: &mut Option<Connection>, id: &str, patience: Duration) -> Result<()> {
+        let title = format!("nedry {id}");
+        let mut run = Value::Null;
+        let mut ends = |slot: &mut Option<Connection>, patience: Duration| {
+            let start = Instant::now();
+            while start.elapsed() < patience && text(&run, "status") != "completed" {
+                std::thread::sleep(Duration::from_secs(1));
+                // One answer that is lost changes nothing.
+                let said = self.call(slot, "GET", &format!("/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30"), &Value::Null);
+                let said = said.unwrap_or_default();
+                let all = said.get("workflow_runs").and_then(Value::as_array);
+                if let Some(found) = all.and_then(|all| all.iter().find(|r| text(r, "display_title") == title)) {
+                    run = found.clone();
+                }
+            }
+            run.clone()
+        };
+        let mut run = ends(slot, patience);
+        let late = text(&run, "status") != "completed";
+        if late {
+            // It could still push after this says that it did not.
+            let Some(number) = run.get("id").and_then(Value::as_u64) else {
+                return Err("GitHub did not start the gate in time, and it is not known if it will: look at the Actions of the repository before you push again".into());
             };
-            let run = said.get("workflow_runs").and_then(Value::as_array);
-            let run = run.and_then(|all| all.iter().find(|r| text(r, "display_title") == title));
-            let Some(run) = run.filter(|r| text(r, "status") == "completed") else { continue };
-            return match text(run, "conclusion") {
-                "success" => Ok(()),
-                _ => Err(format!("the gate of the repository did not do it: {}", plain(text(run, "html_url")))),
-            };
+            let _ = self.call(slot, "POST", &format!("/actions/runs/{number}/cancel"), &Value::Null);
+            run = ends(slot, STOPS);
         }
-        Err("the gate of the repository did not end in time: look at its Actions at GitHub".into())
+        let address = plain(text(&run, "html_url"));
+        match text(&run, "conclusion") {
+            "success" => Ok(()),
+            _ if late => Err(format!("the gate took too long and was told to stop. It is not known if it pushed: {address}")),
+            _ => Err(format!("the gate of the repository did not do it: {address}")),
+        }
     }
 }
 

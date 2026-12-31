@@ -609,6 +609,25 @@ fn the_token_is_for_one_approved_push_and_a_big_one_leaves_nothing_behind() {
 
 #[test]
 #[ignore = "needs systemd"]
+fn a_gate_that_takes_too_long_is_stopped_before_the_push_is_told_as_failed() {
+    let (mut w, _server, api) = pushing_with_api();
+    w.restart_with("host-a", "nedryd.yaml", |t| t.replace("github: {", "github: {gate_seconds: 2, "));
+    w.connected();
+    std::fs::write(w.dir.join("api/slow"), "").unwrap();
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(
+        ended.code != 0 && ended.stderr.contains("It is not known if it pushed: https://github.example/run"),
+        "{}",
+        ended.stderr
+    );
+    let stopped = api.seen.lock().unwrap().iter().filter(|(what, _)| what.ends_with("/actions/runs/41/cancel")).count();
+    assert_eq!((stopped, at(&w, "bot/x")), (1, String::new()));
+}
+
+#[test]
+#[ignore = "needs systemd"]
 fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
     let (w, _server) = pushing();
     let web = w.dir.join("github/example/web.git");

@@ -120,4 +120,19 @@ assert(!now().exists);
 start({ after: () => { Date.now = () => clock() + 700_000; } }); await no(give(app, host, access, { until }), 'late');
 Date.now = clock;
 assert.equal(now().keys.length, 0);
+// The same if GitHub did not say whether it added the key: the next try finds it, and keeps it only if there is time.
+const ended = until - 700;
+for (const [more, left] of [[{ until }, 1], [{ until: ended }, 0]]) {
+  let tried = false;
+  start({ cutKey: true }); await no(give(app, host, access, { until, attempt: () => { tried = true; } }), 'offline');
+  assert(tried && now().keys.length === 1);
+  if (left) await give(app, host, access, { ...more, adding: true }); else await no(give(app, host, access, { ...more, adding: true }), 'late');
+  assert.equal(now().keys.length, left);
+}
+// GitHub does not delete it: the person is told where it is.
+start({ keys: [{ id: 3, key: 'ssh-ed25519 AAAA', read_only: true }], fail: { 'DELETE /repos/example/web/keys/3': [500, {}] } });
+await assert.rejects(give(app, host, access, { until: ended, adding: true }), (e) => e.code === 'stays' && e.detail === access.key_title);
+// One that was there before this request is not touched.
+start({ keys: [{ id: 3, key: 'ssh-ed25519 AAAA', read_only: true }] }); await no(give(app, host, access, { until: ended }), 'late');
+assert.equal(now().keys.length, 1);
 console.log('access: ok');

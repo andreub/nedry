@@ -71,7 +71,7 @@ step "2/5  Nedry asks for its own update"
 echo "The checker is the real one; GitHub and the update are pretend. The request says how long it waits: a day."
 echo "Do NOT answer it yet. In a few seconds an even newer version comes out."
 newest 9.1.0
-(sleep 25; newest 9.2.0) &
+(sleep 25; ! mine || newest 9.2.0) &
 echo "When the one of 9.2.0 arrives, look at the list: the one of 9.1.0 is cancelled. Then DENY the one of 9.2.0."
 look
 enter

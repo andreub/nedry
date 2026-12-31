@@ -128,9 +128,9 @@ async function givePage({ id, hub, sealed, vault: kept, credentials }) {
       if (!/^github:[\w-]+\/[\w.-]+$/.test(r.repo) || !/^ssh-ed25519 [\w+/=]+( [\w./@-]+)?$/.test(r.read_key)) throw new Stop('forged');
       if (!inside.app) throw new Stop('noapp');
       // The host does not wait for this any more, and would not keep its key: nothing is made for nobody.
-      if (Date.now() / 1000 >= r.expires_at) throw new Stop('late');
+      if (Date.now() / 1000 >= r.expires_at && !repo.adding) throw new Stop('late');
       const peers = Object.values(inside.hosts).filter((h) => h.hub === host.hub).flatMap((h) => h.keys);
-      await give(inside.app, host, r, { sure, peers, already: repo.made, lost: repo.lost, until: r.expires_at - 5, made: () => { repo.made = true; }, say: (step) => say(A.steps[step]) });
+      await give(inside.app, host, r, { sure, peers, already: repo.made, lost: repo.lost, adding: repo.adding, attempt: () => { repo.adding = true; }, until: r.expires_at - 5, made: () => { repo.made = true; }, say: (step) => say(A.steps[step]) });
       const { assertion } = opened;
       opened.vault.close();
       back(host.hub, 'gave', id, pack(assertion));
