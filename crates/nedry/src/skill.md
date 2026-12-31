@@ -27,7 +27,7 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 
 ## GitHub
 
-If `nedry whoami` lists repositories, you can use them without any key: `nedry git setup` once, and then `git clone` and `git pull` as always, with addresses such as `git@github.com:owner/name.git`.
+If `nedry whoami` lists repositories, you can use them without any key: `nedry git setup` once, and then `git clone` and `git pull` as always, with addresses such as `git@github.com:owner/name.git`. The files are yours. Do not put `nedry run` before `git`: the files would belong to root.
 
 ```
 nedry push --reason "Fixes the login with spaces, as you asked" origin bot/login

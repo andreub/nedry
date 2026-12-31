@@ -113,6 +113,12 @@ fn fails(out: &Output, why: &str) {
     assert!(!out.status.success() && said.contains(why), "{said}");
 }
 
+/// Everything in the folder belongs to that user and its group: `nedryd` is root, but it writes nothing there.
+fn all_of(folder: &std::path::Path, uid: u32) {
+    let others = sh(&format!("find {} ! -user {uid} -o ! -group {uid}", folder.display()));
+    assert_eq!(others, "", "not of the user {uid}");
+}
+
 #[test]
 #[ignore = "needs systemd"]
 fn clone_and_pull_work_without_asking() {
@@ -124,6 +130,7 @@ fn clone_and_pull_work_without_asking() {
     eprintln!("clone: {} ms", start.elapsed().as_millis());
     let copy = w.home(BOT).join("web");
     assert_eq!(std::fs::read_to_string(copy.join("file")).unwrap(), "content of the repository\n");
+    all_of(&copy, BOT);
 
     let at = w.dir.join("github");
     sh(&format!(
@@ -135,6 +142,7 @@ fn clone_and_pull_work_without_asking() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     eprintln!("pull: {} ms", start.elapsed().as_millis());
     assert_eq!(std::fs::read_to_string(copy.join("file")).unwrap(), "more\n");
+    all_of(&copy, BOT);
 
     // The log says what it was and why, and no unit or key is left.
     let log = w.log("host-a");

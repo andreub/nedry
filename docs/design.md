@@ -327,7 +327,7 @@ Asking for permission only means something if the requester cannot do it by itse
 
 Built for `git clone`, `fetch` and `pull` from GitHub:
 
-- **Git works as always.** `nedry git setup`, as the requester, tells its Git to use a small helper in place of `ssh`. For GitHub the helper asks `nedryd`; for any other machine it runs the usual `ssh`. Addresses have to be
+- **Git works as always**, and the files belong to the requester: its own Git writes them, and `nedryd` only passes the bytes of GitHub. `nedry git setup`, as the requester, tells its Git to use a small helper in place of `ssh`. For GitHub the helper asks `nedryd`; for any other machine it runs the usual `ssh`. Addresses have to be
   like `git@github.com:owner/name.git`: the ones with `https://` are not touched, so public repositories still work without Nedry.
 - **`nedryd` decides**, with the same checks as for a command: the account behind the socket, the lock and the policy. The whole name of the repository has to be in a `git-read` rule. Nobody is asked, and the log has a line
   with `never:<rule>`.
