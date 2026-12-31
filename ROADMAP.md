@@ -26,17 +26,24 @@ A clearer page for the phone, for the list with its history and for one request:
 
 On the servers of the owner since 2026-12-30: the hub and both hosts were updated from the phone, for the first time, and the last two requests were approved with the new page.
 
-## Next: 0.5.1
+## Done: 0.5.1
 
-Small things, written in [#45](https://github.com/andreub/nedry/pull/45): a notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)), and "There is more below" in very short windows. Still to do: the page of the hub shows which version it has, and the notifications of an iPhone go away after the answer ([#46](https://github.com/andreub/nedry/issues/46)).
+Small things ([#45](https://github.com/andreub/nedry/pull/45)):
 
-## Then: 0.6.0
+1. ✅ An iPhone removes the notification of what was answered ([#46](https://github.com/andreub/nedry/issues/46)). Tried on a real one.
+2. ✅ A notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)).
+3. ✅ The settings show the version of the hub.
+4. ✅ "There is more below" never skips a part.
+
+On the servers of the owner since 2026-12-31, updated from the phone.
+
+## Next: 0.6.0
 
 All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
 
-1. **Read private repositories without asking**, only the ones in the policy. It is written, in [#38](https://github.com/andreub/nedry/pull/38): it needs a trial with a real private repository.
-2. **`git push` with approval**, with the commits on the page.
-3. **Branches and tags**: create, move and delete them, with approval. Rewriting or deleting what is already there is a red warning.
+1. **Read private repositories without asking**, only the ones in the policy. Written, in [#47](https://github.com/andreub/nedry/pull/47): it needs a trial with a real private repository.
+2. **`git push` with approval**, with the commits on the page. Written, in the same pull request.
+3. **Branches and tags**: create, move and delete branches, and create tags, with approval. Rewriting or deleting a branch is a red warning, and nobody moves or deletes a tag. Written, in the same pull request.
 4. **Create a repository**, with approval: its owner, name and whether it is public are on the page. Then it can be read and pushed to by the same rules.
 5. **Nedry creates the key of each repository**, so nobody makes them by hand.
 
