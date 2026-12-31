@@ -1041,6 +1041,28 @@ fn a_request_from_another_host_says_so() {
     b.no_problems();
 }
 
+/// It ends tomorrow, so the page has to say the day too.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_request_that_waits_a_day_can_be_opened_and_approved() {
+    let w = with_list();
+    let slow = POLICY.replacen("approval: required", "wait_hours: 24\n    approval: required", 1);
+    assert_ne!(slow, POLICY);
+    std::fs::write(w.dir.join("host-a/policy.yaml"), slow).unwrap();
+    for (language, end) in [("es-ES", "Caduca el "), ("en-US", "Expires on ")] {
+        let asked = w.ask("host-a", &["--", "true"]);
+        let mut b = Browser::new(&w, language, true);
+        b.open(&format!("/r/{}", asked.id));
+        let foot = b.text("footer");
+        // A date and a time: 1/1/27, 12:30
+        assert!(foot.contains(end) && foot.matches('/').count() == 2 && foot.contains(':'), "{foot}");
+        w.approve(&asked.id);
+        b.phase("succeeded");
+        assert_eq!(asked.end().code, 0);
+        b.no_problems();
+    }
+}
+
 /// The whole way of a policy: written on the phone, compared by the host, signed, and used.
 #[test]
 #[ignore = "needs the browser image"]

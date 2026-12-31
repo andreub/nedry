@@ -1,5 +1,5 @@
 const en = {
-  requests: 'Requests', request: 'Request', who: 'Who', where: 'Where', why: 'Why', yourTurn: 'Waiting for you', wantsIn: 'Wants to join', details: 'Details', folder: 'Folder', whole: 'view', expires: 'Expires at',
+  requests: 'Requests', request: 'Request', who: 'Who', where: 'Where', why: 'Why', yourTurn: 'Waiting for you', wantsIn: 'Wants to join', details: 'Details', folder: 'Folder', whole: 'view', expires: 'Expires at', expiresOn: 'Expires on',
   runs: (n) => (n === 1 ? 'Run a command' : `Run ${n} commands`), updateHub: 'Update the hub', updateHost: 'Update Nedry', changePolicy: 'Change permissions',
   kinds: { run: 'Run', update: 'Update', policy: 'Permissions', host: 'Host', passkey: 'Passkey' }, filters: { all: 'All', yes: 'Done', no: 'Denied', other: 'Not done' },
   warningBelow: 'There is a warning below', moreBelow: 'There is more below',
@@ -61,7 +61,7 @@ const en = {
   passkeys: 'Passkeys', noPasskeys: 'There are none yet.', another: 'Create another one', remove: 'Remove', removeSure: 'Yes, remove it', removeMeans: 'It stops working here and on every host. You confirm it with your face, finger or password.', removed: 'was removed', everywhere: 'No host accepts it any more.', stillOn: 'Still accepted on', whenBack: 'It goes away on its own when they connect.', byHand: 'Remove it by hand on',
 };
 const es = {
-  requests: 'Peticiones', request: 'Petición', who: 'Quién', where: 'Dónde', why: 'Por qué', yourTurn: 'Espera tu respuesta', wantsIn: 'Quiere añadirse', details: 'Detalles', folder: 'Carpeta', whole: 'ver', expires: 'Caduca a las',
+  requests: 'Peticiones', request: 'Petición', who: 'Quién', where: 'Dónde', why: 'Por qué', yourTurn: 'Espera tu respuesta', wantsIn: 'Quiere añadirse', details: 'Detalles', folder: 'Carpeta', whole: 'ver', expires: 'Caduca a las', expiresOn: 'Caduca el',
   runs: (n) => (n === 1 ? 'Ejecutar un comando' : `Ejecutar ${n} comandos`), updateHub: 'Actualizar el hub', updateHost: 'Actualizar Nedry', changePolicy: 'Cambiar permisos',
   kinds: { run: 'Ejecutar', update: 'Actualizar', policy: 'Permisos', host: 'Servidor', passkey: 'Passkey' }, filters: { all: 'Todas', yes: 'Hechas', no: 'Rechazadas', other: 'Sin éxito' },
   warningBelow: 'Hay un aviso más abajo', moreBelow: 'Hay más abajo',
