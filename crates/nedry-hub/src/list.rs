@@ -185,6 +185,8 @@ pub enum Screen {
     Passkey { passkeys: Vec<passkeys::Shown> },
     /// Where this person adds a host. The secret of its link never gets here.
     Pair { passkeys: Vec<passkeys::Shown> },
+    /// Where the page that gives access sends the person back. What it brings is after the `#`, so it never gets here.
+    Back,
     /// The policy of a host, and the ones that it had.
     Policy { host: String, signed: bool, differs: bool, folder: Option<nedry_core::FolderPolicy>, versions: serde_json::Value },
     /// The device is not in `viewers`, or nobody knows who it is.
@@ -267,6 +269,10 @@ pub async fn passkey(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -
 
 pub async fn pair(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
     hub.for_viewers(peer, Screen::Pair { passkeys: hub.passkeys.shown() }).await
+}
+
+pub async fn back(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
+    hub.for_viewers(peer, Screen::Back).await
 }
 
 /// The device is known by its address, so another web page open on it must not be able to ask in its name.

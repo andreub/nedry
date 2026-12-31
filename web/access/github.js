@@ -52,7 +52,7 @@ export async function appFrom(code) {
   return { id, slug, pem, owner: owner.login };
 }
 
-const installPage = (app) => `https://github.com/apps/${encodeURIComponent(app.slug)}/installations/new`;
+export const installPage = (app) => `https://github.com/apps/${encodeURIComponent(app.slug)}/installations/new`;
 
 /** A token for one repository, or for making one. */
 async function token(app, card, installation, wants) {
@@ -121,7 +121,7 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
   say('key');
   const added = await call(key, 'POST', `${at}/keys`, { title: access.key_title, key: access.read_key, read_only: true });
   if (added.status === 422) {
-    const same = need(await call(key, 'GET', `${at}/keys?per_page=100`), 'keys', 200).find((k) => k.key === access.read_key);
+    const same = need(await call(key, 'GET', `${at}/keys?per_page=100`), 'keys', 200).find((k) => k.key === access.read_key.split(' ').slice(0, 2).join(' '));
     if (!same?.read_only) throw new Stop('key');
   } else need(added, 'key', 201);
   call(key, 'DELETE', '/installation/token').catch(() => {});

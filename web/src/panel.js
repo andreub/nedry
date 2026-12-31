@@ -22,11 +22,11 @@ export function update(argv, more) {
   return hub !== null && to && argv.length === 2 && !more ? { hub: Boolean(hub), to } : undefined;
 }
 
-const ICONS = { run: 'term', git: 'branch', update: 'up', policy: 'shield', host: 'server', passkey: 'key' };
-export const kindOf = ({ policy, push, command: argv, more_steps: more }) => (policy ? 'policy' : push ? 'git' : update(argv, more) ? 'update' : 'run');
+const ICONS = { run: 'term', git: 'branch', update: 'up', policy: 'shield', host: 'server', passkey: 'key', access: 'key' };
+export const kindOf = ({ policy, push, access, command: argv, more_steps: more }) => (access ? 'access' : policy ? 'policy' : push ? 'git' : update(argv, more) ? 'update' : 'run');
 export function heading(item) {
   const what = kindOf(item);
-  return what === 'update' ? (update(item.command, item.more_steps).hub ? T.updateHub : T.updateHost) : what === 'policy' ? T.changePolicy : what === 'git' ? pushes(item.push) : T.runs(item.more_steps + 1);
+  return what === 'update' ? (update(item.command, item.more_steps).hub ? T.updateHub : T.updateHost) : what === 'access' ? (item.access[1] ? T.newRepository : T.giveAccess) : what === 'policy' ? T.changePolicy : what === 'git' ? pushes(item.push) : T.runs(item.more_steps + 1);
 }
 export const tile = (kind) => el('span', { class: 'tile' }, icon(ICONS[kind]));
 export const tag = (kind) => el('p', { class: 'tag' }, tile(kind), T.kinds[kind]);
@@ -52,6 +52,7 @@ export const panel = (kind, title, ...cells) => el('div', { class: `panel k-${ki
 export const whoCell = (requester, host, ...note) => cell(['person', T.who], 'who', el('p', { class: 'name' }, ...asker(requester, host)), ...note);
 export const whereCell = (nodes, extra = '') => cell(['server', T.where], `target ${extra}`, el('p', { class: 'name' }, ...nodes));
 export const pushCell = ([repo, branch], ...note) => cell(['branch', T.where], 'wide target', el('p', { class: 'name' }, ...repository(repo, branch)), ...note);
+export const accessCell = ([repo]) => cell(['branch', T.where], 'wide target', el('p', { class: 'name' }, ...safe(repo.replace(/^github:/, ''))));
 export const whyCell = (...children) => cell(['speech', T.why], 'wide why', ...children);
 /** From which version to which one. `from` is what the hub knew when it was asked. */
 export const versions = (from, to) => el('p', { class: 'versions' }, ...(from && from !== to ? [el('span', {}, ...safe(from)), icon('next')] : []), el('b', {}, to));

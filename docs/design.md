@@ -449,14 +449,14 @@ The tests run the real workflow behind a pretend API of GitHub (`crates/nedry-e2
 
 **The pull request.** `nedry push --pr` asks for it, and it is part of what is signed: without that, none is opened, and the token of that push cannot open one. The title is the subject of the last commit and the text is the reason, both on the page of the approval. If that branch has one open already, its address comes back and nothing else happens. If the push works and the pull request does not, the requester is told exactly that.
 
-Not built yet: the page that sets up a repository. Not tried yet: the weak app at GitHub, and a real passkey.
+Not tried yet: the weak app at GitHub, and a real passkey.
 
-**The page that gives access: proposal, not built.** One approval has to do two things, change the policy of the host and set up the repository at GitHub, so one passkey has to be good for both:
+**The page that gives access.** Built (`web/access`, in one file: `web/dist/access/index.html`), and tried in a real browser with a pretend GitHub. Not tried yet with the real one, nor on a phone. One approval has to do two things, change the policy of the host and set up the repository at GitHub, so one passkey has to be good for both:
 
 1. The requester asks (`nedry access github:owner/name`, or `--new` for one that does not exist). The host makes the read key, the new rules and the request: the repository, the branches, the public key and the workflow of the gate. **Built** (`crates/nedry/src/access.rs`). The change of the policy keeps its text and adds only the two rules of that requester, with `REQUESTER/*` as its branches (`crates/nedry-policy/src/grant.rs`). One is asked at a time, and what is denied leaves neither a key nor a rule.
-2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens. The hub is only the way there and back: the request goes in the part of the address after `#`, and the answer comes back in the same way, so that page needs no connection with the hub.
+2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens. The hub is only the way there and back: the request goes in the part of the address after `#`, and the answer comes back in the same way, so that page needs no connection with the hub. **Built**: `web/src/access.js` takes the person there and brings the answer back (`/back`), so the notification leads to Approve and Deny without another tap.
 3. The approval signs the request (`nedry/v1/access`), and with the same touch opens the strong credential (PRF). The page calls GitHub, and gives the signature to the host through the hub.
-4. The host checks the signature, adds the rules and answers the requester. **Built** (`authorize_access`). The passkey comes in with `sudo nedry approver access NAME`: a QR code like the one that adds a host ([section 11](#adding-a-host)), with the same secret that the hub does not get. **Built, except for what the page does with the link.** Whoever gives access has to approve on that host already, `policy: signed` has to be on, and `access_page` in `nedryd.yaml` says which page it is. Its passkeys are in `access.yaml`, apart from the ones of the hub, and one of the hub is refused. `nedryd` refuses a page whose name is the one of the hub or above it (`example.com` for `hub.example.com`), because a browser would let the hub use its passkeys.
+4. The host checks the signature, adds the rules and answers the requester. **Built** (`authorize_access`). The passkey comes in with `sudo nedry approver access NAME`: a QR code like the one that adds a host ([section 11](#adding-a-host)), with the same secret that the hub does not get. **Built.** Whoever gives access has to approve on that host already, `policy: signed` has to be on, and `access_page` in `nedryd.yaml` says which page it is. Its passkeys are in `access.yaml`, apart from the ones of the hub, and one of the hub is refused. `nedryd` refuses a page whose name is the one of the hub or above it (`example.com` for `hub.example.com`), because a browser would let the hub use its passkeys.
 
 **Who the page believes.** The strong credential can write to `main`, so what the page puts there cannot depend on the hub nor on one host:
 
@@ -471,7 +471,7 @@ What was checked on 2026-12-31 in the documentation of GitHub and with its API, 
 - The strong credential can be the private key of the app, with which the page makes a token of an hour or less. Creating a repository takes such a token now. A token of the user is not needed, and new apps cannot have one that does not expire from January 2027.
 - There is a permission only to create repositories. The read key and the limit of the other workflows need `Administration`, which can also delete a repository: that is why this credential is never in clear on a server.
 
-The page needs an address that neither the hub nor a host serves. Proposed: GitHub Pages of the owner. Whoever can change it can already write to the repositories of that account, so it adds nobody to those who have to be trusted. The other way is to serve it from a host, and then root there could change it.
+The page needs an address that neither the hub nor a host serves: from a host, root there could change it. Whoever can change that page can use the strong credential the next time that it is opened.
 
 ### How a push works
 
@@ -494,11 +494,11 @@ If Nedry cannot prove that the push only advances the branch, it shows it as for
 
 Nobody creates keys by hand. The read key is made on the host, never leaves it, and is registered at GitHub as `nedry/<host>/<requester>/read` when [access is given](#writing-to-github-the-gate-of-each-repository). Two requesters that use the same repository have two keys, so GitHub shows who used each one, and one can be removed without the other.
 
-- What the page keeps is a vault (`web/access/vault.js`): the key of the app and what it learned of each host, with AES-256-GCM. The hub has the copy, so a phone that is lost or that cleans its storage loses nothing. A hub that was broken into can only give back an older copy, or none.
+- What the page keeps is a vault (`web/access/vault.js`): the key of the app and what it learned of each host, with AES-256-GCM. The hub has the only copy (`access.json`, `crates/nedry-hub/src/vault.rs`), so a phone that is lost or that cleans its storage loses nothing. It takes a new version only from the same page and with one of the same passkeys, so another web page cannot put something else there. To start again, the owner removes that file. A hub that was broken into can only give back an older copy, or none.
 - The page makes the app itself, from a manifest: the owner only says yes at GitHub, and the key goes from there to the vault. It asks for `administration`, `contents` and `workflows`, and each token is for one repository.
 - What it does for a repository (`web/access/github.js`): the gate, read-only as the default of the other workflows, the rule for the main branch if the repository is public, and last the key that reads. It stops, and asks again, if another workflow gives itself permission to write code: one that runs what is in a branch could change the main one.
 - **The page needs an address of its own.** Everything on the same origin can use its passkey. The Pages of all the projects of an owner share one (`OWNER.github.io`), so it cannot be there next to a project where agents push.
-- There is one encrypted copy of the strong credential for each enrolled passkey, so a backup passkey can use it too. If all are lost, the owner makes another credential at GitHub and revokes the old one.
+- The key of the vault can be wrapped for several passkeys, so a backup one can open it too. The page does not have a way to add one yet: today it is one passkey, that the password manager of the phone copies to the other devices. If all are lost, the owner makes another credential at GitHub and revokes the old one.
 - `nedry key list` lists every key. Taking a repository or a requester out of the policy stops its use on the host at once.
 - The module is per platform: GitHub first; others (GitLab, Gitea) only need their own.
 
@@ -623,6 +623,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
 | the same, with `page: true` | accepted host | The passkey of the page that gives access. The hub cannot check it, so it only carries the answer |
 | `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
+| `GET`, `POST /api/v1/access/vault`, `GET /back` | phone | What the [page that gives access](#writing-to-github-the-gate-of-each-repository) keeps here, encrypted, and the way back from it |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
   proxy it would only see internal addresses, and could not tell who connects. The hub asks the node's local API for the certificate (`TS_PERMIT_CERT_UID` allows it to that user only), keeps the key in memory, and asks again every hour, so a renewal needs no restart. PEM files are the other option.

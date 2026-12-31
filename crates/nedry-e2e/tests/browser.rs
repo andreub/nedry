@@ -4,6 +4,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use common::*;
@@ -1508,4 +1509,129 @@ fn a_push_shows_its_commits_and_files() {
     let challenge = serde_json::from_slice::<Value>(&client_data).unwrap()["challenge"].clone();
     assert_eq!(challenge, json!(nedry_core::b64(&nedry_core::challenge(nedry_core::PUSH_CONTEXT, &bytes))));
     b.no_problems();
+}
+
+/// From the code of the terminal to a repository that the agent can use, with the real page and a pretend GitHub.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_that_gives_access_does_it_with_one_approval() {
+    const PAGE: &str = "https://access.example.com/nedry/";
+    let mut w = with_list();
+    w.sign_policies("host-a");
+    w.restart_with("host-a", "nedryd.yaml", |t| t + "access_page: https://access.example.com/nedry\n");
+    w.connected();
+    let mut b = Browser::new(&w, "es-ES", true);
+    b.act(json!({ "op": "outside", "github": { "private": false, "files": { ".github/workflows/ci.yml": "permissions: write-all" } } }));
+    b.open("/");
+
+    // The host, the passkey of that page and the App: once.
+    let terminal = Terminal::access(&w, "host-a", &[]);
+    b.act(json!({ "op": "link", "url": format!("{PAGE}#add.{}", terminal.secret) }));
+    b.act(json!({ "op": "has", "at": "h1", "text": "Dar acceso a repositorios desde host-a" }));
+    assert!(b.text("main").contains(ORIGIN));
+    b.shot("a1-add");
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "main", "text": "Falta usarla una vez" }));
+    b.click("button.go");
+    b.phase("app");
+    b.shot("a2-back");
+    let (good, text) = terminal.end();
+    assert!(good, "{text}");
+    let vault = |w: &World| {
+        let text = std::fs::read_to_string(w.dir.join("data/access.json")).unwrap();
+        let all: Value = serde_json::from_str(&text).unwrap();
+        String::from_utf8(nedry_core::unb64(all["vault"].as_str().unwrap()).unwrap()).unwrap()
+    };
+    let first = vault(&w);
+    b.click("a.go");
+    b.act(json!({ "op": "has", "at": "h1", "text": "Tu GitHub App" }));
+    b.shot("a3-app");
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": "h1", "text": "Guardar la App" }));
+    b.click("button.go");
+    b.phase("ready");
+    b.shot("a4-ready");
+    assert_eq!(
+        b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" })),
+        "https://github.com/apps/nedry-x/installations/new"
+    );
+    let second = vault(&w);
+    assert!(first != second && !second.contains("PRIVATE") && !second.contains("host-a") && !second.contains("nedry-x"));
+
+    // The request goes there by itself. Denied there, nothing changes.
+    let ask = |w: &World, repo: &str| {
+        Command::new(binary("nedry"))
+            .args(["access", "--reason", "Para arreglar el título", repo])
+            .env("NEDRY_SOCKET", w.socket("host-a", "bot"))
+            .uid(BOT)
+            .gid(BOT)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let policy = std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
+    let open = |b: &mut Browser| {
+        b.open("/");
+        b.act(json!({ "op": "waiting", "is": 1 }));
+        let seen = b.text(".item.ask");
+        for part in ["Acceso a un repositorio", "example/web", "bot@host-a", "arreglar el título"] {
+            assert!(seen.contains(part), "{part:?} is not in {seen}");
+        }
+        b.click(".item.ask");
+        b.act(json!({ "op": "where", "starts": PAGE }));
+        b.phase("pending");
+    };
+    let asked = ask(&w, "github:example/web");
+    open(&mut b);
+    let seen = b.text("main");
+    for part in ["example/web", "bot@host-a", "arreglar el título", "bot/*", "Nunca a la rama principal"] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    b.shot("a5-request");
+    b.click("button.no");
+    b.phase("denied");
+    assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
+    assert_eq!(b.act(json!({ "op": "github" }))["calls"].as_array().unwrap().len(), 1, "only the App");
+
+    // A hub that changes the request on the way: the page sees that the host did not sign that, and touches nothing.
+    let asked = ask(&w, "github:example/web");
+    open(&mut b);
+    b.act(json!({ "op": "changed", "from": "bot/*", "to": "bot2/*" }));
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "no ha firmado esta petición" }));
+    assert_eq!(b.act(json!({ "op": "github" }))["calls"].as_array().unwrap().len(), 1, "only the App");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "button.go:not([disabled])" })), json!(0));
+    b.click("button.no");
+    b.phase("denied");
+    assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
+
+    // A workflow that can write needs another yes. After it everything is in place.
+    let asked = ask(&w, "github:example/web");
+    open(&mut b);
+    b.click("button.go");
+    b.act(json!({ "op": "status", "has": "ci.yml" }));
+    b.shot("a6-writers");
+    assert_eq!(b.act(json!({ "op": "github" }))["keys"], json!([]));
+    b.click("button.go");
+    b.phase("succeeded");
+    b.shot("a7-done");
+    let out = asked.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let github = b.act(json!({ "op": "github" }));
+    assert_eq!((github["keys"].as_array().unwrap().len(), github["rules"].as_array().unwrap().len()), (1, 1));
+    let gate = github["files"][".github/workflows/nedry.yml"].as_str().unwrap();
+    assert!(gate.contains("bot/*") && !gate.contains("@@"));
+    let now = std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
+    assert!(now != policy && now.contains("github:example/web"), "{now}");
+    b.open("/");
+    assert!(b.text(".recent").contains("arreglar el título"));
+
+    // Another web page cannot put something else in the place of what is kept, nor bring somebody to answer.
+    b.act(json!({ "op": "link", "url": format!("{ORIGIN}/back#app.{}.nedry-y.{}", nedry_core::b64(br#"{"keys":{"x":"y"}}"#), nedry_core::b64(b"https://access.example.com/nedry")) }));
+    b.act(json!({ "op": "status", "has": "otra página" }));
+    assert_eq!(vault(&w), second);
+    let other = json!({ "page": "https://access.example.com/nedry", "vault": nedry_core::b64(br#"{"keys":{"x":"y"}}"#) });
+    let put = |origin: &str| w.post(origin, "/api/v1/access/vault", &other);
+    assert_eq!((put(ORIGIN), put("https://evil.example.com")), (409, 403));
 }

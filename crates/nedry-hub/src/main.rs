@@ -16,6 +16,7 @@ mod policies;
 mod push;
 mod removals;
 mod tailscale;
+mod vault;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -133,6 +134,7 @@ struct Hub {
     hosts: hosts::Hosts,
     passkeys: passkeys::Passkeys,
     removals: removals::Removals,
+    vault: vault::Kept,
     held: held::Held,
     pairings: pairings::Pairings,
     history: history::History,
@@ -566,6 +568,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
         removals: removals::Removals::load(config.data.as_deref())?,
+        vault: vault::Kept::load(config.data.as_deref())?,
         held: held::Held::load(config.data.as_deref()),
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
@@ -618,6 +621,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/r/{id}/stream", get(follow))
         .route("/passkey", get(list::passkey))
         .route("/pair", get(list::pair))
+        .route("/back", get(list::back))
+        .route("/api/v1/access/vault", get(vault::show).post(vault::keep))
         .route("/api/v1/pairings", post(pairings::start))
         .route("/api/v1/pairings/{id}", get(pairings::show).post(pairings::answer))
         .route("/api/v1/pairings/{id}/answer", get(pairings::result))
