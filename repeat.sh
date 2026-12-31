@@ -2,6 +2,7 @@
 # Runs a test command several times on one processor, and shows only the rounds that fail.
 #   ./dev.sh sh -c 'cargo build && ./repeat.sh 5 cargo test -p nedry-e2e'
 set -eu
+case ${1:-} in '' | *[!0-9]* | 0*) echo "usage: ./repeat.sh ROUNDS COMMAND..." >&2; exit 2 ;; esac
 rounds=$1; shift
 # Compiled before, with every processor.
 "$@" --no-run >/dev/null 2>&1 || true
