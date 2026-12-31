@@ -20,7 +20,7 @@ To explore it, with a pretend GitHub: `demo/demo.sh tour 0.7`.
 - Update the hub first: an older one does not know the page of a push.
 - A policy with `can: git-push` is not valid for an older host, which then refuses everything: update the host before you write it.
 
-## 0.6.0 (not published yet)
+## 0.6.0 (2026-12-31)
 
 ### New
 

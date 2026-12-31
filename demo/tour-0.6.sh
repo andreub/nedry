@@ -6,14 +6,14 @@ enter() {
   printf '\n%s ' "${1:-Press Enter to go on.}"; read -r _ || true
   mine || { echo "Another tour started after this one, which ends here. Go on in the other one."; exit 0; }
 }
-# Two tours would use the same host: the last one that started has it.
-turn=${TMPDIR:-/tmp}/nedry-demo-tour
-echo $$ > "$turn"
-mine() { [ "$(cat "$turn" 2>/dev/null)" = $$ ]; }
+# Two tours would use the same host: the last one that started has it. The mark is in that host, whoever starts them.
+turn=$$-$(date +%s)
+take() { in_a sh -c 'echo "$1" > /etc/nedry/tour' - "$turn"; }
+mine() { [ "$(in_a cat /etc/nedry/tour 2>/dev/null </dev/null)" = "$turn" ]; }
 in_a() { docker exec -i -u root nedry-demo-host-a "$@"; }
 updates() { docker exec -i -u nedry-updates -e NEDRY_SOCKET=/run/nedry/r/nedry-updates.sock -e STATE_DIRECTORY=/var/lib/nedry-updates nedry-demo-host-a "$@"; }
 # GitHub says that this is the newest version. The rest of the checker is the real one.
-newest() { in_a sh -c 'echo "https://github.com/andreub/nedry/releases/tag/v$1" > /srv/pretend/newest' - "$1"; }
+newest() { in_a sh -c '[ "$(cat /etc/nedry/tour)" != "$2" ] || echo "https://github.com/andreub/nedry/releases/tag/v$1" > /srv/pretend/newest' - "$1" "$turn"; }
 look() { updates nedry-updates || echo "(it stopped)"; }
 # As before the tour, also if it is cut in the middle.
 clean() {
@@ -22,27 +22,23 @@ clean() {
     rm -rf /etc/nedry/more.yaml /srv/pretend /srv/config /var/lib/nedry-updates /etc/nedry-updates.conf /usr/local/bin/curl /usr/local/bin/nedry-updates /usr/local/sbin/nedry-update' >/dev/null 2>&1 || true
 }
 
+take 2>/dev/null || true
 clean
 start
+take
 if [ -z "$(in_a nedry approver list)" ]; then
   say "First, your passkey on host-a"
   docker exec -it -u root nedry-demo-host-a nedry approver add admin
 fi
-trap '! mine || { clean; docker restart nedry-demo-host-a >/dev/null; }' EXIT
+news=
+trap '[ -z "$news" ] || { kill "$news" && wait "$news"; } 2>/dev/null || true; ! mine || { clean; in_a rm -f /etc/nedry/tour; docker restart nedry-demo-host-a >/dev/null; }' EXIT
 trap 'exit 1' INT TERM HUP
 
 step "1/5  A user that may only ask for updates"
 in_a sh -c 'id nedry-updates >/dev/null 2>&1 || useradd --system --no-create-home nedry-updates
   mkdir -p /srv/before /srv/pretend /srv/config /var/lib/nedry-updates; cp -p /etc/nedry/policy.yaml /srv/before/
   chown nedry-updates /var/lib/nedry-updates
-  # A demo made before 0.4 has its requesters in a file of their own.
-  if [ -s /etc/nedry/requesters.yaml ]; then
-    cp -p /etc/nedry/requesters.yaml /srv/before/
-    cp /etc/nedry/policy.yaml /etc/nedry/requesters.yaml /srv/config/
-    printf "nedry-updates:\n  user: nedry-updates\n" >> /srv/config/requesters.yaml
-  else
-    sed "s/^rules:/  nedry-updates:\n    user: nedry-updates\nrules:/" /etc/nedry/policy.yaml > /srv/config/policy.yaml
-  fi
+  sed "s/^rules:/  nedry-updates:\n    user: nedry-updates\nrules:/" /etc/nedry/policy.yaml > /srv/config/policy.yaml
   echo "  - {id: updates, who: nedry-updates, can: updates, wait_hours: 24, run_as: [root], approval: required, approvers: [admin]}" >> /srv/config/policy.yaml
   printf "LOOK_AGAIN=6 SECONDS_TO_WORK=6\n" > /etc/nedry-updates.conf
   cat > /usr/local/bin/curl; chmod 755 /usr/local/bin/curl' <<'R'
@@ -71,7 +67,8 @@ step "2/5  Nedry asks for its own update"
 echo "The checker is the real one; GitHub and the update are pretend. The request says how long it waits: a day."
 echo "Do NOT answer it yet. In a few seconds an even newer version comes out."
 newest 9.1.0
-(sleep 25; ! mine || newest 9.2.0) &
+(sleep 25; newest 9.2.0) &
+news=$!
 echo "When the one of 9.2.0 arrives, look at the list: the one of 9.1.0 is cancelled. Then DENY the one of 9.2.0."
 look
 enter

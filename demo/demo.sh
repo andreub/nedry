@@ -39,6 +39,11 @@ run_host() {
     # The rest stays as it was when the demo is updated.
     test -s policy.yaml || printf "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
     test -s approvers.yaml || echo "{}" > approvers.yaml
+    # A demo made before 0.4 has its requesters in a file of their own: now there is only one.
+    if [ -s requesters.yaml ] && ! grep -qE "^(requesters:|---)" policy.yaml; then
+      { grep "^version:" policy.yaml; echo "requesters:"; sed "s/^/  /" requesters.yaml; echo; grep -v "^version:" policy.yaml; } > policy.new
+      mv policy.new policy.yaml; rm requesters.yaml
+    fi
     umask 022; exec nedry daemon' >/dev/null
   # Its passkeys, its policy and its token go to the new container.
   if [ -n "$old" ]; then
