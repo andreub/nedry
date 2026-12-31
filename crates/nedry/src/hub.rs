@@ -280,10 +280,11 @@ impl Hub {
         };
         let written = std::fs::metadata(&mark).and_then(|m| m.modified());
         let since = *lock(&self.differs).get_or_insert_with(|| written.as_ref().map_or_else(|_| SystemTime::now(), |at| *at));
-        // Again each time, if the disk was full.
+        // Again each time, if the disk was full. One with another time would be worse than none.
         if written.is_err()
             && let Err(e) = std::fs::File::create(&mark).and_then(|file| file.set_modified(since))
         {
+            let _ = std::fs::remove_file(&mark);
             eprintln!("nedryd: {}: {e}", mark.display());
         }
         let after = daemon.config.policy_folder.as_ref().map_or(0, |f| f.after_minutes);
