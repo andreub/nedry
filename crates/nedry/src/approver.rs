@@ -97,8 +97,10 @@ fn give_access(dir: &Path, name: &str, another: bool) -> Result<(), String> {
     if config.policy != config::PolicySource::Signed {
         return Err("to give access changes the policy: this host needs `policy: signed` in nedryd.yaml first".into());
     }
-    let keys: Vec<String> = config::approvers(dir)?.iter().filter(|k| k.approver == name).map(|k| b64(&k.es256)).collect();
-    if keys.is_empty() {
+    // Of everybody who approves here: a rule may name another person, and the gate has every rule of the repository.
+    let pinned = config::approvers(dir)?;
+    let keys: std::collections::BTreeSet<String> = pinned.iter().map(|k| b64(&k.es256)).collect();
+    if !pinned.iter().any(|k| k.approver == name) {
         return Err(format!("{name} does not approve here yet: nedry approver add {name}"));
     }
     let known_as = HostKey::load(dir)?.id();

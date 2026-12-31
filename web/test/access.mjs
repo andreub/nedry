@@ -90,4 +90,12 @@ start(); await give(app, host, { ...access, gate: text.replace('set -euo pipefai
 assert.equal(now().files[FILE], text);
 start(); await no(give(app, { ...host, keys: [points[1]] }, access), 'rules');
 assert.equal(now().calls.length, 0);
+// Another host of the same hub, whose rules are for the passkey of somebody else: they stay if this page knows it, and only then.
+const guest = await workflow([{ branches: ['guest/*'], keys: [pem(points[1])], tags: [] }], [], HUB);
+start({ files: { [FILE]: guest } }); await no(give(app, host, access), 'rules');
+assert.equal(now().files[FILE], guest);
+await give(app, host, access, { peers: points });
+assert.deepEqual(settingsOf(now().files[FILE]).rules.map((r) => r.branches[0]), ['guest/*', 'bot/*']);
+// What this host asks for is still only for its own.
+start(); await no(give(app, host, { ...access, gate: guest }, { peers: points }), 'rules');
 console.log('access: ok');

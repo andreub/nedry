@@ -720,6 +720,13 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     commit(&w, "One more", "more");
     assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("https://github.example/pull/1"));
     assert_eq!(seen("POST /repos/example/web/pulls").len(), 1);
+    // GitHub made its workflows wait for somebody, and this approval was enough.
+    assert_eq!(seen("POST /repos/example/web/actions/runs/31/approve").len(), 1);
+    // The workflows of the main branch that want to know about each push.
+    let told = std::fs::read_to_string(w.dir.join("api/told")).unwrap();
+    let told: Vec<Value> = told.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(told.len(), 3);
+    assert_eq!((&told[2]["event_type"], &told[2]["client_payload"]["ref"]), (&json!("nedry-push"), &json!("refs/heads/bot/x")));
 
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
     fails(&out, "a pull request is for a branch that is pushed");

@@ -794,12 +794,22 @@ fn the_passkey_of_the_access_page_joins_with_the_link_of_a_terminal() {
     w.sign_policies("host-a");
     assert!(run(&w, &["access", "guest"]).1.contains("guest does not approve here yet"));
 
+    // Somebody else who approves here: a rule may name them, so the page has to know their passkey too.
+    let guest = SoftKey::new();
+    let (old, new) = ([w.key.id.clone(), b64(&w.key.es256_public())], [guest.id.clone(), b64(&guest.es256_public())]);
+    w.restart_with("host-a", "approvers.yaml", |t| {
+        let theirs =
+            t.split_once("admin:").unwrap_or_else(|| panic!("{t}")).1.replace(&old[0], &new[0]).replace(&old[1], &new[1]);
+        format!("{}\nguest:{theirs}", t.trim_end())
+    });
     let good = SoftKey::new();
     let terminal = Terminal::access(&w, "host-a", &[]);
     let (path, sent, tells) = answer_access(&good, &terminal.secret, |_| ());
     // Everything that the page has to know to not believe the hub later.
     assert_eq!((tells["host"].as_str(), tells["hub"].as_str()), (Some("host-a"), Some(ORIGIN)));
-    assert_eq!(tells["keys"], serde_json::json!([b64(&w.key.es256_public())]));
+    let mut both = [b64(&w.key.es256_public()), b64(&guest.es256_public())];
+    both.sort();
+    assert_eq!(tells["keys"], serde_json::json!(both));
     // The list does not offer to scan it, because the page of the hub is not the one for it.
     let home = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
     assert!(home.contains(r#""joining":[]"#), "{home}");

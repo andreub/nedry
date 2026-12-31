@@ -37,7 +37,7 @@ nedry push --reason "Fixes the login with spaces, as you asked" origin bot/login
 
 - Every push waits for a person, who sees the commits and the files. Push when the work is ready, not after each commit.
 - One branch or tag at a time, and only those that `nedry whoami` says. To delete a branch: `nedry push --reason "..." origin --delete bot/login`. Delete only branches of yours, when the person wants it.
-- For a pull request to the main branch, add `--pr` after the reason: `nedry push --reason "..." --pr origin bot/login`. The title is the subject of your last commit, the text is the reason, and its address comes back. A person merges it.
+- For a pull request to the main branch, add `--pr` after the reason: `nedry push --reason "..." --pr origin bot/login`. The title is the subject of your last commit, the text is the reason, and its address comes back. Use `--pr` in the next pushes of that branch too: it starts the tests of the pull request. A person merges it.
 - A tag is for a commit that is already on GitHub: `nedry push --reason "..." origin v1.2.0`. Nobody moves or deletes a tag.
 - Git ends with its own code: read the message. After "denied", **stop**, as below. After "fetch and try again", somebody else pushed: do that, and do not force yours over it.
 

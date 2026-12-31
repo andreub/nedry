@@ -74,9 +74,10 @@ async function writers(key, at) {
 /**
  * Sets a repository up for what `access` says. `host` is what this page learned from the terminal of that host. Doing it again
  * changes nothing that is right already. `sure` is what the person said yes to after the first try, and `made` a repository
- * that this same request created before something failed.
+ * that this same request created before something failed. `peers` are the keys of every host of the same hub that this page knows,
+ * for the rules that the repository has already.
  */
-export async function give(app, host, access, { sure = false, made = () => {}, already = false, say = () => {} } = {}) {
+export async function give(app, host, access, { sure = false, made = () => {}, already = false, peers = host.keys, say = () => {} } = {}) {
   const [owner, name] = access.repo.replace(/^github:/, '').split('/'), at = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
   const rules = rulesOf(settingsOf(access.gate), host.keys);
   const card = await badge(app);
@@ -107,7 +108,7 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
   // Of another hub, or not of Nedry: it is not for this page to say which one is right.
   const mine = settingsOf(await workflow(rules, [], host.hub));
   if (before && kept?.origin_sha256 !== mine.origin_sha256) throw new Stop('othergate');
-  const content = await workflow(rules, before ? rulesOf(kept, host.keys) : [], host.hub);
+  const content = await workflow(rules, before ? rulesOf(kept, peers) : [], host.hub);
   if (content !== before) {
     const put = await call(key, 'PUT', `${at}/contents/${FILE}`, { message: 'Nedry: pushes that the owner approves', content: base64(text.encode(content)), ...(before ? { sha: old.body.sha } : {}) });
     if (put.status === 409 || (put.status === 422 && /rule|protect/i.test(put.body?.message ?? ''))) throw new Stop('protected');

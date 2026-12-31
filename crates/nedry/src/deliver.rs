@@ -29,6 +29,8 @@ const MAX_ANSWER: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// GitHub gives a machine in seconds, except on a bad day.
 const PATIENCE: Duration = Duration::from_secs(240);
+/// For the workflows of a pull request to appear. A repository may have none.
+const CHECKS: Duration = Duration::from_secs(12);
 const WORKFLOW: &str = "actions/workflows/nedry.yml";
 
 /// The first line of the input. The pack comes after it.
@@ -157,11 +159,34 @@ impl GitHub {
         let open = self.call(&mut slot, "GET", &path, &Value::Null)?;
         let open = open.as_array().and_then(|all| all.first()).map(|p| text(p, "html_url").to_owned());
         if let Some(address) = open {
+            if let Some(new) = &push.new {
+                self.start_checks(&mut slot, new.as_str());
+            }
             return Ok(plain(&address));
         }
         let title = push.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty()).unwrap_or(branch);
         let body = json!({ "title": title, "head": branch, "base": main, "body": push.reason });
         self.call(&mut slot, "POST", "/pulls", &body).map(|made| plain(text(&made, "html_url")))
+    }
+
+    /// GitHub makes the workflows of a pull request wait for somebody when a workflow, here the gate, brought the new commits.
+    /// The person approved this push already. If it does not work, that button is still there.
+    fn start_checks(&self, slot: &mut Option<Connection>, new: &str) {
+        let waiting = format!("/actions/runs?event=pull_request&status=action_required&head_sha={new}");
+        let start = Instant::now();
+        while start.elapsed() < CHECKS {
+            let said = self.call(slot, "GET", &waiting, &Value::Null).unwrap_or_default();
+            let runs = said.get("workflow_runs").and_then(Value::as_array).cloned().unwrap_or_default();
+            let ids: Vec<_> = runs.iter().filter_map(|r| r.get("id").and_then(Value::as_u64)).collect();
+            for id in &ids {
+                let _ = self.call(slot, "POST", &format!("/actions/runs/{id}/approve"), &Value::Null);
+            }
+            // They appear together, some seconds after the push.
+            if !ids.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     /// The parts that were made, in order, and whether they are all of them.

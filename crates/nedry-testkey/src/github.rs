@@ -79,7 +79,7 @@ impl Api {
         sh(&format!(
             "mkdir -p {d}/bin {d}/parts; openssl genrsa -traditional -out {d}/app.pem 2048 2>/dev/null
          printf '[safe]\\n\\tdirectory = *\\n' > {d}/.gitconfig
-         printf '#!/bin/sh\\nexec cat \"$PARTS/${{2##*/}}\"\\n' > {d}/bin/gh; chmod +x {d}/bin/gh"
+         printf '#!/bin/sh\\ncase $2 in */dispatches) exec cat >>\"$HOME/told\" ;; esac\\nexec cat \"$PARTS/${{2##*/}}\"\\n' > {d}/bin/gh; chmod +x {d}/bin/gh"
         ));
         let cert = rcgen::generate_simple_self_signed(vec![name.into()]).unwrap();
         let (ca, key) = (cert.cert.pem(), cert.signing_key.serialize_pem());
@@ -164,6 +164,12 @@ impl Api {
                             ("GET", p) if p.starts_with(&format!("{repo}/actions/workflows/nedry.yml/runs?")) => {
                                 (200, json!({ "workflow_runs": *runs.lock().unwrap() }))
                             }
+                            ("GET", p)
+                                if p.starts_with(&format!("{repo}/actions/runs?event=pull_request&status=action_required&")) =>
+                            {
+                                (200, json!({ "workflow_runs": [{ "id": 31 }] }))
+                            }
+                            ("POST", p) if p == format!("{repo}/actions/runs/31/approve") => (201, json!({})),
                             _ => (404, json!({ "message": "Not Found" })),
                         };
                         let text = if said.is_null() { String::new() } else { said.to_string() };

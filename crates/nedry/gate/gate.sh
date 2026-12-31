@@ -73,3 +73,8 @@ lease=$old
 [ "$old" != none ] || lease=
 git push -q --force-with-lease="$to:$lease" origin "$from:$to" || no "GitHub refused it: $branch moved, or it changes a workflow"
 echo "nedry: $branch is at $new"
+
+# GitHub starts nothing by itself after a push made here. A workflow of the main branch can ask to be told, with
+# `on: {repository_dispatch: {types: [nedry-push]}}`. It is told after the push, which stays if this fails.
+[ "$new" = none ] || jq -nc --arg ref "$to" --arg sha "$new" '{event_type: "nedry-push", client_payload: {$ref, $sha}}' |
+  gh api "repos/$REPO/dispatches" --input - >/dev/null || echo "::warning::nedry: the other workflows were not told"

@@ -207,6 +207,14 @@ nedry push --reason "It is merged" origin --delete bot/login
 
 No host has a key that can write. A workflow in the repository does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request.
 
+GitHub does not start `on: push` after those pushes. The tests of a pull request run as always if every push to it has `--pr`. For anything else, such as a release when there is a new tag, add this to that workflow and take the branch or the tag from `github.event.client_payload.ref`:
+
+```yaml
+on:
+  repository_dispatch:
+    types: [nedry-push]
+```
+
 To set it up, once:
 
 1. **Serve the page that gives access** on an HTTPS address only for it: not the one of the hub, not a host that has Nedry, and not a site that others can change. A static host is enough. Whoever can change that page can write to your repositories the next time that you approve one.

@@ -449,6 +449,11 @@ The gate takes an approval up to 5 minutes after its end: the host checked the t
 
 The tests run the real workflow behind a pretend API of GitHub (`crates/nedry-e2e/tests/git.rs`).
 
+**The other workflows.** GitHub starts nothing after a push that a workflow made, so `on: push` never sees these. Tried with the real GitHub on 2026-12-31:
+
+- *A pull request.* Its workflows run when `nedry push --pr` opens it. After the next pushes GitHub makes them wait for a button, and `nedry push --pr` presses it: the person approved that push already. Without `--pr`, the button is there for somebody.
+- *Tests of a branch without a pull request, or the release of a tag.* The gate tells the workflows of the main branch, after the push, and one that wants to know says so: `on: {repository_dispatch: {types: [nedry-push]}}`, with the branch or tag in `github.event.client_payload.ref` and the commit in `.sha`. It is not automatic, because one that deploys has to decide that by itself.
+
 **The pull request.** `nedry push --pr` asks for it, and it is part of what is signed: without that, none is opened, and the token of that push cannot open one. The title is the subject of the last commit and the text is the reason, both on the page of the approval. If that branch has one open already, its address comes back and nothing else happens. If the push works and the pull request does not, the requester is told exactly that.
 
 Not tried yet: the weak app at GitHub, and a real passkey.
@@ -462,8 +467,8 @@ Not tried yet: the weak app at GitHub, and a real passkey.
 
 **Who the page believes.** The strong credential can write to `main`, so what the page puts there cannot depend on the hub nor on one host:
 
-- *A hub that was broken into* could change the public key, to read the repository, or the workflow. So the host signs the exact bytes (ES256 and ML-DSA-65, with a key of its own, `access-key`). The page learns which key it is from the link of `sudo nedry approver access NAME`, which goes from the terminal to the phone without the hub, and keeps it inside of what the passkey encrypts, where the hub cannot change it. **Built on the host.**
-- *A host that was broken into* could sign a request with a workflow of its own. So the page does not use that text as it comes: it makes the workflow from its own copy of the gate, with the branches that it shows and the passkeys of the hub that it learned at the start, and stops if the result is not the same. **Built** (`web/access/gate.js`): it takes from the host only the rules, and checks that their passkeys are the ones it knows. The rules that another host with the same hub put there stay.
+- *A hub that was broken into* could change the public key, to read the repository, or the workflow. So the host signs the exact bytes (ES256 and ML-DSA-65, with a key of its own, `access-key`). The page learns which key it is, and the passkeys of everybody who approves on that host, from the link of `sudo nedry approver access NAME` (after adding somebody, again with `--another`), which goes from the terminal to the phone without the hub, and keeps it inside of what the passkey encrypts, where the hub cannot change it. **Built on the host.**
+- *A host that was broken into* could sign a request with a workflow of its own. So the page does not use that text as it comes: it makes the workflow from its own copy of the gate, with the branches that it shows and the passkeys of the hub that it learned at the start, and stops if the result is not the same. **Built** (`web/access/gate.js`): it takes from the host only the rules, and checks that their passkeys are the ones it knows. The rules that another host with the same hub put there stay, if this page knows that host too: their passkeys came from its terminal.
 
 What is left for a host that was broken into is to ask for what the person sees: that repository, for that requester, with those branches.
 
