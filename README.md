@@ -192,7 +192,7 @@ sudo nedry policy check my-host  # what each requester would gain and lose
 sudo nedry policy set my-host    # the same, asks, and changes it without a restart
 ```
 
-**To let a requester use private repositories of GitHub** (0.6.0) without giving it a key: it reads without asking, and each push waits for your approval. Add the rules to its policy, and make one key for each thing:
+**To let a requester use private repositories of GitHub** (0.7.0) without giving it a key: it reads without asking, and each push waits for your approval. Add the rules to its policy, and make one key for each thing:
 
 ```yaml
   - id: bot-read

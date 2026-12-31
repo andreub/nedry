@@ -26,7 +26,7 @@ A clearer page for the phone, for the list with its history and for one request:
 
 **Done when** the owner approves a real request with it, on their servers. The update from the phone is used for the first time to install it.
 
-## Later: 0.6.0
+## Later: 0.7.0
 
 GitHub without credentials in the hands of the requesters (phase 4):
 

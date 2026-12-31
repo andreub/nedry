@@ -1,4 +1,4 @@
-# What is new in 0.6, step by step. demo.sh reads this file: demo/demo.sh tour 0.6
+# What is new in 0.7, step by step. demo.sh reads this file: demo/demo.sh tour 0.7
 # shellcheck shell=sh disable=SC2154,SC2016 # $name comes from demo.sh; the rest is for the shell inside
 step() { say "$*"; }
 enter() { printf '\n%s ' "${1:-Press Enter to go on.}"; read -r answer || answer=; }
