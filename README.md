@@ -242,7 +242,7 @@ A host whose policy has no such rule is left out. A newer version cancels the re
 policy_folder: {path: /srv/config/nedry, after_minutes: 60}
 ```
 
-It only compares `policy.yaml` and `requesters.yaml`: it never applies them. If they are different for an hour, the phone gets a notification and the settings of the hub say it. `sudo nedry status` says which file it is.
+It only compares `policy.yaml` and `requesters.yaml`: it never applies them. If they are different for an hour, the phone gets a notification. It opens the page of that host, with the lines that are different. With `policy: signed`, you can also load the one of the folder there and sign it. The hub gets what the folder has only if it is a valid policy; otherwise, `sudo nedry status` says what is wrong.
 
 To teach an AI agent how to ask for approval, run this as the agent's user, not as root:
 

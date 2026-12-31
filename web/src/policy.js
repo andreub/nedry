@@ -42,12 +42,45 @@ export async function policyRequestPage(app, data) {
   start();
 }
 
-export function policyPage(app, { host, signed, versions }) {
+/** The lines that only one of two texts has, in order, as [which, line]: '-' for the first one, '+' for the second one. */
+export function lines(first, second) {
+  const a = first.split('\n'), b = second.split('\n');
+  let start = 0, end = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const x = a.slice(start, a.length - end), y = b.slice(start, b.length - end);
+  // The longest common part, from the end. It is small: both texts have a limit of 16 KB.
+  const longest = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1));
+  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) longest[i][j] = x[i] === y[j] ? longest[i + 1][j + 1] + 1 : Math.max(longest[i + 1][j], longest[i][j + 1]);
+  const found = [];
+  let i = 0, j = 0;
+  while (i < x.length || j < y.length) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { i++; j++; }
+    else if (j >= y.length || (i < x.length && longest[i + 1][j] >= longest[i][j + 1])) found.push(['-', x[i++]]);
+    else found.push(['+', y[j++]]);
+  }
+  return found;
+}
+
+/** What is not the same in the folder where the files come from. */
+function difference(now, folder, use) {
+  const named = (place) => { place.id = 'differs'; return place; };
+  if (!folder) return named(section(T.differs, small(T.differsNoText), el('code', { class: 'command' }, 'sudo nedry status')));
+  const files = [['policy.yaml', now.policy, folder.policy], ['requesters.yaml', now.requesters, folder.requesters]].filter(([, a, b]) => a !== b);
+  const shown = files.map(([file, a, b]) => {
+    const found = lines(a, b);
+    return el('div', { class: 'diff', 'data-file': file }, el('b', {}, file), ...(found.length ? found.map(([which, line]) => el('div', { class: which === '-' ? 'here' : 'there' }, el('span', {}, which === '-' ? '\u2212' : '+'), el('code', {}, ...(line ? safe(line) : [T.emptyLine])))) : [small(T.onlyEnds)]));
+  });
+  return named(section(T.differs, small(T.differsWhat), el('p', { class: 'legend' }, el('span', { class: 'here' }, `\u2212 ${T.onlyHere}`), el('span', { class: 'there' }, `+ ${T.onlyThere}`)), ...shown,
+    ...(use ? [el('button', { class: 'plain', type: 'button', id: 'folder', onclick: use }, T.useFolder)] : [small(T.differsFile)])));
+}
+
+export function policyPage(app, { host, signed, differs, folder, versions }) {
   document.title = `Nedry: ${host}`;
   const heading = bar(title(T.policyOf(host))), now = versions[0];
   if (!now) return app.replaceChildren(heading, section(T.policy, small(T.noPolicy)));
   if (!signed) {
-    return app.replaceChildren(heading, section(T.policy, small(T.policyFile)),
+    return app.replaceChildren(heading, ...(differs ? [difference(now, folder)] : []), section(T.policy, small(T.policyFile)),
       ...[['policy.yaml', now.policy], ['requesters.yaml', now.requesters]].filter(([, text]) => text).map(([file, text]) => card('file', el('p', { class: 'cmd' }, el('b', {}, file)), el('pre', {}, ...safe(text, '\n')))));
   }
   // Only on this device, until the host has it.
@@ -88,7 +121,8 @@ export function policyPage(app, { host, signed, versions }) {
   };
   const when = (at) => new Date(at * 1000).toLocaleString(spanish ? 'es' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
   const before = versions.slice(1).map((v) => el('button', { class: 'no plain', type: 'button', onclick: () => { load(v); scrollTo(0, 0); } }, when(v.at)));
-  app.replaceChildren(heading, section('policy.yaml', small(T.policyWhat), policy), requestersSection,
+  const use = () => { load(folder); propose.scrollIntoView({ block: 'center' }); propose.focus({ preventScroll: true }); };
+  app.replaceChildren(heading, ...(differs ? [difference(now, folder, use)] : []), section('policy.yaml', small(T.policyWhat), policy), requestersSection,
     small(T.proposeMeans), el('div', { class: 'actions' }, propose, discard), status,
     ...(before.length ? [section(T.earlier, small(T.earlierWhat), ...before)] : []));
   requestersSection.hidden = !seen;

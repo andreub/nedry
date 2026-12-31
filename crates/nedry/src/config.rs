@@ -187,11 +187,19 @@ fn requesters_file(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// The policy of a folder that is not the one in use.
+pub struct Other {
+    /// The files that are different.
+    pub names: Vec<&'static str>,
+    /// What the folder has for both.
+    pub texts: Vec<Vec<u8>>,
+}
+
 /// What is different from the folder of the policy, or why it cannot be compared. Anybody may write in that folder, so it
 /// only says that they are not equal, and it does not wait for something that is not a file.
-pub fn differs_from(folder: &Path, dir: &Path) -> Result<Vec<&'static str>, String> {
+pub fn differs_from(folder: &Path, dir: &Path) -> Result<Option<Other>, String> {
     let (policy, requesters) = policy_texts(dir)?;
-    let mut found = Vec::new();
+    let (mut names, mut texts) = (Vec::new(), Vec::new());
     for (name, here) in [("policy.yaml", policy), ("requesters.yaml", requesters)] {
         let path = folder.join(name);
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
@@ -207,10 +215,11 @@ pub fn differs_from(folder: &Path, dir: &Path) -> Result<Vec<&'static str>, Stri
             }
         };
         if there != here.as_bytes() {
-            found.push(name);
+            names.push(name);
         }
+        texts.push(there);
     }
-    Ok(found)
+    Ok((!names.is_empty()).then_some(Other { names, texts }))
 }
 
 const NEXT_POLICY: &str = "policy.next";

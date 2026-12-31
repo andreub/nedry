@@ -84,7 +84,7 @@ echo "In a real host that folder is your repository. Here the notification comes
 in_a sh -c 'echo "policy_folder: {path: /srv/config, after_minutes: 0}" > /etc/nedry/more.yaml; echo "# a change that nobody installed" >> /srv/config/policy.yaml'
 docker restart nedry-demo-host-a >/dev/null
 ready host-a
-echo "Open the notification, and then the settings: https://$name/settings"
+echo "Open the notification: it goes to host-a and shows the line that is different. The same page: https://$name/policy/host-a"
 until in_a nedry status 2>/dev/null | grep NOTE; do sleep 0.5; done
 enter
 

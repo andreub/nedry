@@ -58,7 +58,9 @@ function newsText([one, ...more]) {
   if (more.length) return es ? [`${more.length + 1} cambios`, 'En los servidores o las passkeys. Ábrelo para verlos.'] : [`${more.length + 1} changes`, 'In the hosts or passkeys. Open it to see them.'];
   const time = new Date(one.at * 1000).toLocaleTimeString(es ? 'es' : 'en', { timeStyle: 'short' });
   const where = one.from ? (es ? `Desde ${one.from}` : `From ${one.from}`) : (es ? 'En el propio hub' : 'On the hub itself');
-  return [`${one.name}${WHAT[one.what] ?? `: ${one.what}`}`, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
+  const title = `${one.name}${WHAT[one.what] ?? `: ${one.what}`}`;
+  if (one.what === 'policy-differs') return [title, es ? 'Ábrelo para ver qué es distinto.' : 'Open it to see what is different.'];
+  return [title, `${where}, ${time}. ${es ? '¿No has sido tú? Míralo ya.' : 'Was it not you? Check it now.'}`];
 }
 function pendingText(hosts) {
   if (!hosts.length) return es ? ['No hay nada pendiente', 'Los avisos funcionan.'] : ['Nothing is waiting', 'Notifications work.'];
@@ -66,7 +68,9 @@ function pendingText(hosts) {
   return es ? [`${hosts[0]} pide permiso`, 'Espera tu respuesta.'] : [`${hosts[0]} asks for permission`, 'It is waiting for your answer.'];
 }
 const HANDLED = es ? ['Ya gestionada', 'No queda nada pendiente.'] : ['Already handled', 'Nothing is waiting any more.'];
-const show = (tag, [title, body], renotify, silent = false) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify, silent });
+const show = (tag, [title, body], renotify, silent = false, to) => self.registration.showNotification(title, { body, icon: '/icon.png', tag, renotify, silent, data: { to } });
+/** The page that explains it, if there is only one thing to explain. */
+const about = ([one, ...more]) => (!more.length && one.what === 'policy-differs' ? `/policy/${encodeURIComponent(one.name)}` : '/');
 /** Not every phone replaces a notification with the same tag, so the old one is closed first. */
 async function close(tag, title) {
   for (const old of await self.registration.getNotifications({ tag })) if (!title || old.title === title) old.close();
@@ -82,7 +86,7 @@ async function notify() {
     await joins.done();
     if (news.length) {
       if (!joins.all.length) await close('join');
-      await show('news', newsText(news), true);
+      await show('news', newsText(news), true, false, about(news));
     }
     if (!news.length || !await lost('news', newsText(news), news[0]).catch(() => false)) await done();
     const other = news.length || joins.fresh.length || quiet;
@@ -126,7 +130,7 @@ self.addEventListener('message', (e) => { if (e.data === 'tidy') e.waitUntil(inT
 // The notification does not know which request it is about, so the home page decides: /?next opens the only one waiting.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const to = e.notification.tag === 'pending' ? '/?next' : '/';
+  const to = e.notification.tag === 'pending' ? '/?next' : e.notification.data?.to ?? '/';
   e.waitUntil((async () => {
     const [open] = await self.clients.matchAll({ type: 'window' });
     if (!open) return self.clients.openWindow(to);

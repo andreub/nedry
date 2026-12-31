@@ -155,6 +155,8 @@ const operations = {
   },
   // Delivers a push to the worker, like the browser does, and says which notifications it shows. With `keep`, the ones from
   // before stay, and it waits until something changes.
+  /** Where each notification leads. */
+  leads: async () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => `${n.tag}: ${n.data?.to ?? 'nowhere'}`).sort()),
   ring: async ({ keep }) => {
     await browser.defaultBrowserContext().overridePermissions(new URL(page.url()).origin, ['notifications']);
     const worker = await page.createCDPSession();

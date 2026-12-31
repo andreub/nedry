@@ -651,6 +651,16 @@ pub struct ActivePolicy {
     /// For a while already, it is not the one of the folder where its files come from. Only for a hub that knows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differs: bool,
+    /// The one of that folder, if it is a valid policy. Anything else that is there stays on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderPolicy {
+    pub policy: String,
+    pub requesters: String,
 }
 
 /// Why a host did not make a request from a proposal.

@@ -213,8 +213,18 @@ fn a_policy_that_is_not_the_one_of_its_folder_is_told_once() {
     assert!(calls[0].0.starts_with("POST /sub ") && calls[0].0.contains("TTL: 86400\r\n"));
     let page = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
     assert_eq!(page.matches(r#""what":"policy-differs","name":"host-a""#).count(), 1);
-    // The usual hour has not passed on the other one, and the hub never gets what the folder has.
-    assert!(!shown("host-b") && !page.contains("secret: 1"));
+    // The usual hour has not passed on the other one. What is not a policy may be any file, so it never leaves the host.
+    let policy = || String::from_utf8(w.call(None, "GET", "/policy/host-a", b"").1).unwrap();
+    assert!(!shown("host-b") && policy().contains(r#""differs":true,"folder":null"#), "{}", policy());
+    let kept = std::fs::read_to_string(w.dir.join("data/policies.json")).unwrap();
+    for (place, text) in [("the list", page), ("the policy", policy()), ("the disk of the hub", kept)] {
+        let found = text.split_once("secret: 1").map(|(_, after)| after.chars().take(80).collect::<String>());
+        assert_eq!(found, None, "{place}");
+    }
+    // A real one is shown.
+    let other = POLICY.replace("bot-any", "bot-other");
+    std::fs::write(w.dir.join("folder-host-a/policy.yaml"), &other).unwrap();
+    soon("the phone cannot see it", || policy().contains(r#""folder":{"policy":"#) && policy().contains("bot-other"));
 
     // Something that is not a file does not stop the host. After the next heartbeats, it was told once.
     let file = w.dir.join("folder-host-a/policy.yaml");
@@ -226,6 +236,7 @@ fn a_policy_that_is_not_the_one_of_its_folder_is_told_once() {
     std::fs::remove_file(&file).unwrap();
     std::fs::copy(w.dir.join("host-a/policy.yaml"), &file).unwrap();
     soon("the hub still says it", || !shown("host-a"));
+    assert!(policy().contains(r#""differs":false,"folder":null"#) && !policy().contains("bot-other"));
     assert!(!status("host-a").contains("NOTE"));
 }
 

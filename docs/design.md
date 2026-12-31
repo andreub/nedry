@@ -1146,7 +1146,7 @@ The hub and the hosts are updated one by one, so for a while they have different
 
 Rejected: a signature for all the hosts at once (each host only trusts what it made itself), installing without asking, and Watchtower, which has no way back.
 
-**The policy and its folder.** The files usually come from a repository, and nothing said when they stopped being the same. With `policy_folder` in `nedryd.yaml`, the host compares them with every heartbeat and tells the hub after `after_minutes`. It never applies them: whoever can write in that folder would then be root. The hub only learns that they are different, not what the folder has.
+**The policy and its folder.** The files usually come from a repository, and nothing said when they stopped being the same. With `policy_folder` in `nedryd.yaml`, the host compares them with every heartbeat and tells the hub after `after_minutes`. It never applies them: whoever can write in that folder would then be root. The hub also gets what the folder has, so that the phone can show the differences, but only if it is a valid policy: a wrong path must not send another file to the phone. Otherwise it only learns that they are different, and `sudo nedry status` on the host says more. The notification opens the page of that host. If the host takes signed policies, that page can load the one of the folder and propose it, and the usual signature decides.
 
 Update the hub first, and then the hosts. `nedry version` prints the numbers, `nedry status` says how the link is, and the settings and `nedry-hub host list` show the version of each host.
 

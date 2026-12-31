@@ -9,7 +9,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 - **Nedry asks on the phone for its own updates.** One host looks once a day for a new version and asks for the hub, then for each host. A newer version takes the place of the one that waits, and one that you deny is not asked for again. It is off until you turn it on ([README](README.md#install-on-a-host)).
 - **A rule can allow updates and nothing else**: `can: updates`.
 - **A rule can wait longer than 5 minutes** for an answer: `wait_hours`, up to 24.
-- **A notification when the policy of a host is not the one of your repository**, with `policy_folder` in `nedryd.yaml`.
+- **A notification when the policy of a host is not the one of your repository**, with `policy_folder` in `nedryd.yaml`. It opens the page of that host, which shows the lines that are different.
 - `nedry status --hosts` says the version of the hub and of every host, for root and for whoever may ask for updates.
 - The images also have the tag `latest`, for new installations. An update still asks for an exact version.
 

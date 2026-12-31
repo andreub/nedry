@@ -533,6 +533,76 @@ fn a_notification_says_who_came_in() {
     assert_eq!(ring(&mut b), json!(["news: my-phone: passkey created | From my-phone, TIME. Was it not you? Check it now."]));
 }
 
+/// The notification leads to the page of that host, which says what is different and can take it.
+#[test]
+#[ignore = "needs the browser image"]
+fn a_policy_that_is_not_the_one_of_its_folder_is_explained() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    w.sign_policies("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(w.dir.join("host-a")).output().unwrap().status.success());
+    let folder = w.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    for file in ["policy.yaml", "requesters.yaml"] {
+        std::fs::copy(w.dir.join("host-a").join(file), folder.join(file)).unwrap();
+    }
+    let line = format!("policy_folder: {{path: {}, after_minutes: 0}}\n", folder.display());
+    w.restart_with("host-a", "nedryd.yaml", |t| t + &line);
+    w.connected();
+    let port = w.push.as_ref().unwrap().port;
+    // Another device: the pretend passkey of a test browser does not get along with pretend notifications.
+    let mut other_device = Browser::new(&w, "es-ES", true);
+    other_device.act(json!({ "op": "pretendPush", "endpoint": format!("https://localhost:{port}/sub") }));
+    other_device.open("/settings");
+    other_device.click("#push");
+    other_device.act(json!({ "op": "text", "at": "#push[aria-checked=true]" }));
+    other_device.act(json!({ "op": "ring" }));
+
+    let other = POLICY.replace(", www-data", "") + "# <b>last</b>\n";
+    std::fs::write(folder.join("policy.yaml"), &other).unwrap();
+    w.push.as_ref().unwrap().wait(1);
+    let told = "news: host-a: the policy is not the one of its folder | Open it to see what is different.";
+    assert_eq!(other_device.act(json!({ "op": "ring" })), json!([told]));
+    assert_eq!(other_device.act(json!({ "op": "leads" })), json!(["news: /policy/host-a"]));
+    // The history and the settings lead there too.
+    b.open("/");
+    assert_eq!(b.act(json!({ "op": "attribute", "at": "a.item.event", "name": "href" })), json!("/policy/host-a"));
+    b.open("/settings");
+    assert!(b.text(".host[data-name=host-a]").contains("Ver qué es distinto"));
+    b.click(".host[data-name=host-a] a.button");
+
+    let text = b.text("#differs");
+    for part in ["solo en el servidor", "solo en la carpeta", "policy.yaml", "run_as: [root, www-data]", "# <b>last</b>"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("requesters.yaml") && !text.contains("version: 1"), "only what is different: {text}");
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#differs .diff .here" })), json!(1));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "#differs .diff .there" })), json!(2));
+    b.shot("P6-folder");
+    b.click("#folder");
+    assert_eq!(b.act(json!({ "op": "value", "at": "#policy" })), json!(other));
+    b.click("#propose");
+    b.act(json!({ "op": "has", "at": ".losses", "text": "www-data" }));
+    b.act(json!({ "op": "tap", "at": ".actions button.go" }));
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), other);
+    soon("it still says that it is different", || {
+        b.open("/policy/host-a");
+        b.act(json!({ "op": "elements", "at": "#differs" })) == json!(0)
+    });
+    // What is not a policy is not shown.
+    std::fs::write(folder.join("policy.yaml"), "secret: 1\n").unwrap();
+    soon("it does not say that it is different", || {
+        b.open("/policy/host-a");
+        b.act(json!({ "op": "elements", "at": "#differs" })) == json!(1)
+    });
+    let text = b.text("#differs");
+    assert!(text.contains("no es una política válida") && !text.contains("secret"), "{text}");
+    b.no_problems();
+}
+
 /// Everything about passkeys, with one that already exists and a second host.
 #[test]
 #[ignore = "needs the browser image"]

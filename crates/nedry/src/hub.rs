@@ -266,16 +266,19 @@ impl Hub {
         Ok(post(&self.client, &self.sending, path, &[], &body)? == 200)
     }
 
-    /// If the policy has not been the one of its folder for long enough to tell the phone. An older hub does not know it.
-    fn differs(&self, daemon: &Daemon) -> bool {
-        let Some(folder) = &daemon.config.policy_folder else { return false };
+    /// Adds to the policy the one of its folder, if they have been different for long enough to tell the phone. An older hub
+    /// does not know it.
+    fn compare(&self, daemon: &Daemon, policy: &mut ActivePolicy) {
+        let Some(folder) = &daemon.config.policy_folder else { return };
         let mut since = lock(&self.differs);
-        if signed::folder_note(&daemon.dir, &daemon.config).is_none() {
+        let Some((_, other)) = signed::folder(&daemon.dir, &daemon.config) else {
             *since = None;
-            return false;
-        }
+            return;
+        };
         let long = Duration::from_secs(folder.after_minutes.saturating_mul(60));
-        since.get_or_insert_with(Instant::now).elapsed() >= long && lock(&self.link).protocol >= PROTOCOL_LONG
+        if since.get_or_insert_with(Instant::now).elapsed() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
+            (policy.differs, policy.folder) = (true, other);
+        }
     }
 
     /// Whether the hub knows the policy of now.
@@ -283,7 +286,7 @@ impl Hub {
         let mut told = lock(&self.policy);
         let mut policy = signed::active(&daemon.dir, daemon.config.policy);
         if let Some(policy) = &mut policy {
-            policy.differs = self.differs(daemon);
+            self.compare(daemon, policy);
         }
         if policy.is_some() && *told != policy {
             if !self.takes("/api/v1/policies/active", &policy)? {

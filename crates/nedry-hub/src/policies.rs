@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path as FromPath, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{ActivePolicy, HubMessage, MAX_POLICY_BYTES, PolicyChange, PolicyRefused, random_id};
+use nedry_core::{ActivePolicy, FolderPolicy, HubMessage, MAX_POLICY_BYTES, PolicyChange, PolicyRefused, random_id};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -41,6 +41,9 @@ struct Known {
     signed: bool,
     #[serde(default)]
     differs: bool,
+    /// The one of its folder, if it differs and is a policy.
+    #[serde(default)]
+    folder: Option<FolderPolicy>,
     /// The newest is the first, and the one that the host has now.
     versions: Vec<Version>,
 }
@@ -82,6 +85,7 @@ impl Policies {
             known.signed = now.signed;
             let before = std::mem::replace(&mut known.differs, now.differs);
             news = now.differs && !before;
+            known.folder = now.folder;
             if known.versions.first().is_some_and(|v| (&v.policy, &v.requesters) == (&now.policy, &now.requesters)) {
                 return;
             }
@@ -217,10 +221,7 @@ pub async fn propose(
 
 /// Where the policy of a host is seen and changed.
 pub async fn page(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>, FromPath(host): FromPath<String>) -> Response {
-    let known = lock(&hub.policies.all).get(&host).cloned();
-    let screen = match known {
-        Some(Known { signed, versions, .. }) => Screen::Policy { host, signed, versions: serde_json::json!(versions) },
-        None => Screen::Policy { host, signed: false, versions: serde_json::json!([]) },
-    };
+    let Known { signed, differs, folder, versions } = lock(&hub.policies.all).get(&host).cloned().unwrap_or_default();
+    let screen = Screen::Policy { host, signed, differs, folder, versions: serde_json::json!(versions) };
     hub.for_viewers(peer, screen).await
 }
