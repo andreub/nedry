@@ -16,14 +16,16 @@ use crate::deliver::MAX_PACK;
 use crate::{cli, pushes};
 
 pub const USAGE: &str = "\
-nedry push [--reason TEXT] [ARGUMENTS OF GIT PUSH]
+nedry push [--reason TEXT] [--pr] [ARGUMENTS OF GIT PUSH]
 Push, make or delete one branch at GitHub, or make one tag, once a person has seen it and approved it. Examples:
   nedry push --reason 'Fixes the login' origin bot/login
+  nedry push --reason 'Fixes the login' --pr origin bot/login   # and open a pull request with that reason
   nedry push --reason 'It is merged' origin --delete bot/login
   nedry push --reason 'New version' origin v1.2.0
 After nedry git setup, a plain git push does the same, with the reason in $NEDRY_REASON.
 A tag is only for a commit that GitHub has, and nobody moves or deletes one.";
 const REASON: &str = "NEDRY_REASON";
+const PULL_REQUEST: &str = "NEDRY_PULL_REQUEST";
 
 /// What Git allows for one line.
 const MAX_LINE: usize = 65520;
@@ -50,18 +52,31 @@ fn line(from: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
 
 /// `nedry push`: Git with the helper, even if it is not set up.
 pub fn main(args: &[String]) -> i32 {
-    let (reason, rest) = match args {
-        [option, text, rest @ ..] if option == "--reason" => (Some(text), rest),
-        _ => (None, args),
-    };
-    if rest.first().is_some_and(|a| a == "--reason") {
-        eprintln!("{USAGE}");
-        return EXIT_REFUSED;
+    let (mut reason, mut pull_request, mut rest) = (None, false, args);
+    loop {
+        rest = match rest {
+            [option, text, rest @ ..] if option == "--reason" && reason.is_none() => {
+                reason = Some(text);
+                rest
+            }
+            [option, rest @ ..] if option == "--pr" && !pull_request => {
+                pull_request = true;
+                rest
+            }
+            [option, ..] if option == "--reason" || option == "--pr" => {
+                eprintln!("{USAGE}");
+                return EXIT_REFUSED;
+            }
+            _ => break,
+        };
     }
     let mut git = Command::new("git");
     git.args(["-c", "core.sshCommand=nedry git-ssh", "-c", "ssh.variant=ssh", "push"]).args(rest);
     if let Some(reason) = reason {
         git.env(REASON, reason);
+    }
+    if pull_request {
+        git.env(PULL_REQUEST, "1");
     }
     let e = git.exec();
     eprintln!("nedry: git: {e}");
@@ -220,6 +235,7 @@ fn ask(repo: &Repo, order: &Order, mut pack: File, pack_bytes: u64) -> std::resu
         new: order.new.clone(),
         pack_bytes,
         reason: std::env::var(REASON).unwrap_or_default(),
+        pull_request: std::env::var(PULL_REQUEST).is_ok_and(|v| v == "1"),
     };
     talk(&push, &mut pack).unwrap_or_else(|e| Err(e.to_string()))
 }
@@ -239,7 +255,8 @@ fn talk(push: &AskPush, pack: &mut File) -> Result<std::result::Result<(), Strin
             CliEvent::Done { exit: 0 } => return Ok(Ok(())),
             CliEvent::Done { exit } => return Ok(Err(format!("it ended with code {exit}"))),
             CliEvent::Refused { why, .. } => return Ok(Err(why)),
-            CliEvent::Notified { .. } | CliEvent::Output { .. } | CliEvent::Report { .. } => {}
+            CliEvent::Output { data, .. } => std::io::stderr().write_all(&unb64(&data).unwrap_or_default())?,
+            CliEvent::Notified { .. } | CliEvent::Report { .. } => {}
         }
     }
 }

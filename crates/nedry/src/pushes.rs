@@ -48,12 +48,15 @@ impl Daemon {
     pub fn push(&self, from: &mut BufReader<&UnixStream>, cli: &Arc<Out>, who: &Requester, ask: AskPush) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
-        let AskPush { git_push: repo, branch, old, new, pack_bytes, reason } = ask;
+        let AskPush { git_push: repo, branch, old, new, pack_bytes, reason, pull_request } = ask;
         if branch.tag().is_some() && (old.is_some() || new.is_none()) {
             return Err(refuse("a tag cannot be moved or deleted through Nedry".into()));
         }
         if new.is_none() && (old.is_none() || pack_bytes > 0) {
             return Err(refuse("there is nothing to delete".into()));
+        }
+        if pull_request && (branch.tag().is_some() || new.is_none()) {
+            return Err(refuse("a pull request is for a branch that is pushed".into()));
         }
         // Policy first: nothing is read, and GitHub is not asked, for what it does not allow.
         let policy = self.policy_for(who).map_err(refuse)?;
@@ -157,6 +160,7 @@ impl Daemon {
             pack_bytes,
             look,
             reason,
+            pull_request,
             rule: rule.rule,
             now: now(),
         };
@@ -201,7 +205,11 @@ impl Daemon {
         audit("push done", &self.config.host, who, detail(Some(exit), sent.as_ref().err().map(String::as_str)));
         self.tell(&event, if exit == 0 { EventKind::Done } else { EventKind::Failed });
         self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
-        sent.map(|()| 0).map_err(|why| (1, why))
+        if let Some(address) = sent.as_ref().ok().filter(|a| !a.is_empty()) {
+            let said = format!("nedry: the pull request: {address}\n");
+            cli.send(&CliEvent::Output { err: true, data: nedry_core::b64(said.as_bytes()) });
+        }
+        sent.map(|_| 0).map_err(|why| (1, why))
     }
 
     /// Like `decide`: with the files in force now.

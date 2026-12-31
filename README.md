@@ -217,11 +217,12 @@ sudo nedry key add bot github:example/web   # says where to register the key, wi
 sudo nedry key gate github:example/web      # the workflow for .github/workflows/nedry.yml in the main branch of that repository
 nedry git setup                             # as the user of the requester: git pull and git push work as always
 nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
+nedry push --reason "Fixes the login" --pr origin bot/login   # and opens a pull request
 nedry push --reason "It is merged" origin --delete bot/login
 nedry push --reason "New version" origin v1.2.0           # a tag, of a commit that GitHub already has
 ```
 
-No host has a key that can write. That workflow does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request. The hub starts it as a GitHub App, which needs `github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}` in `hub.yaml`, and the permissions to write actions and deployments, not contents.
+No host has a key that can write. That workflow does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request. The hub starts it as a GitHub App, which needs `github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}` in `hub.yaml`, and the permissions to write actions, deployments and pull requests, not contents.
 
 **To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
 

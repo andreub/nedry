@@ -295,7 +295,7 @@ fn a_silent_command_keeps_its_exit_code_if_the_output_closes() {
     let w = World::new();
     let mut asked = w.ask("host-a", &["--", "sh", "-c", "sleep 2; exit 7"]);
     w.approve(&asked.id);
-    becomes(&w, &asked.id, "running", 5);
+    becomes(&w, &asked.id, "running");
     settle();
     drop(asked.child.stdout.take().unwrap());
     assert_eq!(asked.child.wait().unwrap().code(), Some(7));
@@ -541,8 +541,8 @@ fn a_renewed_certificate_is_used_without_a_restart() {
     assert_eq!(asked.end().stdout, "still here\n");
 }
 
-fn becomes(w: &World, id: &str, phase: &str, limit: u64) {
-    let deadline = Instant::now() + Duration::from_secs(limit);
+fn becomes(w: &World, id: &str, phase: &str) {
+    let deadline = Instant::now() + PATIENCE;
     while w.look(id).0 != phase {
         assert!(Instant::now() < deadline, "it is {} and not {phase}", w.look(id).0);
         std::thread::sleep(Duration::from_millis(30));
@@ -576,7 +576,7 @@ fn ctrl_c_in_a_terminal_cancels_it() {
     };
     let answer = w.sign(&id);
     child.stdin.as_mut().unwrap().write_all(b"\x03").unwrap();
-    becomes(&w, &id, "cancelled", 5);
+    becomes(&w, &id, "cancelled");
     assert_eq!(w.answer(&id, &answer), 409);
     child.wait().unwrap();
     assert!(!w.dir.join("mark").exists());
@@ -591,13 +591,13 @@ fn a_restarted_host_leaves_nothing_waiting_on_the_phone() {
     let late = w.sign(&waiting.id);
     let (first, second) = (waiting.id.clone(), running.id.clone());
     w.approve(&running.id);
-    becomes(&w, &running.id, "running", 5);
+    becomes(&w, &running.id, "running");
     w.stop_host("host-a");
     assert_eq!(waiting.end().code, 123, "the terminal does not wait for ever");
     running.end();
     w.start_host("host-a");
-    becomes(&w, &first, "cancelled", 8);
-    becomes(&w, &second, "lost", 8);
+    becomes(&w, &first, "cancelled");
+    becomes(&w, &second, "lost");
     assert_eq!(w.look(&other.id).0, "pending", "the other host has nothing to do with it");
     assert_eq!(w.answer(&first, &late), 409);
     w.approve(&other.id);
@@ -627,7 +627,7 @@ fn a_request_without_a_host_expires_on_the_phone() {
     fake["expires_at"] = fake["created_at"].clone();
     let body = serde_json::to_vec(&fake).unwrap();
     assert_eq!(w.call(Some(w.token("host-b")), "POST", "/api/v1/requests", &body).0, 409);
-    becomes(&w, &id, "expired", 15);
+    becomes(&w, &id, "expired");
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(w.look(&good.id).0, "pending");
 }

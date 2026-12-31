@@ -447,7 +447,24 @@ The gate takes an approval up to 5 minutes after its end: the host checked the t
 
 The tests run the real workflow behind a pretend API of GitHub (`crates/nedry-e2e/tests/git.rs`).
 
-Not built yet: the page that sets up a repository, and opening the pull request. Not tried yet: the weak app at GitHub, and a real passkey.
+**The pull request.** `nedry push --pr` asks for it, and it is part of what is signed: without that, none is opened, and the token of that push cannot open one. The title is the subject of the last commit and the text is the reason, both on the page of the approval. If that branch has one open already, its address comes back and nothing else happens. If the push works and the pull request does not, the requester is told exactly that.
+
+Not built yet: the page that sets up a repository. Not tried yet: the weak app at GitHub, and a real passkey.
+
+**The page that gives access: proposal, not built.** One approval has to do two things, change the policy of the host and set up the repository at GitHub, so one passkey has to be good for both:
+
+1. The requester asks (`nedry access github:owner/name`, or `--new` for one that does not exist). The host makes the read key and the request: the repository, the branches, the new rule, the public key and the workflow of the gate.
+2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens.
+3. The approval signs the request, and with the same touch opens the strong credential (PRF). The page calls GitHub, and gives the signature to the host through the hub.
+4. The host checks the signature, adds the rule and answers the requester.
+
+What was checked on 2026-12-31 in the documentation of GitHub and with its API, still without an app:
+
+- A web page may call it: it accepts requests from any origin.
+- The strong credential can be the private key of the app, with which the page makes a token of an hour or less. Creating a repository takes such a token now. A token of the user is not needed, and new apps cannot have one that does not expire from January 2027.
+- There is a permission only to create repositories. The read key and the limit of the other workflows need `Administration`, which can also delete a repository: that is why this credential is never in clear on a server.
+
+The page needs an address that neither the hub nor a host serves. Proposed: GitHub Pages of the owner. Whoever can change it can already write to the repositories of that account, so it adds nobody to those who have to be trusted. The other way is to serve it from a host, and then root there could change it.
 
 ### How a push works
 

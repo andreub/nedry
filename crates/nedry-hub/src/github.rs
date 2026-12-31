@@ -98,11 +98,16 @@ impl App {
     }
 
     /// For that repository only, and only for what a push needs.
-    fn token(&self, owner: &str, name: &str) -> Result<String> {
+    fn token(&self, push: &Push) -> Result<String> {
+        let (owner, name) = (push.repo.owner(), push.repo.name());
         let proof = self.proof(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))?;
         let found = self.call(&proof, "GET", &format!("/repos/{owner}/{name}/installation"), b"")?;
         let id = found.get("id").and_then(Value::as_u64).ok_or("GitHub answered something else")?;
-        let wanted = json!({ "repositories": [name], "permissions": { "actions": "write", "deployments": "write" } });
+        let mut permissions = json!({ "actions": "write", "deployments": "write" });
+        if let (true, Some(all)) = (push.pull_request, permissions.as_object_mut()) {
+            all.insert("pull_requests".into(), "write".into());
+        }
+        let wanted = json!({ "repositories": [name], "permissions": permissions });
         let path = format!("/app/installations/{id}/access_tokens");
         let made = self.call(&proof, "POST", &path, wanted.to_string().as_bytes())?;
         made.get("token").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "GitHub answered something else".into())
@@ -132,7 +137,7 @@ pub async fn token(State(hub): Shared, ConnectInfo(peer): From, Path(id): Path<S
         (std::mem::take(&mut e.approved) && open).then_some(push)
     });
     let Some(push) = push else { return StatusCode::FORBIDDEN.into_response() };
-    let made = tokio::task::spawn_blocking(move || app.token(push.repo.owner(), push.repo.name())).await;
+    let made = tokio::task::spawn_blocking(move || app.token(&push)).await;
     match made.unwrap_or_else(|_| Err("it failed".into())) {
         Ok(token) => Json(json!({ "token": token })).into_response(),
         Err(why) => {

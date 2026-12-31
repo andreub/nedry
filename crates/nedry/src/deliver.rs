@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use nedry_core::{Assertion, Repo, unb64};
+use nedry_core::{Assertion, Push, Repo, unb64};
 use nedry_http::{Client, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -47,7 +47,10 @@ pub struct Order {
 /// `nedry gate-push API`, only for `nedryd`, which gives the certificates as a credential of the unit.
 pub fn main(args: &[String]) -> i32 {
     match ordered(args) {
-        Ok(()) => 0,
+        Ok(address) => {
+            println!("{address}");
+            0
+        }
         Err(e) => {
             eprintln!("{e}");
             1
@@ -55,7 +58,8 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-fn ordered(args: &[String]) -> Result<()> {
+/// The address of the pull request, or nothing.
+fn ordered(args: &[String]) -> Result<String> {
     let [api] = args else { return Err("only nedryd uses this".into()) };
     let secrets = std::env::var_os("CREDENTIALS_DIRECTORY").ok_or("only nedryd uses this")?;
     let ca = std::fs::read(Path::new(&secrets).join("ca")).map_err(|e| format!("the certificates: {e}"))?;
@@ -66,7 +70,13 @@ fn ordered(args: &[String]) -> Result<()> {
     if u64::try_from(pack.len()).unwrap_or(u64::MAX) > MAX_PACK {
         return Err("the push is too big".into());
     }
-    GitHub::new(api, &ca, &order.token, &order.repo)?.deliver(&order, &pack)
+    let push = unb64(&order.request).and_then(|b| serde_json::from_slice::<Push>(&b).ok()).ok_or("the request is not valid")?;
+    let github = GitHub::new(api, &ca, &order.token, &order.repo)?;
+    let main = github.deliver(&order, &pack)?;
+    if !push.pull_request {
+        return Ok(String::new());
+    }
+    github.pull_request(&push, &main).map_err(|e| format!("it is pushed, but the pull request was not opened: {e}"))
 }
 
 struct GitHub {
@@ -108,7 +118,8 @@ impl GitHub {
         }
     }
 
-    fn deliver(&self, order: &Order, pack: &[u8]) -> Result<()> {
+    /// The name of the main branch.
+    fn deliver(&self, order: &Order, pack: &[u8]) -> Result<String> {
         let again = |text: &str| unb64(text).map(|b| usual(&b)).ok_or("the answer is not valid");
         let request = again(&order.request)?;
         let answer = json!({ "client": again(&order.answer.client_data)?, "auth": again(&order.answer.authenticator_data)?,
@@ -134,7 +145,23 @@ impl GitHub {
         for id in made {
             let _ = self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null);
         }
-        done
+        done.map(|()| main.to_owned())
+    }
+
+    /// The one of that branch, if it is open already.
+    fn pull_request(&self, push: &Push, main: &str) -> Result<String> {
+        let (mut slot, branch) = (None, push.branch.as_str());
+        // A name of a branch may have signs that mean something in an address.
+        let name: String = branch.bytes().map(|b| format!("%{b:02X}")).collect();
+        let path = format!("/pulls?state=open&base={main}&head={}:{name}", push.repo.owner());
+        let open = self.call(&mut slot, "GET", &path, &Value::Null)?;
+        let open = open.as_array().and_then(|all| all.first()).map(|p| text(p, "html_url").to_owned());
+        if let Some(address) = open {
+            return Ok(plain(&address));
+        }
+        let title = push.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty()).unwrap_or(branch);
+        let body = json!({ "title": title, "head": branch, "base": main, "body": push.reason });
+        self.call(&mut slot, "POST", "/pulls", &body).map(|made| plain(text(&made, "html_url")))
     }
 
     /// The parts that were made, in order, and whether they are all of them.

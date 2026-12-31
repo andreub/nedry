@@ -361,9 +361,10 @@ fn api(dir: &Path) -> Api {
     let api =
         Api { port: listener.local_addr().unwrap().port(), ca: at.join("ca.pem").display().to_string(), seen: Arc::default() };
     let (seen, runs, dir) = (api.seen.clone(), Arc::new(Mutex::new(Vec::<Value>::new())), dir.to_owned());
+    let pulls = Arc::new(Mutex::new(Vec::<Value>::new()));
     std::thread::spawn(move || {
         for tcp in listener.incoming().flatten() {
-            let (tls, seen, runs, dir) = (tls.clone(), seen.clone(), runs.clone(), dir.clone());
+            let (tls, seen, runs, pulls, dir) = (tls.clone(), seen.clone(), runs.clone(), pulls.clone(), dir.clone());
             std::thread::spawn(move || {
                 let mut io = BufReader::new(rustls::StreamOwned::new(rustls::ServerConnection::new(tls).unwrap(), tcp));
                 loop {
@@ -392,6 +393,12 @@ fn api(dir: &Path) -> Api {
                         _ if !allowed || !head.contains("User-Agent: nedry") => (401, json!({ "message": "Bad credentials" })),
                         ("GET", p) if p == format!("{repo}/installation") => (200, json!({ "id": 5 })),
                         ("POST", "/app/installations/5/access_tokens") => (201, json!({ "token": "ghs_pretend" })),
+                        ("GET", p) if p.starts_with(&format!("{repo}/pulls?")) => (200, json!(*pulls.lock().unwrap())),
+                        ("POST", p) if p == format!("{repo}/pulls") => {
+                            let made = json!({ "html_url": "https://github.example/pull/1" });
+                            pulls.lock().unwrap().push(made.clone());
+                            (201, made)
+                        }
                         ("GET", p) if p == repo => (200, json!({ "default_branch": "main" })),
                         ("POST", p) if p == format!("{repo}/deployments") => {
                             std::fs::write(parts.join(number.to_string()), body["payload"]["data"].as_str().unwrap()).unwrap();
@@ -778,4 +785,43 @@ fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
     yes(self::asked(&w, &["origin", "--delete", "bot/x"]));
     assert_eq!(at(&w, "bot/x"), "");
     refused(&["origin", ":bot/x"], "");
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
+    let (w, _server, api) = pushing_with_api();
+    let seen = |start: &str| -> Vec<Value> {
+        api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with(start)).map(|(_, body)| body.clone()).collect()
+    };
+    let with = |args: &[&str]| Asked::wait(push(&w, args).env("NEDRY_PULL_REQUEST", "1").spawn().unwrap());
+    let yes = |asked: Asked| {
+        assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+        let ended = asked.end();
+        assert_eq!(ended.code, 0, "{}", ended.stderr);
+        ended.stderr
+    };
+    let request = |asked: &Asked| -> Value { serde_json::from_slice(&w.look(&asked.id).1).unwrap() };
+
+    // Without asking for it there is none, and the token cannot open one.
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!(request(&asked).get("pull_request"), None);
+    assert!(!yes(asked).contains("pull request"));
+    assert!(seen("POST /app/")[0]["permissions"].get("pull_requests").is_none());
+
+    commit(&w, "Another one", "another");
+    let asked = with(&["origin", "HEAD:bot/x"]);
+    assert_eq!(request(&asked)["pull_request"], true);
+    assert!(yes(asked).contains("the pull request: https://github.example/pull/1"));
+    assert_eq!(seen("POST /app/")[1]["permissions"]["pull_requests"], "write");
+    let wanted = json!({ "title": "Another one", "head": "bot/x", "base": "main", "body": "Please" });
+    assert_eq!(seen("POST /repos/example/web/pulls"), [wanted]);
+
+    // The next push of that branch finds it open.
+    commit(&w, "One more", "more");
+    assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("https://github.example/pull/1"));
+    assert_eq!(seen("POST /repos/example/web/pulls").len(), 1);
+
+    let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
+    fails(&out, "a pull request is for a branch that is pushed");
 }

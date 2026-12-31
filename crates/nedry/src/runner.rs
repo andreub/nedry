@@ -294,9 +294,10 @@ fn apart<T: serde::de::DeserializeOwned>(nedry: &Path, id: &str, args: &[&str], 
     serde_json::from_slice(&said).map_err(|_| "what is pushed could not be read".to_owned())
 }
 
-/// Gives an approved push to the gate of its repository, with a token that lasts an hour and that cannot write code.
+/// Gives an approved push to the gate of its repository, with a token that lasts an hour and that cannot write code. The
+/// address of the pull request, if it had one.
 /// `deliver::main` runs inside of the unit, and gets the same bytes that were signed.
-pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &GitHub) -> Result<(), String> {
+pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &GitHub) -> Result<String, String> {
     let (push, (request, answer)) = (job.push(), job.proof());
     let order = Order { id: push.id.clone(), repo: push.repo.clone(), token, request: b64(request), answer: answer.clone() };
     let mut line = serde_json::to_vec(&order).map_err(|e| e.to_string())?;
@@ -305,7 +306,9 @@ pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &Gi
     let mut command = external(&unit, &format!("pushes to {}", push.repo), GATE_TIME);
     command.arg(format!("--property=LoadCredential=ca:{}", github.ca));
     command.arg("--").arg(nedry).args(["gate-push", &github.api]);
-    collect(command, line.as_slice().chain(job.pack()), &mut Vec::new(), 1024, GATE_TIME)
+    let mut said = Vec::new();
+    collect(command, line.as_slice().chain(job.pack()), &mut said, 1024, GATE_TIME)?;
+    Ok(String::from_utf8_lossy(&said).trim().chars().filter(char::is_ascii_graphic).collect())
 }
 
 /// The gate has its own time to wait, which is shorter.

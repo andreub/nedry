@@ -161,6 +161,9 @@ pub struct AskPush {
     pub pack_bytes: u64,
     #[serde(default)]
     pub reason: String,
+    /// To open a pull request too.
+    #[serde(default)]
+    pub pull_request: bool,
 }
 
 /// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
@@ -585,6 +588,9 @@ pub struct Push {
     pub pack_bytes: u64,
     pub look: Look,
     pub reason: String,
+    /// After it, a pull request from that branch to the main one is opened, with the reason in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull_request: bool,
     pub rule: String,
     pub created_at: u64,
     pub expires_at: u64,
@@ -602,6 +608,7 @@ pub struct PushFacts {
     pub pack_bytes: u64,
     pub look: Look,
     pub reason: String,
+    pub pull_request: bool,
     pub rule: String,
     pub now: u64,
 }
@@ -631,6 +638,7 @@ impl PendingPush {
             pack_bytes: facts.pack_bytes,
             look: facts.look,
             reason: facts.reason,
+            pull_request: facts.pull_request,
             rule: facts.rule,
             created_at: facts.now,
             expires_at: facts.now.saturating_add(REQUEST_SECONDS),

@@ -491,6 +491,7 @@ mod tests {
                 pack_bytes: 4,
                 look,
                 reason: "why".into(),
+                pull_request: false,
                 rule: "r".into(),
                 now: 1000,
             };

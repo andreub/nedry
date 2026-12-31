@@ -25,7 +25,7 @@ export async function pushRequestPage(app, data) {
   const warnings = flags.length ? [el('section', { class: 'cell wide bad warn', 'aria-label': T.warnings }, el('ul', {}, flags.map((f) => el('li', {}, icon('warn'), el('div', {}, f)))))] : [];
   const body = panel('git', pushes(what), whoCell(r.requester.name, r.host), where, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
     cell(['page', gone ? T.lastCommit : tag ? T.tagged : T.commits(look.commits_total)], 'wide what', ...(commits.length ? [el('ol', { class: 'commits' }, commits)] : [small(T.noCommits)]), ...(more ? [small(T.andMore(more))] : []),
-      ...(look.message ? [el('p', { class: 'claim' }, ...safe(look.message, '\n'))] : []), ...(look.older_missing ? [small(T.olderMissing)] : [])), ...warnings);
+      ...(look.message ? [el('p', { class: 'claim' }, ...safe(look.message, '\n'))] : []), ...(look.older_missing ? [small(T.olderMissing)] : []), ...(r.pull_request ? [el('p', {}, T.pullRequest)] : [])), ...warnings);
   const { controls, start } = answer({ data, bytes, request: r, context: CONTEXT, phases: gone ? { ...T.pushPhases, ...T.deletePhases } : T.pushPhases, panel: body });
   const changed = fold(T.changedFiles, String(look.files_total), look.files_total <= OPEN, el('ul', { class: 'paths' }, files), ...(moreFiles ? [small(T.andMore(moreFiles))] : []));
   const fact = (name, ...is) => el('div', {}, el('dt', {}, `${name}:`), el('dd', {}, ...is));

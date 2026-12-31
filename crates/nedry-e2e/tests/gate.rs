@@ -84,6 +84,7 @@ impl Place {
                 "advances": true, "older_missing": false, "workflows": false }))
             .unwrap(),
             reason: "Corrección \"de\" <b>la</b> \\ página\t🦖\u{7f}\u{2028}".into(),
+            pull_request: false,
             rule: "push".into(),
             now: now(),
         };
