@@ -176,6 +176,60 @@ fn a_push_that_waits_for_an_iphone_survives_a_restart_of_the_hub() {
 }
 
 #[test]
+fn a_policy_that_is_not_the_one_of_its_folder_is_told_once() {
+    let mut w = world();
+    let platform_port = w.push.as_ref().unwrap().port;
+    assert_eq!(subscribe(&w, ORIGIN, &format!("https://localhost:{platform_port}/sub")), 200);
+    for (host, after) in [("host-a", ", after_minutes: 0"), ("host-b", "")] {
+        let folder = w.dir.join(format!("folder-{host}"));
+        std::fs::create_dir(&folder).unwrap();
+        for file in ["policy.yaml", "requesters.yaml"] {
+            std::fs::copy(w.dir.join(host).join(file), folder.join(file)).unwrap();
+        }
+        let line = format!("policy_folder: {{path: {}{after}}}\n", folder.display());
+        w.restart_with(host, "nedryd.yaml", |t| t + &line);
+    }
+    w.connected();
+    let status = |host: &str| {
+        let mut c = std::process::Command::new(binary("nedry"));
+        let out = c.arg("status").env("NEDRY_SOCKET", w.dir.join(format!("run-{host}/root.sock"))).output().unwrap();
+        // It is no failure: an update looks at this to know if Nedry works.
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let shown = |host: &str| {
+        let page = String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap();
+        let row = page.split_once(&format!(r#"{{"name":"{host}","#)).unwrap().1;
+        row.split_once(r#""differs":"#).unwrap().1.starts_with("true")
+    };
+    assert!(!status("host-a").contains("NOTE") && !shown("host-a"));
+
+    for host in ["host-a", "host-b"] {
+        std::fs::write(w.dir.join(format!("folder-{host}/policy.yaml")), "secret: 1\n").unwrap();
+        assert!(status(host).contains("NOTE: policy.yaml is not the one of "), "{}", status(host));
+    }
+    soon("the hub does not know it", || shown("host-a"));
+    let calls = w.push.as_ref().unwrap().wait(1);
+    assert!(calls[0].0.starts_with("POST /sub ") && calls[0].0.contains("TTL: 86400\r\n"));
+    let page = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
+    assert_eq!(page.matches(r#""what":"policy-differs","name":"host-a""#).count(), 1);
+    // The usual hour has not passed on the other one, and the hub never gets what the folder has.
+    assert!(!shown("host-b") && !page.contains("secret: 1"));
+
+    // Something that is not a file does not stop the host. After the next heartbeats, it was told once.
+    let file = w.dir.join("folder-host-a/policy.yaml");
+    std::fs::remove_file(&file).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
+    assert!(status("host-a").contains("NOTE: the policy cannot be compared with its folder"), "{}", status("host-a"));
+    std::thread::sleep(Duration::from_secs(11));
+    assert_eq!(w.push.as_ref().unwrap().calls.lock().unwrap().len(), 1);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::copy(w.dir.join("host-a/policy.yaml"), &file).unwrap();
+    soon("the hub still says it", || !shown("host-a"));
+    assert!(!status("host-a").contains("NOTE"));
+}
+
+#[test]
 fn a_push_tells_that_somebody_came_in_and_is_kept_longer() {
     let w = world();
     let platform = w.push.as_ref().unwrap();

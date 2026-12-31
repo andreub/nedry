@@ -80,7 +80,8 @@ impl Policies {
         self.change(|all| {
             let known = all.entry(host.to_owned()).or_default();
             known.signed = now.signed;
-            news = now.differs && !std::mem::replace(&mut known.differs, now.differs);
+            let before = std::mem::replace(&mut known.differs, now.differs);
+            news = now.differs && !before;
             if known.versions.first().is_some_and(|v| (&v.policy, &v.requesters) == (&now.policy, &now.requesters)) {
                 return;
             }
@@ -218,7 +219,7 @@ pub async fn propose(
 pub async fn page(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>, FromPath(host): FromPath<String>) -> Response {
     let known = lock(&hub.policies.all).get(&host).cloned();
     let screen = match known {
-        Some(Known { signed, versions }) => Screen::Policy { host, signed, versions: serde_json::json!(versions) },
+        Some(Known { signed, versions, .. }) => Screen::Policy { host, signed, versions: serde_json::json!(versions) },
         None => Screen::Policy { host, signed: false, versions: serde_json::json!([]) },
     };
     hub.for_viewers(peer, screen).await

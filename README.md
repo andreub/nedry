@@ -234,7 +234,7 @@ Then, on `host-a`: `nedry run --on my-host --reason "Update it" -- apt-get -y up
    In the policy of every other host, the hub's too, add the same rule with `from:` and the name of that host. There it needs no requester.
 3. Install it: `sudo ./nedry install --config my-host`. It needs `curl`.
 
-A newer version cancels the request of the one before and takes its place. One that you deny, or that did not work, is not asked for again. `journalctl -u nedryd-updates` says what it did, and `sudo systemctl start nedryd-updates` looks now. To turn it off: `sudo systemctl disable --now nedryd-updates.timer`.
+A host whose policy has no such rule is left out. A newer version cancels the request of the one before and takes its place. One that you deny, or that did not work, is not asked for again. `journalctl -u nedryd-updates` says what it did, and `sudo systemctl start nedryd-updates` looks now. To turn it off: `sudo systemctl disable --now nedryd-updates.timer`.
 
 **To hear when a policy is not the one of your repository** (0.6.0), add this to `/etc/nedry/nedryd.yaml` on the host, and restart `nedryd`:
 

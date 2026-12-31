@@ -31,7 +31,7 @@ fn main_pid() -> String {
     ok("systemctl show -p MainPID --value nedryd")
 }
 
-const NOTHING: &str = "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && test ! -e /usr/local/sbin/nedry-update && test ! -e /var/lib/nedry-update && ! id nedry-notify";
+const NOTHING: &str = "test ! -e /etc/nedry && test ! -e /usr/local/bin/nedry && test ! -e /etc/systemd/system/nedryd.service && test ! -e /usr/local/sbin/nedry-update && test ! -e /var/lib/nedry-update && ! id nedry-notify && ! id nedry-updates && test ! -e /etc/nedry-updates.conf && test ! -e /usr/local/bin/nedry-updates && test ! -e /var/lib/nedry-updates";
 
 #[test]
 #[ignore = "needs systemd"]
@@ -200,6 +200,49 @@ fn a_host_from_nothing_to_nothing() {
     assert_eq!(ok("nedry approver list").lines().count(), 1);
     assert!(ok("nedry approver list").contains("my-phone-2"));
     assert_eq!((main_pid(), ok("stat -c '%a %u' /etc/nedry/approvers.yaml").trim()), (pid, "600 0"));
+
+    // Looking for new versions is optional: a file turns it on, with its own user, which has to be in the policy by name.
+    ok("test ! -e /etc/systemd/system/nedryd-updates.timer && ! id nedry-updates");
+    let rule = "  - {id: updates, who: nedry-updates, can: updates, wait_hours: 24, run_as: [root], approval: required, approvers: [admin]}\n";
+    let users =
+        "requesters:\n  bot:\n    user: bot\n  reviewer:\n    user: reviewer\n  nedry-updates:\n    user: nedry-updates\n";
+    policy(&(POLICY.replacen("rules:\n", &format!("{users}rules:\n"), 1) + rule));
+    refused(&install, "nedry-updates: user not found");
+    std::fs::write(w.dir.join("mine/updates.conf"), "LOOK_AGAIN=3600\n").unwrap();
+    assert!(ok(&format!("{install} --dry-run")).contains("new:     /etc/nedry-updates.conf"));
+    ok("! id nedry-updates");
+    ok(&install);
+    soon("its socket is not there", || Path::new("/run/nedry/r/nedry-updates.sock").exists());
+    ok("systemctl is-enabled nedryd-updates.timer && systemctl is-active nedryd-updates.timer && nedry verify");
+    // Under its real unit it reaches GitHub (a pretend one), its own socket and its folder, and there is nothing to do.
+    let newest = "#!/bin/sh\necho https://github.com/andreub/nedry/releases/tag/v";
+    std::fs::write("/usr/local/sbin/curl", format!("{newest}{}\n", env!("CARGO_PKG_VERSION"))).unwrap();
+    ok("chmod 755 /usr/local/sbin/curl");
+    ok("systemctl start nedryd-updates");
+    soon("it did not end", || !sh("systemctl -q is-active nedryd-updates").0);
+    let log = ok("journalctl -u nedryd-updates --no-pager");
+    assert!(log.contains(&format!("everything has {}", env!("CARGO_PKG_VERSION"))), "{log}");
+    ok("systemctl show -p Result --value nedryd-updates | grep -qx success");
+    // A newer one: the request waits a day, and stopping the service cancels it.
+    let newer = r#"#!/bin/sh
+for url; do :; done
+case $url in
+  *token*) echo '{"token":"a"}' ;;
+  *manifests*) echo "docker-content-digest: sha256:$(printf %064d 7)" ;;
+  *) echo https://github.com/andreub/nedry/releases/tag/v99.0.0 ;;
+esac
+"#;
+    std::fs::write("/usr/local/sbin/curl", newer).unwrap();
+    ok("systemctl start nedryd-updates");
+    soon("it does not ask", || ok("nedry status").contains("nedry-updates, 23 h 59 min left"));
+    // The policies of the other two do not allow it, so they are left out.
+    let log = ok("journalctl -u nedryd-updates --no-pager");
+    assert!(log.contains("the policy of host-a does not") && log.contains("the policy of host-b does not"), "{log}");
+    ok("systemctl stop nedryd-updates && rm /usr/local/sbin/curl");
+    soon("it still waits", || ok("nedry status").contains("waiting: 0"));
+    // An update keeps it without the folder.
+    ok(&format!("{bin} install"));
+    ok("systemctl is-enabled nedryd-updates.timer");
 
     refused("echo no | nedry uninstall", "Nothing was removed");
     ok("systemctl is-active nedryd");

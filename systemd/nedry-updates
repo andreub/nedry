@@ -38,7 +38,8 @@ older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head 
 
 # WHAT NAME VERSION LINK of the first one that has an older version. One that is away is for another day.
 behind() {
-  echo "$hosts" | awk -v hub="$HUB_HOST" '
+  echo "$hosts" | awk -v hub="$HUB_HOST" -v without="$without" '
+    $1 != "hub" && index(without, " " $2 " ") { next }
     $1 == "hub" && hub != "" { print "hub", hub, $2 }
     $1 == "host" && $4 == "connected" { print }
     $1 == "this" { last = $0 }
@@ -86,6 +87,8 @@ skip() {
   say "$1. It does not ask for $new again. To change that: rm $SKIP"
 }
 
+# The hosts whose policy does not allow it: they are not updated from here.
+without=' '
 new='' lost=0
 while :; do
   before=$new
@@ -100,7 +103,10 @@ while :; do
     continue
   fi
   next=$(behind "$new")
-  if [ -z "$next" ]; then say "everything has $new"; exit 0; fi
+  if [ -z "$next" ]; then
+    if [ "$without" = ' ' ]; then say "everything has $new"; else say "everything has $new, without:$without"; fi
+    exit 0
+  fi
   read -r what name has <<N
 $next
 N
@@ -128,7 +134,12 @@ N
     200) say "there is a newer one than $new"; continue ;;
     120) skip "it was denied"; exit 0 ;;
     121) say "nobody answered. It asks again the next time"; exit 0 ;;
-    122) say "the policy of $name does not let this user ask for it"; exit 1 ;;
+    122)
+      say "the policy of $name does not let this user ask for it"
+      # The hub goes first, or nothing goes.
+      [ "$what" != hub ] || exit 1
+      without="$without$name "
+      ;;
     123)
       # nedryd or the hub started again while it waited.
       lost=$((lost + 1))
@@ -138,6 +149,7 @@ N
       ;;
     *) skip "the update of $what $name failed"; exit 1 ;;
   esac
+  [ "$code" = 0 ] || continue
   # The command ends before the new version works, and it may go back by itself.
   left=$SECONDS_TO_WORK
   until nedry status --hosts 2> /dev/null | awk -v what="$what" -v name="$name" -v new="$new" '
