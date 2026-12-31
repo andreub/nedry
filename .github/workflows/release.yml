@@ -49,14 +49,6 @@ jobs:
         with:
           subject-name: ghcr.io/andreub/nedry-host
           subject-digest: ${{ steps.publish.outputs.host }}
-      # At the end, so that a release that fails in the middle does not reach new installations.
-      - name: Latest
-        env:
-          HUB: ${{ steps.publish.outputs.hub }}
-          HOST: ${{ steps.publish.outputs.host }}
-        run: |
-          docker buildx imagetools create -t ghcr.io/andreub/nedry-hub:latest "ghcr.io/andreub/nedry-hub@$HUB"
-          docker buildx imagetools create -t ghcr.io/andreub/nedry-host:latest "ghcr.io/andreub/nedry-host@$HOST"
     outputs:
       hub: ${{ steps.publish.outputs.hub }}
       host: ${{ steps.publish.outputs.host }}
@@ -82,3 +74,28 @@ jobs:
           # shellcheck disable=SC2016 # the marks are Markdown
           printf '\n### Update from the phone\n\nFirst the hub, then each host. They need 0.4.0 or newer already.\n\n```\nnedry run --reason "Update the hub" -- nedry-hub-update %s\nnedry run --reason "Update Nedry" -- nedry-update %s\n```\n' "$v@$HUB" "$v@$HOST" >> /tmp/notes.md
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nedry ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md
+  # At the end, so that a release that fails in the middle does not reach new installations.
+  latest:
+    needs: [images, notes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Two at once would not know which one is the last.
+    concurrency:
+      group: latest
+      # Each one waits for its turn: by default, an older release could take the place of the newest one that waits.
+      queue: max
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HUB: ${{ needs.images.outputs.hub }}
+          HOST: ${{ needs.images.outputs.host }}
+        run: |
+          # An old release that runs again, or a fix for an old version, does not take the place of a newer one.
+          newest=$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | sort -V | tail -1)
+          if [ "$newest" != "$GITHUB_REF_NAME" ]; then echo "latest stays at $newest"; exit 0; fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t ghcr.io/andreub/nedry-hub:latest "ghcr.io/andreub/nedry-hub@$HUB"
+          docker buildx imagetools create -t ghcr.io/andreub/nedry-host:latest "ghcr.io/andreub/nedry-host@$HOST"
