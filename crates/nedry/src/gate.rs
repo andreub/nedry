@@ -68,6 +68,7 @@ mod tests {
         let text = made(&format!("{RULE}{OTHER}"), &keys).unwrap();
         assert!(!text.contains("@@") && !text.contains("hub.example") && !text.contains("secret/"));
         let yaml: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
+        assert_eq!(yaml["jobs"].as_object().unwrap().len(), 1);
         let push = &yaml["jobs"]["push"];
         let settings: serde_json::Value = serde_json::from_str(push["env"]["SETTINGS"].as_str().unwrap()).unwrap();
         let rule = &settings["rules"][0];
@@ -80,7 +81,7 @@ mod tests {
         let last = push["steps"].as_array().unwrap().last().unwrap()["run"].as_str().unwrap();
         assert!(last.trim_end().ends_with(GATE.trim_end()));
         // Nothing that somebody sends is written in a command.
-        for step in push["steps"].as_array().unwrap().iter().chain(yaml["jobs"]["part"]["steps"].as_array().unwrap()) {
+        for step in push["steps"].as_array().unwrap() {
             assert!(!step["run"].as_str().unwrap_or_default().contains("${{"));
         }
     }

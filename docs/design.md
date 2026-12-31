@@ -394,7 +394,7 @@ GitHub cannot give a key or a token for "every branch but `main`". So **no serve
 | Credential | Where | In clear | It can |
 |---|---|---|---|
 | Read key, one for each requester and repository | the host | yes | read that repository |
-| Weak GitHub App | the hub | yes | start workflows, open pull requests. Not write code |
+| Weak GitHub App | the hub | yes | start workflows, write deployments, open pull requests. Not write code |
 | Strong GitHub App | the hub, encrypted with a key that comes from the passkey | never on a server | set up a repository: create it, add the read key, write the gate |
 
 **Giving access is one approval.** The page of that request opens the strong credential, makes a few calls to GitHub (the read key, the gate, and read-only as the default for the tokens of the other workflows) and forgets it. That page does not come from the hub, and has a passkey of its own, so a compromised hub can neither read the credential nor change what the page does with it.
@@ -404,7 +404,7 @@ GitHub cannot give a key or a token for "every branch but `main`". So **no serve
 | Attacker has | Gets |
 |---|---|
 | Root on a host | Can read the repositories of that host, which is the price of reading without asking. Writes nothing |
-| The hub | Can stop the gate, or start other workflows that allow it by hand. The page warns about those before access is given |
+| The hub | Can stop the gate, or start other workflows that allow it by hand or that listen to deployments. The page warns about those before access is given |
 | A push that was approved by mistake | That branch. Another workflow that runs its code **and** gives itself permission to write could change `main`: the page looks for those, and shows them in red |
 | The page of the strong credential, or the phone, while access is given | Everything that the strong credential can do, until it is revoked at GitHub |
 
@@ -415,7 +415,7 @@ GitHub cannot give a key or a token for "every branch but `main`". So **no serve
 A second round used what a passkey really signs (the data of the authenticator and the client data), made by a program:
 
 - The gate accepts it, and refuses another key, a passkey that nobody unlocked, another site, another origin, a signature for another branch, another pack, and `main`.
-- A pack that does not fit in one start goes in parts of 46,000 bytes. Each part is a run that leaves a file for one day, and the last run joins them. The parts need no trust: what is signed is the digest of the whole pack. 230 KB in 6 parts arrived 27 seconds after the first call.
+- A pack of 230 KB in 6 parts arrived 27 seconds after the first call. How the parts travel changed after that: see below.
 
 A third round gave each approval an end. The signed text has the time until which it is valid, and the gate refuses one that has passed, or that is more than 15 minutes ahead. Refused: an old approval, one whose time was changed after signing, one for a whole day, and a used one sent again after its branch was deleted. Inside those minutes a used approval can still make again the branch that was approved, and nothing else.
 
@@ -427,9 +427,9 @@ A third round gave each approval an end. The signed text has the time until whic
 - The workflow around them (`crates/nedry/gate/gate.yml`). `sudo nedry key gate REPO` prints it with what the policy allows in that repository, and the passkeys that approve it. A new passkey, or another list of branches, needs a new one.
 - In a public repository everybody can read that file and the log of each run. So the file has only hashes of the address of the hub, and nothing that is sent appears in the log: not the names of the hosts, nor the reason.
 
-Tried on GitHub as it is written: a small push arrived in 19 seconds and one of 120 KB, in 3 parts, in 25. `main`, another signer and another pack were refused.
+**How a big pack gets there.** One start of a workflow takes 64 KB. The rest goes as the data of *deployments* of GitHub: 48 KB in each one, they are not code, and they start nothing unless another workflow of the repository listens to them. The gate reads them, and Nedry deletes them after that. The parts need no trust, because what is signed is the digest of the whole pack. The weak app needs permission to write deployments for it. In a public repository everybody can read them while they are there, a minute before they can read the branch. The limit is 100 parts, about 4.7 MB; a bigger push has to be split. The first idea, a run for each part, used a minute of the plan of a private repository for each 48 KB.
 
-**The size is a limit.** Each part is a run, and in a private repository GitHub counts at least a minute for each one. So a push of 120 KB takes 4 minutes of the plan, and a big one is not practical in this way. To look at: something that the weak app can write, that is not code and that does not start a run.
+Tried on GitHub as it is written: a small push arrived in 22 seconds, and one of 760 KB, in 16 parts, in 22 too, each with one run. `main`, another signer and another pack were refused.
 
 Not built yet: how a push gets there, and the page that sets up a repository.
 
