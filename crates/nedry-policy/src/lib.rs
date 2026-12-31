@@ -328,6 +328,15 @@ impl Policy {
         Some(PushRule { rule: rule.id.clone(), approvers: rule.approvers.clone() })
     }
 
+    /// Every rule of this host that lets somebody push to that repository: branches, tags and approvers.
+    pub fn push_rules(&self, repo: &Repo) -> impl Iterator<Item = (Vec<&str>, Vec<&str>, &[String])> {
+        fn texts(list: &[Branches]) -> Vec<&str> {
+            list.iter().map(|b| b.text.as_str()).collect()
+        }
+        let mine = self.rules.iter().filter(move |r| r.can == Can::GitPush && r.repos.contains(repo));
+        mine.map(|r| (texts(&r.branches), texts(&r.tags), r.approvers.as_slice()))
+    }
+
     /// Whether some rule is for `bot@host-a`, or for `bot`, here or on any other host.
     pub fn names(&self, label: &str) -> bool {
         self.rules.iter().any(|r| r.label() == label || r.who == label)

@@ -6,6 +6,7 @@ mod cli;
 mod config;
 mod daemon;
 mod far;
+mod gate;
 mod git;
 mod git_push;
 mod help;

@@ -268,7 +268,8 @@ fn the_key_that_can_write_is_another_one_and_is_never_used_to_read() {
     let dir = w.dir.join("host-a");
     let run = |args: &[&str]| {
         let out = Command::new(binary("nedry")).arg("key").args(args).arg("--config").arg(&dir).output().unwrap();
-        (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        let said = if out.status.success() { out.stdout } else { out.stderr };
+        (out.status.success(), String::from_utf8(said).unwrap())
     };
     let (repo, folder) = ("github:example/web", w.dir.join("host-a/keys/bot/github/example"));
     let (made, said) = run(&["add", "bot", repo, "--write"]);
@@ -287,6 +288,9 @@ fn the_key_that_can_write_is_another_one_and_is_never_used_to_read() {
         t + "  - id: bot-push\n    who: bot\n    can: git-push\n    repos: [\"github:example/web\"]\n    branches: [\"bot/*\"]\n    approval: required\n    approvers: [admin]\n"
     });
     assert!(!run(&["add", "bot", repo, "--write"]).1.contains("it needs a rule"));
+    let (made, gate) = run(&["gate", repo]);
+    assert!(made && gate.contains("name: nedry") && gate.contains("bot/*") && !gate.contains(NAME), "{gate}");
+    assert!(!run(&["gate", "github:example/other"]).0);
 
     assert!(run(&["remove", "bot", repo, "--write"]).0);
     assert_eq!(run(&["list"]).1, "bot\tgithub:example/web\tread\n");

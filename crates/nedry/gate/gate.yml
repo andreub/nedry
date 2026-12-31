@@ -1,0 +1,61 @@
+# Written by Nedry. It does the pushes that were approved on the phone, and nothing else: nobody has a key that can write.
+# How it works: https://github.com/andreub/nedry/blob/main/docs/design.md
+name: nedry
+run-name: nedry ${{ inputs.id }}
+on:
+  workflow_dispatch:
+    inputs:
+      id: {required: true}
+      part: {default: ''}
+      data: {default: ''}
+      parts: {default: ''}
+      request: {default: ''}
+      answer: {default: ''}
+permissions: {}
+jobs:
+  # A pack does not fit in one start. The parts need no trust: what was signed says what the whole pack has to be.
+  part:
+    if: inputs.part != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # The inputs are read from the file of the event, never written in a command, and so they are not in the log either.
+      - run: jq -j .inputs.data "$GITHUB_EVENT_PATH" | base64 -d >part
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: {name: "nedry-${{ inputs.id }}-${{ inputs.part }}", path: part, retention-days: 1}
+  push:
+    if: inputs.part == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {contents: write, actions: read}
+    env:
+      SETTINGS: '@@SETTINGS@@'
+      REPO: ${{ github.repository }}
+      MAIN: ${{ github.event.repository.default_branch }}
+      REF: ${{ github.ref }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          input() { jq -j ".inputs.$1" "$GITHUB_EVENT_PATH"; }
+          input request | base64 -d | gzip -d | head -c 1000000 >request
+          for name in client auth sig; do input answer | jq -j ".$name" | base64 -d >"$name"; done
+          id=$(input id) parts=$(input parts)
+          [[ "$id" =~ ^[A-Za-z0-9_-]{1,64}$ && "$parts" =~ ^[0-9]{1,2}$ ]]
+          : >pack
+          if [ "$parts" = 0 ]; then input data | base64 -d >pack; fi
+          for ((i = 0; i < parts; i++)); do
+            for ((n = 0; n < 45; n++)); do
+              found=$(gh api "repos/$REPO/actions/artifacts?name=nedry-$id-$i" --jq '.artifacts[0].id // empty')
+              [ -z "$found" ] || break
+              sleep 2
+            done
+            [ -n "$found" ] || { echo "::error::nedry: part $i did not arrive"; exit 1; }
+            gh api "repos/$REPO/actions/artifacts/$found/zip" >zip
+            unzip -p zip part >>pack
+          done
+      - shell: bash
+        run: |
+          export REMOTE="https://x-access-token:$GH_TOKEN@github.com/$REPO.git"
+@@GATE@@

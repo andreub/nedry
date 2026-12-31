@@ -109,7 +109,7 @@ impl Place {
         write("auth", &unb64(&answer.authenticator_data).unwrap());
         write("sig", &unb64(&answer.es256).unwrap());
         write("pack", &bad.pack.unwrap_or_else(|| if deletes { Vec::new() } else { self.pack.clone() }));
-        let settings = json!({ "origin": ORIGIN, "rp": RP, "seconds": 900, "rules": [
+        let settings = json!({ "origin_sha256": hex(&sha256(&[ORIGIN.as_bytes()])), "rp_sha256": hex(&sha256(&[RP.as_bytes()])), "seconds": 900, "rules": [
             { "branches": ["bot/*", "docs"], "keys": [pem(&self.admin)] },
             { "branches": ["guest/*"], "tags": ["v*"], "keys": [pem(&self.guest), pem(&self.admin)] },
         ]});
@@ -221,7 +221,7 @@ fn it_refuses_everything_else_and_says_why() {
         "another page",
         ok.clone(),
         forge(Forge { origin: Some("https://evil.example"), ..Forge::default() }),
-        "did not sign",
+        "on another page",
     );
     refused("another site", ok.clone(), forge(Forge { rp_id: Some("evil.example"), ..Forge::default() }), "another site");
     refused("inside of a page", ok.clone(), forge(Forge { cross_origin: true, ..Forge::default() }), "did not sign");

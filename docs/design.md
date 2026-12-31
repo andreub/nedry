@@ -421,7 +421,17 @@ A third round gave each approval an end. The signed text has the time until whic
 
 **Not tried yet**, and to do before building it: the answer of a real phone, the two real apps, that the weak one cannot write, and a new repository that is born with its gate.
 
-**Built so far:** the checks of the gate (`crates/nedry/gate/gate.sh`), with a test against a real Git server (`crates/nedry-e2e/tests/gate.rs`). It checks the same request that the phone already shows and signs for a push, so there is no second approval. Its settings have the allowed branches and tags, and the passkeys that approve each one. Not built yet: the workflow around it, how the request gets there, and the page that sets up a repository.
+**Built so far**, and not connected to a push yet:
+
+- The checks (`crates/nedry/gate/gate.sh`), with a test against a real Git server (`crates/nedry-e2e/tests/gate.rs`). They check the same request that the phone already shows and signs for a push, so there is no second approval.
+- The workflow around them (`crates/nedry/gate/gate.yml`). `sudo nedry key gate REPO` prints it with what the policy allows in that repository, and the passkeys that approve it. A new passkey, or another list of branches, needs a new one.
+- In a public repository everybody can read that file and the log of each run. So the file has only hashes of the address of the hub, and nothing that is sent appears in the log: not the names of the hosts, nor the reason.
+
+Tried on GitHub as it is written: a small push arrived in 19 seconds and one of 120 KB, in 3 parts, in 25. `main`, another signer and another pack were refused.
+
+**The size is a limit.** Each part is a run, and in a private repository GitHub counts at least a minute for each one. So a push of 120 KB takes 4 minutes of the plan, and a big one is not practical in this way. To look at: something that the weak app can write, that is not code and that does not start a run.
+
+Not built yet: how a push gets there, and the page that sets up a repository.
 
 ### How a push works
 

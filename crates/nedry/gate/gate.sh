@@ -40,10 +40,11 @@ git check-ref-format "$to" || no "not the name of a branch"
 
 # What the passkey signed: this request, on the page of the hub, by somebody who unlocked it.
 want=$({ printf 'nedry/v1/push\0'; cat request; } | openssl dgst -sha256 -binary | base64 -w0 | tr '+/' '-_' | tr -d '=')
-jq -e --arg want "$want" --arg origin "$(setting '.origin')" \
-  '.type == "webauthn.get" and .challenge == $want and .origin == $origin and (.crossOrigin // false) == false' \
+jq -e --arg want "$want" '.type == "webauthn.get" and .challenge == $want and (.crossOrigin // false) == false' \
   client >/dev/null 2>&1 || no "the approver did not sign this push"
-[ "$(head -c 32 auth | od -An -v -tx1 | tr -d ' \n')" = "$(printf %s "$(setting '.rp')" | hash)" ] || no "signed for another site"
+# The settings are public in a public repository: they do not say the address of the hub, only its hash.
+[ "$(jq -j .origin client | hash)" = "$(setting '.origin_sha256')" ] || no "signed on another page"
+[ "$(head -c 32 auth | od -An -v -tx1 | tr -d ' \n')" = "$(setting '.rp_sha256')" ] || no "signed for another site"
 flags=$(tail -c +33 auth | head -c 1 | od -An -v -tu1 | tr -d ' ')
 (((${flags:-0} & 5) == 5)) || no "nobody unlocked the passkey"
 { cat auth; openssl dgst -sha256 -binary client; } >signed

@@ -8,12 +8,13 @@ use std::process::{Command, Stdio};
 
 use nedry_core::Repo;
 
-use crate::config;
+use crate::{config, gate};
 
 pub const USAGE: &str = "\
 nedry key add REQUESTER REPO      make a key to read that repository, and say where to register it
 nedry key list
 nedry key remove REQUESTER REPO
+nedry key gate REPO               print the workflow that does the approved pushes in that repository
 REPO is github:owner/name
 With --write, add and remove are about the key for approved pushes, which is another one
 Options: --config DIR (default /etc/nedry)";
@@ -54,6 +55,13 @@ pub fn main(args: &[String]) -> i32 {
         match words.as_slice() {
             ["add", who, repo] => repo.parse().and_then(|repo| add(dir, who, &repo, what)),
             ["remove", who, repo] => repo.parse().and_then(|repo| remove(dir, who, &repo, what)),
+            ["gate", repo] => repo.parse().and_then(|repo| {
+                let settings = config::load(dir)?;
+                let (policy, pinned) = (config::policy(dir)?, config::approvers(dir)?);
+                let text = gate::workflow(&policy, &pinned, &repo, &settings.origin, &settings.hub_name)?;
+                print!("{text}");
+                Ok(())
+            }),
             ["list"] if what == Use::Read => list(dir),
             _ => Err(USAGE.to_owned()),
         }
