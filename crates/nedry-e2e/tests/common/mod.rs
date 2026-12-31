@@ -126,7 +126,8 @@ fn start(program: &str, args: &[&str], uid: u32) -> Process {
     let mut child = Command::new(binary(program)).args(args).uid(uid).gid(uid).stderr(Stdio::piped()).spawn().unwrap();
     let mut log = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    while !line.contains("ready") {
+    // The whole word: a program that fails may say "Address already in use".
+    while !line.trim_end().ends_with(" ready") {
         let before = std::mem::take(&mut line);
         assert!(log.read_line(&mut line).unwrap() > 0, "{program} did not start: {before}");
     }
@@ -141,8 +142,17 @@ fn start(program: &str, args: &[&str], uid: u32) -> Process {
     Process(child, kept)
 }
 
+/// Below the ports that the system gives to connections, or one of another test could take it before the hub opens it, or
+/// while the hub is stopped.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let first = (std::process::id() % 10_000) as u16;
+    loop {
+        let port = 10_000 + (first + NEXT.fetch_add(1, Ordering::SeqCst)) % 20_000;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Forwards connections and delivers each piece `delay` later, without limiting how much is in flight.
