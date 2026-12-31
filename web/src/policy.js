@@ -1,6 +1,7 @@
 // The policy of a host: see it, propose another one, and sign it. The host decides and compares; this page only shows.
 import { T, spanish } from './texts.js';
 import { answer } from './answer.js';
+import { lines } from './diff.js';
 import { challenge, hex, unb64 } from './sign.js';
 import { cell, fold, panel, whereCell } from './panel.js';
 import { bar, card, el, icon, post, safe, section, small, title } from './ui.js';
@@ -40,26 +41,6 @@ export async function policyRequestPage(app, data) {
     ...[['policy.yaml', r.policy], ['requesters.yaml', r.requesters]].filter(([, text]) => text).map(([file, text]) => fold(file, T.whole, false, el('pre', {}, ...safe(text, '\n')))),
     pageFoot(code, r), ...controls);
   start();
-}
-
-/** The lines that only one of two texts has, in order, as [which, line]: '-' for the first one, '+' for the second one. */
-export function lines(first, second) {
-  const a = first.split('\n'), b = second.split('\n');
-  let start = 0, end = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  const x = a.slice(start, a.length - end), y = b.slice(start, b.length - end);
-  // The longest common part, from the end. It is small: both texts have a limit of 16 KB.
-  const longest = Array.from({ length: x.length + 1 }, () => new Uint16Array(y.length + 1));
-  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) longest[i][j] = x[i] === y[j] ? longest[i + 1][j + 1] + 1 : Math.max(longest[i + 1][j], longest[i][j + 1]);
-  const found = [];
-  let i = 0, j = 0;
-  while (i < x.length || j < y.length) {
-    if (i < x.length && j < y.length && x[i] === y[j]) { i++; j++; }
-    else if (j >= y.length || (i < x.length && longest[i + 1][j] >= longest[i][j + 1])) found.push(['-', x[i++]]);
-    else found.push(['+', y[j++]]);
-  }
-  return found;
 }
 
 /** What is not the same in the folder where the files come from. */

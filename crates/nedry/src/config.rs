@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
 
 use nedry_approval::PinnedKey;
 use nedry_core::unb64;
@@ -194,20 +193,15 @@ pub struct Other {
     pub names: Vec<&'static str>,
     /// What the folder has for both.
     pub texts: Vec<Vec<u8>>,
-    /// Since the last change of any of these files.
-    pub age: Duration,
 }
 
 /// What is different from the folder of the policy, or why it cannot be compared. Anybody may write in that folder, so it
 /// only says that they are not equal, and it does not wait for something that is not a file.
 pub fn differs_from(folder: &Path, dir: &Path) -> Result<Option<Other>, String> {
     let (policy, requesters) = policy_texts(dir)?;
-    let (mut names, mut texts, mut changed) = (Vec::new(), Vec::new(), 0);
+    let (mut names, mut texts) = (Vec::new(), Vec::new());
     for (name, here) in [("policy.yaml", policy), ("requesters.yaml", requesters)] {
         let path = folder.join(name);
-        for file in [&path, &dir.join(name)] {
-            changed = changed.max(std::fs::metadata(file).map_or(0, |m| m.ctime()));
-        }
         let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
         let flags = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
         let there = match std::fs::OpenOptions::new().read(true).custom_flags(flags).open(&path) {
@@ -226,9 +220,7 @@ pub fn differs_from(folder: &Path, dir: &Path) -> Result<Option<Other>, String> 
         }
         texts.push(there);
     }
-    let changed = UNIX_EPOCH.checked_add(Duration::from_secs(changed.try_into().unwrap_or(0)));
-    let age = changed.and_then(|at| at.elapsed().ok()).unwrap_or_default();
-    Ok((!names.is_empty()).then_some(Other { names, texts, age }))
+    Ok((!names.is_empty()).then_some(Other { names, texts }))
 }
 
 const NEXT_POLICY: &str = "policy.next";

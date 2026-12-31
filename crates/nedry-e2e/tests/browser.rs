@@ -198,10 +198,12 @@ fn approving_something_dangerous_takes_more_than_a_tap() {
 
 #[test]
 #[ignore = "needs node"]
-fn no_message_is_only_for_apple() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/test/texts.mjs");
-    let out = Command::new("node").arg(script).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+fn no_message_is_only_for_apple_and_the_lines_that_differ_are_right() {
+    for script in ["texts", "diff"] {
+        let script = format!("{}/../../web/test/{script}.mjs", env!("CARGO_MANIFEST_DIR"));
+        let out = Command::new("node").arg(script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// From the link of a host to a passkey that the host trusts.

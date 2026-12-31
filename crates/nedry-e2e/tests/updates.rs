@@ -80,7 +80,7 @@ done
         );
         assert_eq!(ours.matches(&dir.to_string()).count(), 2);
         program(&w.dir.join("bin/nedry-updates"), &ours);
-        let conf = "HUB_HOST=host-b\nLOOK_AGAIN=2 SECONDS_TO_WORK=9 ASK_AGAIN=1\n";
+        let conf = "HUB_HOST=host-b\nLOOK_AGAIN=2 SECONDS_TO_WORK=12 STAYS=6 ASK_AGAIN=1\n";
         std::fs::write(w.dir.join("updates.conf"), conf).unwrap();
 
         let rule = |from: &str| {
@@ -236,6 +236,17 @@ fn a_new_version_is_asked_for_in_order_and_only_once() {
     let (code, text) = c.end(child);
     assert!(code == 1 && text.contains("does not have 9.5.0 after"), "{text}");
     assert!(c.end(c.start()).1.contains("9.5.0 was denied, or did not work"));
+    // Nor at one that starts and goes back by itself.
+    c.newest("9.5.1");
+    let child = c.start();
+    let id = c.asks("host-b", HUB_PROGRAM, "9.5.1");
+    c.w.approve(&id);
+    c.w.reaches(&id, "succeeded");
+    c.has("hub", "9.5.1");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    c.has("hub", "9.2.0");
+    let (code, text) = c.end(child);
+    assert!(code == 1 && text.contains("does not have 9.5.1 after") && text.matches("asking").count() == 1, "{text}");
 
     // A host that starts again loses what waited: it is asked for once more. Whoever stops the script cancels it.
     c.newest("9.6.0");

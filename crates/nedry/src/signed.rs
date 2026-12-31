@@ -24,19 +24,19 @@ pub struct Proposal {
 
 /// What `nedry status` says about the folder of the policy. Nothing if they are the same, or there is no folder.
 pub fn folder_note(dir: &Path, config: &Config) -> Option<String> {
-    folder(dir, config).map(|(note, ..)| note)
+    folder(dir, config).map(|(note, _)| note)
 }
 
-/// The same, with how long ago the files changed and the policy of the folder. Only if it is one: a wrong path must not show another file on the phone, and
+/// The same, with the policy of the folder. Only if it is one: a wrong path must not show another file on the phone, and
 /// the reason why it is not valid would quote it.
-pub fn folder(dir: &Path, config: &Config) -> Option<(String, Duration, Option<FolderPolicy>)> {
+pub fn folder(dir: &Path, config: &Config) -> Option<(String, Option<FolderPolicy>)> {
     let folder = config.policy_folder.as_ref()?;
     match config::differs_from(Path::new(&folder.path), dir) {
         Ok(None) => None,
-        Ok(Some(Other { names, texts, age })) => {
-            Some((format!("{} is not the one of {}", names.join(" and "), folder.path), age, valid(texts)))
+        Ok(Some(Other { names, texts })) => {
+            Some((format!("{} is not the one of {}", names.join(" and "), folder.path), valid(texts)))
         }
-        Err(e) => Some((format!("the policy cannot be compared with its folder: {e}"), Duration::ZERO, None)),
+        Err(e) => Some((format!("the policy cannot be compared with its folder: {e}"), None)),
     }
 }
 

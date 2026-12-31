@@ -20,9 +20,10 @@ say() { echo "nedry-updates: $*"; }
 
 # Where the hub runs, if it is one of the hosts and has nedry-hub-update. Without it, only the hosts are updated.
 HUB_HOST=''
-# How often it looks for a newer one while a request waits, how long a version has to start to work, and how long it waits
-# to ask again if the answer was lost, in seconds.
-LOOK_AGAIN=3600 SECONDS_TO_WORK=600 ASK_AGAIN=60
+# How often it looks for a newer one while a request waits, how long a version has to start to work, for how long it has to
+# go on, and how long it waits to ask again if the answer was lost, in seconds. An update checks itself for about 40
+# seconds and may go back after that, so STAYS has to be longer. It may also wait up to 1500 seconds for other commands.
+LOOK_AGAIN=3600 SECONDS_TO_WORK=1800 STAYS=90 ASK_AGAIN=60
 # shellcheck source=/dev/null
 [ ! -f "$CONF" ] || . "$CONF"
 
@@ -158,9 +159,10 @@ N
   esac
   [ "$code" = 0 ] || continue
   # The command ends before the new version works, and it may go back by itself.
-  left=$SECONDS_TO_WORK
-  until nedry status --hosts 2> /dev/null | awk -v what="$what" -v name="$name" -v new="$new" '
-    what == "hub" ? $1 == "hub" && $2 == new : $1 == what && $2 == name && $3 == new && $4 == "connected" { found = 1 } END { exit !found }'; do
+  left=$SECONDS_TO_WORK steady=0
+  while [ "$steady" -lt "$STAYS" ]; do
+    if nedry status --hosts 2> /dev/null | awk -v what="$what" -v name="$name" -v new="$new" '
+    what == "hub" ? $1 == "hub" && $2 == new : $1 == what && $2 == name && $3 == new && $4 == "connected" { found = 1 } END { exit !found }'; then steady=$((steady + 3)); else steady=0; fi
     [ "$left" -gt 0 ] || { skip "$what $name does not have $new after $SECONDS_TO_WORK s"; exit 1; }
     sleep 3
     left=$((left - 3))

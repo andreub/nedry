@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nedry_core::{
     ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PROTOCOL_LONG,
@@ -63,8 +64,6 @@ pub struct Hub {
     sending: Arc<Slot>,
     /// The policy that the hub knows. Locked while it is read and sent, so an older one never arrives after a newer one.
     policy: Arc<Mutex<Option<ActivePolicy>>>,
-    /// Since when the policy is not the one of its folder.
-    differs: Arc<Mutex<Option<Instant>>>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
@@ -80,7 +79,6 @@ impl Hub {
             code,
             sending: Arc::default(),
             policy: Arc::default(),
-            differs: Arc::default(),
             waiting: Arc::default(),
             reports,
             link: Arc::default(),
@@ -269,16 +267,22 @@ impl Hub {
     /// Adds to the policy the one of its folder, if they have been different for long enough to tell the phone. An older hub
     /// does not know it.
     fn compare(&self, daemon: &Daemon, policy: &mut ActivePolicy) {
-        let Some(folder) = &daemon.config.policy_folder else { return };
-        let mut since = lock(&self.differs);
-        let Some((_, age, other)) = signed::folder(&daemon.dir, &daemon.config) else {
-            *since = None;
+        // Written when they stopped being the same. It outlives nedryd, or each start would hide it from the phone and tell
+        // it again. After a restart of the machine, it waits again.
+        let mark = Path::new(&daemon.config.run_dir).join("policy-differs");
+        let Some((_, other)) = signed::folder(&daemon.dir, &daemon.config) else {
+            let _ = std::fs::remove_file(&mark);
             return;
         };
-        let long = Duration::from_secs(folder.after_minutes.saturating_mul(60));
-        // The files say since when, or each start of nedryd would hide it from the phone and then tell it again.
-        let start = || Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
-        if since.get_or_insert_with(start).elapsed() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
+        let written = || std::fs::metadata(&mark).and_then(|m| m.modified());
+        let since = written().or_else(|_| std::fs::write(&mark, "").and_then(|()| written()));
+        let since = since.unwrap_or_else(|e| {
+            eprintln!("nedryd: {}: {e}", mark.display());
+            SystemTime::now()
+        });
+        let after = daemon.config.policy_folder.as_ref().map_or(0, |f| f.after_minutes);
+        let long = Duration::from_secs(after.saturating_mul(60));
+        if since.elapsed().unwrap_or_default() >= long && lock(&self.link).protocol >= PROTOCOL_LONG {
             (policy.differs, policy.folder) = (true, other);
         }
     }

@@ -249,6 +249,18 @@ fn a_policy_that_is_not_the_one_of_its_folder_is_told_once() {
     std::thread::sleep(Duration::from_secs(6));
     assert!(String::from_utf8(w.call(None, "GET", "/policy/host-a", b"").1).unwrap().contains(r#""differs":true"#));
     assert_eq!(w.push.as_ref().unwrap().calls.lock().unwrap().len(), calls);
+
+    // The other one has been different for two hours, and its nedryd started now.
+    w.stop_host("host-b");
+    let mark = std::fs::File::options().write(true).open(w.dir.join("run-host-b/policy-differs")).unwrap();
+    mark.set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+    w.start_host("host-b");
+    w.connected();
+    let page = || String::from_utf8(w.call(None, "GET", "/policy/host-b", b"").1).unwrap();
+    soon("it forgot since when", || page().contains(r#""differs":true"#));
+    // When they are the same again, the next time counts from zero.
+    std::fs::copy(w.dir.join("host-b/policy.yaml"), w.dir.join("folder-host-b/policy.yaml")).unwrap();
+    soon("the mark is still there", || !w.dir.join("run-host-b/policy-differs").exists());
 }
 
 #[test]
