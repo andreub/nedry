@@ -6,14 +6,16 @@ enter() {
   printf '\n%s ' "${1:-Press Enter to go on.}"; read -r _ || true
   mine || { echo "Another tour started after this one, which ends here. Go on in the other one."; exit 0; }
 }
-# Two tours would use the same host: the last one that started has it. The mark is in that host, whoever starts them.
+# Two tours would use the same host: the last one that started has it. The mark is in that host, whoever starts them, and
+# whoever reads it to write something does it with the lock that changes it.
 turn=$$-$(date +%s)
-take() { in_a sh -c 'echo "$1" > /etc/nedry/tour' - "$turn"; }
+take() { in_a flock /run/tour.lock sh -c 'echo "$1" > /etc/nedry/tour' - "$turn"; }
+leave() { in_a flock /run/tour.lock rm -f /etc/nedry/tour; }
 mine() { [ "$(in_a cat /etc/nedry/tour 2>/dev/null </dev/null)" = "$turn" ]; }
 in_a() { docker exec -i -u root nedry-demo-host-a "$@"; }
 updates() { docker exec -i -u nedry-updates -e NEDRY_SOCKET=/run/nedry/r/nedry-updates.sock -e STATE_DIRECTORY=/var/lib/nedry-updates nedry-demo-host-a "$@"; }
 # GitHub says that this is the newest version. The rest of the checker is the real one.
-newest() { in_a sh -c '[ "$(cat /etc/nedry/tour)" != "$2" ] || echo "https://github.com/andreub/nedry/releases/tag/v$1" > /srv/pretend/newest' - "$1" "$turn"; }
+newest() { in_a flock /run/tour.lock sh -c '[ "$(cat /etc/nedry/tour)" != "$2" ] || echo "https://github.com/andreub/nedry/releases/tag/v$1" > /srv/pretend/newest' - "$1" "$turn"; }
 look() { updates nedry-updates || echo "(it stopped)"; }
 # As before the tour, also if it is cut in the middle.
 clean() {
@@ -22,6 +24,9 @@ clean() {
     rm -rf /etc/nedry/more.yaml /srv/pretend /srv/config /var/lib/nedry-updates /etc/nedry-updates.conf /usr/local/bin/curl /usr/local/bin/nedry-updates /usr/local/sbin/nedry-update' >/dev/null 2>&1 || true
 }
 
+news=
+trap '[ -z "$news" ] || { kill "$news" && wait "$news"; } 2>/dev/null || true; ! mine || { leave; clean; docker restart nedry-demo-host-a >/dev/null; }' EXIT
+trap 'exit 1' INT TERM HUP
 take 2>/dev/null || true
 clean
 start
@@ -30,9 +35,6 @@ if [ -z "$(in_a nedry approver list)" ]; then
   say "First, your passkey on host-a"
   docker exec -it -u root nedry-demo-host-a nedry approver add admin
 fi
-news=
-trap '[ -z "$news" ] || { kill "$news" && wait "$news"; } 2>/dev/null || true; ! mine || { clean; in_a rm -f /etc/nedry/tour; docker restart nedry-demo-host-a >/dev/null; }' EXIT
-trap 'exit 1' INT TERM HUP
 
 step "1/5  A user that may only ask for updates"
 in_a sh -c 'id nedry-updates >/dev/null 2>&1 || useradd --system --no-create-home nedry-updates
