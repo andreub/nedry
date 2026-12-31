@@ -412,7 +412,12 @@ GitHub cannot give a key or a token for "every branch but `main`". So **no serve
 
 **Tried** on a private repository, with a test key in place of the passkey and the account of the owner in place of the apps: a signed push arrives in 8 to 18 seconds. Another signature, another pack, `main` and a change of the gate are refused. The read key cannot write, make or delete anything. Setting up a repository takes 4 calls and 2 seconds.
 
-**Not tried yet**, and to do before building it: the answer of a real passkey, a pack that does not fit in one start (GitHub takes 65,400 characters of inputs and refuses 66,000: about 48 KB of pack; a larger one has to go in parts), the two real apps, that the weak one cannot write, and a new repository that is born with its gate.
+A second round used what a passkey really signs (the data of the authenticator and the client data), made by a program:
+
+- The gate accepts it, and refuses another key, a passkey that nobody unlocked, another site, another origin, a signature for another branch, another pack, and `main`.
+- A pack that does not fit in one start goes in parts of 46,000 bytes. Each part is a run that leaves a file for one day, and the last run joins them. The parts need no trust: what is signed is the digest of the whole pack. 230 KB in 6 parts arrived 27 seconds after the first call.
+
+**Not tried yet**, and to do before building it: the answer of a real phone, the two real apps, that the weak one cannot write, and a new repository that is born with its gate. The signed text also needs a time limit: today, a signed push could be sent again if its branch were deleted.
 
 ### How a push works
 
