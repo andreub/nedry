@@ -35,14 +35,7 @@ step "1/5  A user that may only ask for updates"
 in_a sh -c 'id nedry-updates >/dev/null 2>&1 || useradd --system --no-create-home nedry-updates
   mkdir -p /srv/before /srv/pretend /srv/config /var/lib/nedry-updates; cp -p /etc/nedry/policy.yaml /srv/before/
   chown nedry-updates /var/lib/nedry-updates
-  # A demo made before 0.4 has its requesters in a file of their own.
-  if [ -s /etc/nedry/requesters.yaml ]; then
-    cp -p /etc/nedry/requesters.yaml /srv/before/
-    cp /etc/nedry/policy.yaml /etc/nedry/requesters.yaml /srv/config/
-    printf "nedry-updates:\n  user: nedry-updates\n" >> /srv/config/requesters.yaml
-  else
-    sed "s/^rules:/  nedry-updates:\n    user: nedry-updates\nrules:/" /etc/nedry/policy.yaml > /srv/config/policy.yaml
-  fi
+  sed "s/^rules:/  nedry-updates:\n    user: nedry-updates\nrules:/" /etc/nedry/policy.yaml > /srv/config/policy.yaml
   echo "  - {id: updates, who: nedry-updates, can: updates, wait_hours: 24, run_as: [root], approval: required, approvers: [admin]}" >> /srv/config/policy.yaml
   printf "LOOK_AGAIN=6 SECONDS_TO_WORK=6\n" > /etc/nedry-updates.conf
   cat > /usr/local/bin/curl; chmod 755 /usr/local/bin/curl' <<'R'
