@@ -22,7 +22,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 ### When you update
 
 - **Update the hub first.** With an older hub, a request still waits 5 minutes, and nobody hears about the policy. An older hub cannot show a proposal with `can: updates` or `wait_hours` in words: it shows it as data.
-- Before you write `can: updates` or `wait_hours` in the policy of a host, that host needs 0.6.0: an older one refuses the whole file, and with it everything.
+- Before you write `can: updates` or `wait_hours` in the policy of a host, that host needs 0.6.0: an older one refuses the whole file, and with it everything. The same for `policy_folder` in `nedryd.yaml`: with it, an older `nedryd` does not start.
 
 ## 0.5.1 (2026-12-31)
 
