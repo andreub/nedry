@@ -956,7 +956,7 @@ rules:
 
 The same requesters can stay in `/etc/nedry/requesters.yaml`, as in the first version, with no `requesters:` section in the policy. Both at once are refused: the host then refuses everything until one of them goes.
 
-To read private repositories without asking (since 0.5.0), only for requesters of the same host: a rule with `from` is refused.
+To read private repositories without asking (since 0.7.0: an older host refuses the whole policy, so update it first), only for requesters of the same host: a rule with `from` is refused.
 
 ```yaml
   - id: bot-read

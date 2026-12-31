@@ -30,6 +30,8 @@ struct Bad<'a> {
     forge: Forge,
     from: Option<&'a str>,
     signer: Option<&'a SoftKey>,
+    /// GitHub does it, or not, and the answer is lost.
+    lost: bool,
 }
 
 fn sh(dir: &Path, script: &str) -> Vec<u8> {
@@ -115,10 +117,18 @@ impl Place {
             { "branches": ["guest/*"], "tags": ["v*"], "keys": [pem(&self.guest), pem(&self.admin)] },
         ]});
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../nedry/gate/gate.sh");
+        let mut path = std::env::var("PATH").unwrap();
+        if bad.lost {
+            let git = line(&self.dir, "command -v git");
+            std::fs::create_dir(run.join("bin")).unwrap();
+            write("bin/git", format!("#!/bin/sh\n{git} \"$@\" || exit\n[ \"$1\" != push ]\n").as_bytes());
+            sh(&run, "chmod 755 bin/git");
+            path = format!("{}:{path}", run.join("bin").display());
+        }
         let done = Command::new("bash")
             .arg(script)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("PATH", path)
             .env("HOME", &run)
             .env("SETTINGS", settings.to_string())
             // As GitHub says it: with the capital letters that its owner chose.
@@ -169,6 +179,12 @@ fn it_does_the_push_that_was_approved() {
     assert_eq!(p.at("refs/tags/v1"), new);
     good(p.push("bot/fix", Some(new), None), &p.admin);
     assert_eq!(p.at("refs/heads/bot/fix"), "");
+    // It was done, and the answer was lost.
+    let lost = || Bad { lost: true, ..Bad::default() };
+    assert!(p.gate(p.push("bot/lost", None, Some(new)), lost()).0);
+    assert_eq!(p.at("refs/heads/bot/lost"), new);
+    assert!(p.gate(p.push("bot/lost", Some(new), None), lost()).0);
+    assert_eq!(p.at("refs/heads/bot/lost"), "");
     assert_eq!(p.at("refs/heads/main"), main);
 }
 

@@ -72,7 +72,11 @@ if [ "$new" = none ]; then from=; else
 fi
 lease=$old
 [ "$old" != none ] || lease=
-git push -q --force-with-lease="$to:$lease" origin "$from:$to" || no "GitHub refused it: $branch moved, or it changes a workflow"
+if ! git push -q --force-with-lease="$to:$lease" origin "$from:$to"; then
+  # Maybe it was done, and only the answer was lost.
+  there=$(git ls-remote origin "$to" | cut -f1) || no "GitHub does not answer, so it is not known if $branch moved"
+  [ "${there:-none}" = "$new" ] || no "GitHub refused it: $branch moved, or it changes a workflow"
+fi
 echo "nedry: $branch is at $new"
 
 # GitHub starts nothing by itself after a push made here. A workflow of the main branch can ask to be told, with

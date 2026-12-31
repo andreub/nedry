@@ -209,10 +209,9 @@ impl std::str::FromStr for Repo {
             let plain = t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
             t.len() <= 100 && plain && t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         };
-        match text.strip_prefix("github:").and_then(|t| t.split_once('/')) {
-            Some((owner, name)) if part(owner) && part(name) && !name.ends_with(".git") => {
-                Ok(Repo { owner: owner.to_ascii_lowercase(), name: name.to_ascii_lowercase() })
-            }
+        let names = text.strip_prefix("github:").and_then(|t| t.split_once('/'));
+        match names.map(|(owner, name)| (owner.to_ascii_lowercase(), name.to_ascii_lowercase())) {
+            Some((owner, name)) if part(&owner) && part(&name) && !name.ends_with(".git") => Ok(Repo { owner, name }),
             _ => {
                 Err(format!("not a repository: {:?} (for example github:owner/name)", text.chars().take(120).collect::<String>()))
             }
@@ -1231,6 +1230,8 @@ pub struct Permission {
     /// `any` (a command), `updates` (of Nedry), `git-read` or `git-push`, as in the policy.
     pub can: String,
     pub run_as: Vec<String>,
+    /// A host of before 0.7.0 does not say it.
+    #[serde(default)]
     pub repos: Vec<Repo>,
     /// Only for `git-push`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1344,5 +1345,19 @@ mod tests {
     #[test]
     fn unknown_fields_are_refused() {
         assert!(serde_json::from_str::<Ask>(r#"{"steps":[],"uid":0}"#).is_err());
+    }
+
+    #[test]
+    fn a_repository_reads_back_what_it_writes() {
+        assert_eq!("github:A/Web".parse::<Repo>().unwrap().to_string().parse::<Repo>().unwrap().to_string(), "github:a/web");
+        for bad in ["github:a/web.git", "github:a/web.GIT", "github:a/web.Git"] {
+            assert!(bad.parse::<Repo>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_permission_of_an_older_host_is_read() {
+        let old = r#"{"rule":"bot-any","can":"any","run_as":["root"],"approvers":["admin"]}"#;
+        assert!(serde_json::from_str::<Permission>(old).unwrap().repos.is_empty());
     }
 }

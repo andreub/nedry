@@ -516,7 +516,7 @@ fn nothing_is_pushed_without_the_right_approval() {
     let id = asked.id.clone();
     let ended = asked.end();
     assert!(
-        ended.code != 0 && ended.stderr.contains("the gate of the repository did not do it: https://github.example/run"),
+        ended.code != 0 && ended.stderr.contains("look at the branch and at why: https://github.example/run"),
         "{}",
         ended.stderr
     );
@@ -752,7 +752,7 @@ fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
     let ended = asked.end();
     assert!(
-        ended.code != 0 && ended.stderr.contains("the gate of the repository did not do it: https://github.example/run"),
+        ended.code != 0 && ended.stderr.contains("look at the branch and at why: https://github.example/run"),
         "{}",
         ended.stderr
     );

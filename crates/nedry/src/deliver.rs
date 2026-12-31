@@ -387,7 +387,9 @@ impl GitHub {
         match text(&run, "conclusion") {
             "success" => Ok(()),
             _ if late => Err(format!("the gate took too long and was told to stop. It is not known if it pushed: {address}")),
-            "failure" => Err(format!("the gate of the repository did not do it: {address}")),
+            "failure" => {
+                Err(format!("the gate ended with an error. Before you push again, look at the branch and at why: {address}"))
+            }
             // Somebody stopped it, maybe after it pushed.
             _ => Err(format!("the gate was stopped, and {UNKNOWN}: {address}")),
         }

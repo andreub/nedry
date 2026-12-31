@@ -284,6 +284,17 @@ impl Policy {
     /// Each branch has one rule at most, so the order of the rules never decides who approves a push. And nobody pushes to what
     /// it cannot read: Nedry looks at the repository, with the key that only reads, before it asks.
     fn check_pushes(&self) -> Result<(), String> {
+        // Each one is compared with the others, and shown one by one when a policy changes.
+        let size = |r: &Rule| {
+            let names = r.branches.len().saturating_add(r.tags.len());
+            r.repos.len().saturating_mul(names).saturating_mul(r.approvers.len())
+        };
+        let all = self.rules.iter().filter(|r| r.can == Can::GitPush).map(size).fold(0, usize::saturating_add);
+        if all > MAX_PUSHES {
+            return Err(format!(
+                "the git-push rules allow {all} combinations of repository, branch and approver: at most {MAX_PUSHES}"
+            ));
+        }
         let mut seen: Vec<(&str, &Repo, bool, &Branches)> = Vec::new();
         for rule in self.rules.iter().filter(|r| r.can == Can::GitPush) {
             for repo in &rule.repos {
@@ -609,6 +620,8 @@ fn reads_folder(text: &str) -> bool {
 
 /// More words than these are not looked at one by one: the folder counts as read.
 const MAX_WORDS: usize = 5000;
+/// Combinations in the `git-push` rules of a policy.
+const MAX_PUSHES: usize = 2000;
 
 /// Warnings for the approver. They can be evaded: no flag never means "safe".
 /// `uid` is the account of the requester, if it has one here.
@@ -1186,5 +1199,19 @@ rules:
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(found, [true; 3]);
         assert_eq!(copy, BTreeSet::from(["mutable-folder".to_owned()]));
+    }
+
+    #[test]
+    fn a_policy_with_too_many_pushes_is_refused() {
+        let policy = |n: usize| {
+            let list = |name: &str| (0..n).map(|i| format!("{name}{i}")).collect::<Vec<_>>().join(", ");
+            let (repos, branches, approvers) = (list("github:a/r"), list("b"), list("p"));
+            Policy::parse(&format!(
+                "version: 1\nrules:\n  - {{id: r, who: bot, can: git-read, repos: [{repos}], approval: never}}\n  - {{id: p, who: bot, can: git-push, repos: [{repos}], branches: [{branches}], approval: required, approvers: [{approvers}]}}\n"
+            ))
+        };
+        assert!(policy(12).is_ok(), "{:?}", policy(12).err());
+        assert!(policy(13).unwrap_err().contains("at most 2000"));
+        assert!(policy(200).unwrap_err().contains("8000000 combinations"));
     }
 }

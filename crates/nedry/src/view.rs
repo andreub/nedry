@@ -169,7 +169,8 @@ fn push_page(p: &Push, code: &str) -> String {
     row(&mut html, "Code / Código", &text(code, ""));
     row(&mut html, "Requester / Solicitante", &who(&p.requester));
     row(&mut html, "Pushes to / Sube a", &format!("{} <b>{}</b>", text(&p.repo.to_string(), ""), text(p.branch.as_str(), "")));
-    let old = p.old.as_ref().map_or("new branch / rama nueva", |c| c.as_str());
+    let first = if p.branch.tag().is_some() { "new tag / etiqueta nueva" } else { "new branch / rama nueva" };
+    let old = p.old.as_ref().map_or(first, |c| c.as_str());
     row(
         &mut html,
         "From, to / De, a",
