@@ -595,6 +595,16 @@ fn the_token_is_for_one_approved_push_and_a_big_one_leaves_nothing_behind() {
     assert!(parts.len() > 7 && parts.len() == asked_for("DELETE ").len(), "{}", parts.len());
     assert_eq!(std::fs::read_dir(w.dir.join("api/parts")).unwrap().count(), 0);
     assert!(!w.log("host-a").contains("ghs_") && !w.hub_log().contains("ghs_"));
+
+    // If GitHub does not delete them, the push is done and the requester knows that they are there.
+    std::fs::write(w.dir.join("api/keeps"), "").unwrap();
+    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));
+    let new = commit(&w, "Something else that is big", "small again");
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code == 0 && ended.stderr.contains("deployments of the repository still have parts"), "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/x"), new);
 }
 
 #[test]
@@ -708,18 +718,28 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     assert!(!yes(asked).contains("pull request"));
     assert!(seen("POST /app/")[0]["permissions"].get("pull_requests").is_none());
 
+    // The branch is there even if the pull request is not, and Git has to know.
+    std::fs::write(w.dir.join("api/nopulls"), "").unwrap();
+    let new = commit(&w, "Without it", "without");
+    assert!(
+        yes(with(&["origin", "HEAD:bot/x"])).contains("it is pushed, but the pull request was not opened: GitHub answered 422")
+    );
+    assert_eq!(at(&w, "bot/x"), new);
+    std::fs::remove_file(w.dir.join("api/nopulls")).unwrap();
+    let before = seen("POST /repos/example/web/pulls").len();
+
     commit(&w, "Another one", "another");
     let asked = with(&["origin", "HEAD:bot/x"]);
     assert_eq!(request(&asked)["pull_request"], true);
     assert!(yes(asked).contains("the pull request: https://github.example/pull/1"));
-    assert_eq!(seen("POST /app/")[1]["permissions"]["pull_requests"], "write");
+    assert_eq!(seen("POST /app/")[2]["permissions"]["pull_requests"], "write");
     let wanted = json!({ "title": "Another one", "head": "bot/x", "base": "main", "body": "Please" });
-    assert_eq!(seen("POST /repos/example/web/pulls"), [wanted]);
+    assert_eq!(seen("POST /repos/example/web/pulls")[before..], [wanted]);
 
     // The next push of that branch finds it open.
     commit(&w, "One more", "more");
     assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("https://github.example/pull/1"));
-    assert_eq!(seen("POST /repos/example/web/pulls").len(), 1);
+    assert_eq!(seen("POST /repos/example/web/pulls").len(), before + 1);
     // GitHub made its workflows wait for somebody, and this approval was enough.
     assert_eq!(seen("POST /repos/example/web/actions/runs/31/approve").len(), 1);
     // If GitHub does not let it, the push is done all the same and the requester knows what is left.
@@ -729,8 +749,8 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     // The workflows of the main branch that want to know about each push.
     let told = std::fs::read_to_string(w.dir.join("api/told")).unwrap();
     let told: Vec<Value> = told.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(told.len(), 4);
-    assert_eq!((&told[2]["event_type"], &told[2]["client_payload"]["ref"]), (&json!("nedry-push"), &json!("refs/heads/bot/x")));
+    assert_eq!(told.len(), 5);
+    assert_eq!((&told[3]["event_type"], &told[3]["client_payload"]["ref"]), (&json!("nedry-push"), &json!("refs/heads/bot/x")));
 
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
     fails(&out, "a pull request is for a branch that is pushed");

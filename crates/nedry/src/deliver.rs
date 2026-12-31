@@ -60,7 +60,7 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-/// The address of the pull request, or nothing.
+/// What the requester has to know after a push that is done, or nothing.
 fn ordered(args: &[String]) -> Result<String> {
     let [api] = args else { return Err("only nedryd uses this".into()) };
     let secrets = std::env::var_os("CREDENTIALS_DIRECTORY").ok_or("only nedryd uses this")?;
@@ -74,11 +74,15 @@ fn ordered(args: &[String]) -> Result<String> {
     }
     let push = unb64(&order.request).and_then(|b| serde_json::from_slice::<Push>(&b).ok()).ok_or("the request is not valid")?;
     let github = GitHub::new(api, &ca, &order.token, &order.repo)?;
-    let main = github.deliver(&order, &pack)?;
-    if !push.pull_request {
-        return Ok(String::new());
+    let (main, mut notes) = github.deliver(&order, &pack)?;
+    if push.pull_request {
+        // The branch is there already: an error here would make Git say that it is not.
+        notes.push(match github.pull_request(&push, &main) {
+            Ok(address) => format!("the pull request: {address}"),
+            Err(e) => format!("it is pushed, but the pull request was not opened: {e}"),
+        });
     }
-    github.pull_request(&push, &main).map_err(|e| format!("it is pushed, but the pull request was not opened: {e}"))
+    Ok(notes.join("; "))
 }
 
 struct GitHub {
@@ -120,8 +124,8 @@ impl GitHub {
         }
     }
 
-    /// The name of the main branch.
-    fn deliver(&self, order: &Order, pack: &[u8]) -> Result<String> {
+    /// The name of the main branch, and what is left to do.
+    fn deliver(&self, order: &Order, pack: &[u8]) -> Result<(String, Vec<String>)> {
         let again = |text: &str| unb64(text).map(|b| usual(&b)).ok_or("the answer is not valid");
         let request = again(&order.request)?;
         let answer = json!({ "client": again(&order.answer.client_data)?, "auth": again(&order.answer.authenticator_data)?,
@@ -136,6 +140,10 @@ impl GitHub {
 
         let fits = [&request, &answer, &data].iter().fold(0usize, |sum, s| sum.saturating_add(s.len())) <= ROOM;
         let (made, sent) = if fits { (Vec::new(), Ok(())) } else { self.upload(main, pack) };
+        if !fits {
+            // It was idle during the upload, so GitHub may have closed it, and the start is not sent twice.
+            slot = None;
+        }
         let parts = made.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
         let data = if fits { data } else { String::new() };
         let inputs = json!({ "id": order.id, "data": data, "parts": parts, "request": request, "answer": answer });
@@ -143,11 +151,16 @@ impl GitHub {
         let done = sent
             .and_then(|()| self.call(&mut slot, "POST", &format!("/{WORKFLOW}/dispatches"), &start))
             .and_then(|_| self.wait(&mut slot, &order.id));
-        // They have what was pushed, so they do not stay. If it fails, there is nothing else to do about it.
-        for id in made {
-            let _ = self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null);
+        // They have what was pushed, so they do not stay. A second try has a new connection.
+        let mut delete = |id: &u64| self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null).is_ok();
+        let left = made.iter().filter(|id| !delete(id) && !delete(id)).count();
+        let note = (left > 0)
+            .then(|| format!("{left} deployments of the repository still have parts of this push: delete them at GitHub"));
+        match (done, note) {
+            (Ok(()), note) => Ok((main.to_owned(), note.into_iter().collect())),
+            (Err(e), Some(note)) => Err(format!("{e}; {note}")),
+            (Err(e), None) => Err(e),
         }
-        done.map(|()| main.to_owned())
     }
 
     /// The one of that branch, if it is open already.
@@ -174,9 +187,9 @@ impl GitHub {
         let waiting = format!("/actions/runs?event=pull_request&status=action_required&per_page=100&head_sha={new}");
         let (start, mut seen, mut left) = (Instant::now(), false, true);
         while start.elapsed() < CHECKS {
-            // An answer that is lost says nothing about them.
-            if let Ok(said) = self.call(slot, "GET", &waiting, &Value::Null) {
-                let runs = said.get("workflow_runs").and_then(Value::as_array).cloned().unwrap_or_default();
+            // An answer that is lost, or that is something else, says nothing about them.
+            let said = self.call(slot, "GET", &waiting, &Value::Null).unwrap_or_default();
+            if let Some(runs) = said.get("workflow_runs").and_then(Value::as_array) {
                 for id in runs.iter().filter_map(|r| r.get("id").and_then(Value::as_u64)) {
                     let _ = self.call(slot, "POST", &format!("/actions/runs/{id}/approve"), &Value::Null);
                 }

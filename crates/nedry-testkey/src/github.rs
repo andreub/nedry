@@ -140,6 +140,9 @@ impl Api {
                             ("GET", p) if p == format!("{repo}/installation") => (200, json!({ "id": 5 })),
                             ("POST", "/app/installations/5/access_tokens") => (201, json!({ "token": "ghs_pretend" })),
                             ("GET", p) if p.starts_with(&format!("{repo}/pulls?")) => (200, json!(*pulls.lock().unwrap())),
+                            ("POST", p) if p == format!("{repo}/pulls") && places.at.join("nopulls").exists() => {
+                                (422, json!({ "message": "Validation Failed" }))
+                            }
                             ("POST", p) if p == format!("{repo}/pulls") => {
                                 let made = json!({ "html_url": "https://github.example/pull/1" });
                                 pulls.lock().unwrap().push(made.clone());
@@ -150,6 +153,11 @@ impl Api {
                                 std::fs::write(parts.join(number.to_string()), body["payload"]["data"].as_str().unwrap())
                                     .unwrap();
                                 (201, json!({ "id": number }))
+                            }
+                            ("DELETE", p)
+                                if p.starts_with(&format!("{repo}/deployments/")) && places.at.join("keeps").exists() =>
+                            {
+                                (500, json!({}))
                             }
                             ("DELETE", p) if p.starts_with(&format!("{repo}/deployments/")) => {
                                 std::fs::remove_file(parts.join(p.rsplit('/').next().unwrap())).unwrap();

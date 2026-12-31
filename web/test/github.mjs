@@ -21,7 +21,7 @@ export const github = (publicKey) => async (url, { method, headers, body }) => {
     if (path.startsWith('/app/')) { assert.equal(path, '/app/installations/5/access_tokens'); return answer(201, { token: said.repositories ? 'one' : 'maker' }); }
     return g.installed ? answer(200, { id: 5, account: { type: 'User' } }) : answer(404);
   }
-  if (path === '/user/repos') { assert.equal(token, 'maker'); if (g.exists) return answer(422); assert(said.private && said.auto_init); g.exists = true; return answer(201, {}); }
+  if (path === '/user/repos') { assert.equal(token, 'maker'); if (g.exists) return answer(422); assert(said.private && said.auto_init); g.exists = true; if (g.cut) { g.cut = false; throw new Error('cut'); } return answer(201, {}); }
   assert.equal(token, 'one');
   if (path === repo) return g.exists ? answer(200, { private: g.private }) : answer(404);
   if (path === `${repo}/contents/.github/workflows`) { const names = Object.keys(g.files); return names.length ? answer(200, names.map((p) => ({ type: 'file', path: p, name: p.split('/').at(-1) }))) : answer(404); }
@@ -29,7 +29,7 @@ export const github = (publicKey) => async (url, { method, headers, body }) => {
   if (file) { assert.equal(file, '.github/workflows/nedry.yml'); assert.equal(said.sha, g.files[file] && 's'); g.files[file] = Buffer.from(said.content, 'base64').toString(); return answer(200, {}); }
   if (path === `${repo}/actions/permissions/workflow`) { assert.deepEqual(said, { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false }); return answer(204); }
   if (path.startsWith(`${repo}/rulesets`)) { if (method === 'GET') return answer(200, g.rules); g.rules.push(said); return answer(201, {}); }
-  if (path.startsWith(`${repo}/keys`)) { if (method === 'GET') return answer(200, g.keys); if (g.keys.some((k) => k.key === said.key.split(' ').slice(0, 2).join(' '))) return answer(422); assert.equal(said.read_only, true); g.keys.push({ ...said, key: said.key.split(' ').slice(0, 2).join(' ') }); return answer(201, {}); }
+  if (path.startsWith(`${repo}/keys`)) { if (method === 'GET') return answer(200, g.keys); if (method === 'DELETE') { g.keys = g.keys.filter((k) => `${repo}/keys/${k.id}` !== path); return answer(204); } if (g.keys.some((k) => k.key === said.key.split(' ').slice(0, 2).join(' '))) return answer(422); assert.equal(said.read_only, true); const id = g.keys.length + 1; g.after?.(); g.keys.push({ ...said, id, key: said.key.split(' ').slice(0, 2).join(' ') }); return answer(201, { id }); }
   if (path === '/installation/token') return answer(204);
   throw new Error(`not expected: ${method} ${path}`);
 };

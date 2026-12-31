@@ -130,7 +130,7 @@ async function givePage({ id, hub, sealed, vault: kept, credentials }) {
       // The host does not wait for this any more, and would not keep its key: nothing is made for nobody.
       if (Date.now() / 1000 >= r.expires_at) throw new Stop('late');
       const peers = Object.values(inside.hosts).filter((h) => h.hub === host.hub).flatMap((h) => h.keys);
-      await give(inside.app, host, r, { sure, peers, already: repo.made, made: () => { repo.made = true; }, say: (step) => say(A.steps[step]) });
+      await give(inside.app, host, r, { sure, peers, already: repo.made, lost: repo.lost, until: r.expires_at - 5, made: () => { repo.made = true; }, say: (step) => say(A.steps[step]) });
       const { assertion } = opened;
       opened.vault.close();
       back(host.hub, 'gave', id, pack(assertion));
@@ -140,7 +140,10 @@ async function givePage({ id, hub, sealed, vault: kept, credentials }) {
       deny.disabled = false;
       if (['stranger', 'forged', 'rules', 'key', 'othergate', 'late', 'full'].includes(stop)) return;
       approve.disabled = false;
-      if (opened) approve.textContent = stop === 'writers' ? A.sure : A.retry;
+      repo.lost ||= stop === 'lost';
+      // The next press is the yes to that repository.
+      repo.made ||= stop === 'maybe';
+      if (opened) approve.textContent = ['writers', 'maybe'].includes(stop) ? A.sure : A.retry;
       sure = stop === 'writers' || sure;
       if (stop === 'install') more.replaceChildren(el('a', { class: 'button', target: '_blank', rel: 'noopener noreferrer', href: installPage(opened.vault.inside.app) }, A.atGithub));
       if (stop === 'noapp') more.replaceChildren(el('a', { class: 'button', href: `#app.${kept}.${b64(text.encode(hub))}` }, A.makeApp));

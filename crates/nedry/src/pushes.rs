@@ -202,11 +202,16 @@ impl Daemon {
         self.tell(&event, EventKind::Running);
         let sent = self.hub.github_token(&id).and_then(|token| runner::push(&nedry, &job, token, &self.config.github));
         let exit = i32::from(sent.is_err());
-        audit("push done", &self.config.host, who, detail(Some(exit), sent.as_ref().err().map(String::as_str)));
+        audit(
+            "push done",
+            &self.config.host,
+            who,
+            detail(Some(exit), Some(sent.as_ref().unwrap_or_else(|why| why).as_str()).filter(|s| !s.is_empty())),
+        );
         self.tell(&event, if exit == 0 { EventKind::Done } else { EventKind::Failed });
         self.hub.report(&id, if exit == 0 { "succeeded" } else { "failed" }, Some(exit));
-        if let Some(address) = sent.as_ref().ok().filter(|a| !a.is_empty()) {
-            let said = format!("nedry: the pull request: {address}\n");
+        if let Some(note) = sent.as_ref().ok().filter(|a| !a.is_empty()) {
+            let said = format!("nedry: {note}\n");
             cli.send(&CliEvent::Output { err: true, data: nedry_core::b64(said.as_bytes()) });
         }
         sent.map(|_| 0).map_err(|why| (1, why))

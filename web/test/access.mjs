@@ -50,7 +50,7 @@ const host = { hub: HUB, keys: [points[0]] };
 const access = { repo: 'github:example/web', create: false, key_title: 'nedry/a/bot/read', read_key: 'ssh-ed25519 AAAA nedry/a/bot/read', gate: text };
 const pretend = github(pair.publicKey);
 // The page takes any error of `fetch` for a network that is down: here it is a mistake.
-globalThis.fetch = (...all) => pretend(...all).catch((e) => { console.error(e); process.exit(1); });
+globalThis.fetch = (...all) => pretend(...all).catch((e) => { if (e.message === 'cut') throw e; console.error(e); process.exit(1); });
 const FILE = '.github/workflows/nedry.yml';
 
 start(); await give(app, host, access);
@@ -107,4 +107,17 @@ await no(give(app, host, access), 'writers');
 const many = await workflow(Array.from({ length: 50 }, (_, i) => ({ branches: [`b${i}/*`], keys: rule.keys, tags: [] })), [], HUB);
 start({ files: { [FILE]: many } }); await no(give(app, host, access), 'full');
 assert.equal(now().files[FILE], many);
+// The answer about the new repository was lost: the person says whether it is that one, and one of before is not taken in silence.
+start({ exists: false, cut: true }); await no(give(app, host, { ...access, create: true }), 'lost');
+await no(give(app, host, { ...access, create: true }, { lost: true }), 'maybe');
+assert.equal(now().keys.length + Object.keys(now().files).length, 0);
+await give(app, host, { ...access, create: true }, { already: true });
+assert.equal(now().keys.length, 1);
+// The host stopped waiting: before the first change, and while the key was being added.
+const until = Date.now() / 1000 + 600, clock = Date.now;
+start({ exists: false }); await no(give(app, host, { ...access, create: true }, { until: until - 700 }), 'late');
+assert(!now().exists);
+start({ after: () => { Date.now = () => clock() + 700_000; } }); await no(give(app, host, access, { until }), 'late');
+Date.now = clock;
+assert.equal(now().keys.length, 0);
 console.log('access: ok');
