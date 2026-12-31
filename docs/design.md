@@ -205,7 +205,7 @@ How it is achieved:
 - **A host is added only when its terminal says so.** It checks the answer and reports `added`, `known` (it had that passkey, so nothing changed and nothing is notified) or `refused`, and the phone waits up to 5 seconds for that. If nobody is there any more, nothing is added and the page says so. `approver add` for somebody who can approve there already ends with an error; a second passkey needs `--another`. The QR code survives a restart of the hub, because its secret is in the terminal.
   publish again.
 - **Notifications never block.** They are handed over after the hub acknowledges, so the link always works, and nobody waits for the channel.
-- **The page is one small response**: request, styles and script included, below 120 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
+- **The page is one small response**: request, styles and script included, below 130 KB, without a framework or a second round trip. Deriving the ML-DSA key and signing takes
   53-57 ms in JavaScript on the approver's phone (measured 2026-12-28). The result is pushed to the page.
 - **Every check still runs.** Speed comes from removing waits, never from skipping verification. The local audit line is written before the command starts.
 
@@ -437,11 +437,13 @@ This is the only connection of Nedry that is not post-quantum: the API of GitHub
 
 **The token of the hub** (`crates/nedry-hub/src/github.rs`). A host gets one only for a push of its own that was approved on the hub, only for the repository of that push, and only once. The hub cannot check the passkey, so this is not what protects the repository: it is there so that a host that was broken into cannot start the workflows of the other repositories. A hub that was broken into can: it has the key of the weak app. It still cannot push.
 
-`hub.yaml` says which app it is, and without this nobody is asked to approve a push:
+The owner makes that app from the page of the hub (`/github`, `web/src/github.js`), from a manifest: they only say yes at GitHub. What comes back through the phone is a code that is good once; the hub changes it for the key directly with GitHub, and keeps it in `github-app.json`. There is only one: to make another, the owner removes that file. An app made by hand works too, with this in `hub.yaml`:
 
 ```yaml
 github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}
 ```
+
+Without an app, nobody is asked to approve a push. It is installed in all the repositories, so that a new one needs nothing by hand. The price: a hub that was broken into can start and stop the workflows of all of them, also one that deploys, if it can be started by hand. Whoever does not want that chooses the repositories one by one.
 
 The gate takes an approval up to 5 minutes after its end: the host checked the time when the answer came, and GitHub may be slow to start.
 
@@ -471,7 +473,7 @@ What was checked on 2026-12-31 in the documentation of GitHub and with its API, 
 - The strong credential can be the private key of the app, with which the page makes a token of an hour or less. Creating a repository takes such a token now. A token of the user is not needed, and new apps cannot have one that does not expire from January 2027.
 - There is a permission only to create repositories. The read key and the limit of the other workflows need `Administration`, which can also delete a repository: that is why this credential is never in clear on a server.
 
-The page needs an address that neither the hub nor a host serves: from a host, root there could change it. Whoever can change that page can use the strong credential the next time that it is opened.
+`nedry-hub access-page` prints the page. It needs an address that neither the hub nor a host serves: from a host, root there could change it. Whoever can change that page can use the strong credential the next time that it is opened.
 
 ### How a push works
 
@@ -623,6 +625,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
 | the same, with `page: true` | accepted host | The passkey of the page that gives access. The hub cannot check it, so it only carries the answer |
 | `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
+| `GET /github`, `POST /api/v1/github/app` | phone | Makes the [App that starts the pushes](#writing-to-github-the-gate-of-each-repository), with the code that GitHub gives |
 | `GET`, `POST /api/v1/access/vault`, `GET /back` | phone | What the [page that gives access](#writing-to-github-the-gate-of-each-repository) keeps here, encrypted, and the way back from it |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse

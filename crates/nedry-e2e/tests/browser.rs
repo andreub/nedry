@@ -241,7 +241,7 @@ fn from_a_new_passkey_to_an_approved_command() {
     std::fs::write(w.home(BOT).join("deploy.sh"), "#!/bin/bash\nset -eu\necho \"Desplegando $1\"\n").unwrap();
     let asked = w.ask("host-a", &["--reason", "Publicar la corrección", "--", "bash", "deploy.sh", "web app"]);
     let page = b.open(&format!("/r/{}", asked.id));
-    assert!(page["bytes"].as_u64().unwrap() < 120_000, "{page}");
+    assert!(page["bytes"].as_u64().unwrap() < 130_000, "{page}");
     assert_eq!(b.text("h1"), "Petición");
     let seen = b.text("main");
     for part in [
@@ -1517,6 +1517,13 @@ fn a_push_shows_its_commits_and_files() {
 fn the_page_that_gives_access_does_it_with_one_approval() {
     const PAGE: &str = "https://access.example.com/nedry/";
     let mut w = with_list();
+    let api =
+        nedry_testkey::github::Api::start(&w.dir.join("api"), &w.dir, &w.dir.join("host-a"), &binary("nedry"), "localhost", 0);
+    let hub = w.dir.join("hub.yaml");
+    let text = std::fs::read_to_string(&hub).unwrap();
+    w.stop_hub();
+    std::fs::write(&hub, format!("{text}github: {{api: \"https://localhost:{}\", ca: {}}}\n", api.port, api.ca)).unwrap();
+    w.start_hub();
     w.sign_policies("host-a");
     w.restart_with("host-a", "nedryd.yaml", |t| t + "access_page: https://access.example.com/nedry\n");
     w.connected();
@@ -1555,6 +1562,23 @@ fn the_page_that_gives_access_does_it_with_one_approval() {
         b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" })),
         "https://github.com/apps/nedry-x/installations/new"
     );
+    // The other App, which starts the pushes: its key goes to the hub, and the phone never sees it.
+    b.click("a[href='/github']");
+    b.act(json!({ "op": "has", "at": "h1", "text": "Subidas a GitHub" }));
+    b.shot("a8-second");
+    b.click("button.go");
+    b.phase("ready");
+    b.shot("a9-second-ready");
+    assert_eq!(
+        b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" })),
+        "https://github.com/apps/nedry-push-x/installations/new"
+    );
+    // What comes back without having started here is not used, and there is only one.
+    b.open("/github?code=the-code&state=other");
+    b.phase("there");
+    assert_eq!(api.seen.lock().unwrap().len(), 1);
+    b.open("/settings");
+    assert!(b.text("main").contains("El hub tiene su App"));
     let second = vault(&w);
     assert!(first != second && !second.contains("PRIVATE") && !second.contains("host-a") && !second.contains("nedry-x"));
 

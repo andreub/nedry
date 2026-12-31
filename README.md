@@ -194,7 +194,39 @@ sudo nedry policy check my-host  # what each requester would gain and lose
 sudo nedry policy set my-host    # the same, asks, and changes it without a restart
 ```
 
-**To let a requester use private repositories of GitHub** (0.7.0) without giving it a key: it reads without asking, and each push waits for your approval. Add the rules to its policy, and make one key for each thing:
+**To let a requester use repositories of GitHub** (0.7.0) without giving it a key. It asks for one, you approve once, and from then on it reads without asking and each push waits for your approval:
+
+```bash
+nedry access --reason "To fix the login" github:example/web   # as the user of the requester
+nedry access --new --reason "A place for the notes" github:example/notes   # one that does not exist yet: private
+nedry git setup                                          # once: git clone, pull and push work as always
+nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
+nedry push --reason "Fixes the login" --pr origin bot/login   # and opens a pull request
+nedry push --reason "It is merged" origin --delete bot/login
+```
+
+No host has a key that can write. A workflow in the repository does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request.
+
+To set it up, once:
+
+1. **Serve the page that gives access** on an HTTPS address only for it: not the one of the hub, not a host that has Nedry, and not a site that others can change. A static host is enough. Whoever can change that page can write to your repositories the next time that you approve one.
+
+   ```bash
+   docker run --rm --pull always ghcr.io/andreub/nedry-hub:latest access-page > index.html
+   ```
+
+2. On each host, turn on the policy from the phone (above), add the address of that page to `/etc/nedry/nedryd.yaml`, without the last `/`, and restart `nedryd`:
+
+   ```yaml
+   access_page: https://access.example.com
+   ```
+
+3. `sudo nedry approver access admin` shows a QR code. Scan it with your phone: it makes a passkey for that page, and the two Apps of GitHub, where you only say yes. The first one, which can write, is kept encrypted, and only that passkey opens it. The second one starts the pushes and is in the hub: it cannot write code. Install the first in the repositories that you choose, and the second in all.
+
+<details>
+<summary>By hand, without that page</summary>
+
+Add the rules to the policy of the host:
 
 ```yaml
   - id: bot-read
@@ -215,14 +247,12 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 ```bash
 sudo nedry key add bot github:example/web   # says where to register the key, without write access
 sudo nedry key gate github:example/web      # the workflow for .github/workflows/nedry.yml in the main branch of that repository
-nedry git setup                             # as the user of the requester: git pull and git push work as always
-nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
-nedry push --reason "Fixes the login" --pr origin bot/login   # and opens a pull request
-nedry push --reason "It is merged" origin --delete bot/login
-nedry push --reason "New version" origin v1.2.0           # a tag, of a commit that GitHub already has
+nedry push --reason "New version" origin v1.2.0   # a tag, of a commit that GitHub already has
 ```
 
-No host has a key that can write. That workflow does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request. The hub starts it as a GitHub App, which needs `github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}` in `hub.yaml`, and the permissions to write actions, deployments and pull requests, not contents.
+The hub needs its App: **Settings → Pushes to GitHub** on its page makes it. If you have one already, put `github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}` in `hub.yaml`; it has permission to write actions, deployments and pull requests, not contents.
+
+</details>
 
 **To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
 

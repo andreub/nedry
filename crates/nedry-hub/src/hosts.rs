@@ -400,6 +400,7 @@ nedry-hub host accept NAME CODE      CODE as `nedry host` shows it on that host
 nedry-hub host remove NAME
 nedry-hub passkey list
 nedry-hub passkey remove ID          for a lost one; otherwise use the settings page
+nedry-hub access-page                print the page that gives access to repositories, to serve it on its own address
 nedry-hub version | help
 The configuration is NEDRY_HUB_CONFIG, or /etc/nedry-hub/hub.yaml";
 

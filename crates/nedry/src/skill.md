@@ -27,6 +27,8 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 
 ## GitHub
 
+If you need a repository that `nedry whoami` does not list, ask for it: `nedry access --reason "To fix the login, as you asked" github:owner/name`, or `nedry access --new --reason "..." github:owner/name` for one that does not exist. Only for the work that you were given: one approval lets you read it always. If the person says no, **stop**.
+
 If `nedry whoami` lists repositories, you can use them without any key: `nedry git setup` once, and then `git clone` and `git pull` as always, with addresses such as `git@github.com:owner/name.git`. The files are yours. Do not put `nedry run` before `git`: the files would belong to root.
 
 ```

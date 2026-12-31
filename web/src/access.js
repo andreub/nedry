@@ -44,7 +44,7 @@ export async function accessRequestPage(app, data) {
 }
 
 const ID = /^[\w-]{43}$/;
-export async function backPage(app) {
+export async function backPage(app, { github }) {
   const [what, ...parts] = location.hash.slice(1).split('.'), page = (s) => pageOf(new TextDecoder().decode(unb64(s)));
   const status = el('p', { class: 'status', role: 'status' }, T.saving), body = el('div');
   const say = (message, kind = 'bad') => { status.textContent = message; status.className = `status ${kind}`; };
@@ -75,7 +75,8 @@ export async function backPage(app) {
     async app([vault, slug, from]) {
       if (!/^[\w-]+$/.test(slug)) throw new Error('slug');
       await save(vault, page(from));
-      over('ready', T.appSaved, el('p', {}, T.appSavedNext), el('div', { class: 'actions' }, el('a', { class: 'go button', href: `https://github.com/apps/${slug}/installations/new` }, T.chooseRepos), el('a', { class: 'button', href: '/' }, T.all)));
+      over('ready', T.appSaved, el('p', {}, T.appSavedNext), el('div', { class: 'actions' }, el('a', { class: 'go button', href: `https://github.com/apps/${slug}/installations/new`, target: '_blank', rel: 'noopener noreferrer' }, T.chooseRepos)),
+        ...(github ? [] : [el('p', {}, T.thenSecond), el('div', { class: 'actions' }, el('a', { class: 'go button', href: '/github' }, T.secondApp))]));
     },
     async gave([id, assertion]) { await end(id, 'assertion', unpack(assertion)); },
     async deny([id]) { await end(id, 'deny'); },

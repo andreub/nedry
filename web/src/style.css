@@ -111,6 +111,7 @@ p.claim::before { content: "\00ab"; } p.claim::after { content: "\00bb"; } .clai
 .file { margin: .6rem -1rem 0; border-radius: 0; padding: .8rem 1rem; }
 
 .actions { display: grid; gap: .6rem; margin-top: 1.25rem; }
+.actions + p { margin-top: 1.25rem; }
 /* The same weight for both answers, in the colours that they have in the history. */
 .answer { grid-template-columns: 1fr 1fr; }
 .answer .go { background: #1a6546; color: #fff; }

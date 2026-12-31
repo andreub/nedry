@@ -4,6 +4,7 @@ import { cell, fold, heading, kindOf, panel, target, update, versions, whereCell
 import { challenge, hex, unb64 } from './sign.js';
 import { card, command, el, icon, oddSeen, quoted, safe, section, small, bar, title } from './ui.js';
 import { accessRequestPage, backPage } from './access.js';
+import { githubPage } from './github.js';
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
 import { pageFoot, policyPage, policyRequestPage } from './policy.js';
@@ -65,7 +66,8 @@ else if (data.kind === 'settings') settingsPage(app, data);
 else if (data.kind === 'passkey') passkeyPage(app, data);
 else if (data.kind === 'pair') pairPage(app, data);
 else if (data.kind === 'policy') policyPage(app, data);
-else if (data.kind === 'back') backPage(app);
+else if (data.kind === 'back') backPage(app, data);
+else if (data.kind === 'github') githubPage(app, data);
 else if (data.kind === 'stranger') strangerPage(app, data);
 else if (!data.request) app.replaceChildren(bar(title(T.gone)));
 else if (data.access) accessRequestPage(app, data);

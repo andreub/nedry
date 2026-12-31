@@ -147,7 +147,7 @@ struct Hub {
     identity: identity::Provider,
     viewers: Vec<String>,
     push: Option<push::Push>,
-    github: Option<Arc<github::App>>,
+    github: github::GitHub,
 }
 
 type From = ConnectInfo<identity::Peer>;
@@ -541,6 +541,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", nedry_core::about("nedry-hub"));
         return Ok(());
     }
+    if args.first().is_some_and(|a| a == "access-page") {
+        print!("{}", page::ACCESS);
+        return Ok(());
+    }
     if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h")) {
         println!("{}", hosts::USAGE);
         return Ok(());
@@ -580,7 +584,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         identity: config.identity,
         viewers: config.viewers,
         push,
-        github: config.github.map(github::App::load).transpose()?.map(Arc::new),
+        github: github::GitHub::load(config.github, config.data.as_deref())?,
     });
     hub.close_old();
     if let Some(data) = &config.data {
@@ -622,6 +626,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/passkey", get(list::passkey))
         .route("/pair", get(list::pair))
         .route("/back", get(list::back))
+        .route("/github", get(github::page))
+        .route("/api/v1/github/app", post(github::make))
         .route("/api/v1/access/vault", get(vault::show).post(vault::keep))
         .route("/api/v1/pairings", post(pairings::start))
         .route("/api/v1/pairings/{id}", get(pairings::show).post(pairings::answer))

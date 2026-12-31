@@ -118,13 +118,25 @@ impl Api {
                         };
                         // The app proves who it is, and everything else goes with the token that it got.
                         let app = what.starts_with("POST /app/") || what.ends_with("/installation");
-                        let allowed = if app { head.contains("Bearer eyJ") } else { head.contains("Bearer ghs_pretend\r\n") };
+                        let making = what.starts_with("POST /app-manifests/");
+                        let allowed = if making {
+                            !head.contains("Authorization")
+                        } else if app {
+                            head.contains("Bearer eyJ")
+                        } else {
+                            head.contains("Bearer ghs_pretend\r\n")
+                        };
                         let repo = "/repos/example/web";
                         let parts = places.at.join("parts");
                         let (status, said) = match what.split_once(' ').unwrap() {
                             _ if !allowed || !head.contains("User-Agent: nedry") => {
                                 (401, json!({ "message": "Bad credentials" }))
                             }
+                            // A code is good for one app, and says nothing about anybody.
+                            ("POST", "/app-manifests/the-code/conversions") => (
+                                201,
+                                json!({ "id": 7, "slug": "nedry-push-x", "pem": std::fs::read_to_string(places.at.join("app.pem")).unwrap(), "client_secret": "no" }),
+                            ),
                             ("GET", p) if p == format!("{repo}/installation") => (200, json!({ "id": 5 })),
                             ("POST", "/app/installations/5/access_tokens") => (201, json!({ "token": "ghs_pretend" })),
                             ("GET", p) if p.starts_with(&format!("{repo}/pulls?")) => (200, json!(*pulls.lock().unwrap())),

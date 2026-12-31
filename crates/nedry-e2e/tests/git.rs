@@ -295,6 +295,36 @@ fn the_keys_only_read_and_the_gate_comes_from_the_policy() {
     assert!(!folder.join("web.read.pub").exists() && !run(&["remove", "bot", repo]).0);
 }
 
+/// GitHub gives the key of the app to the hub, which keeps it. Nobody else can bring one.
+#[test]
+#[ignore = "needs systemd"]
+fn the_hub_gets_its_app_with_a_code_and_keeps_it() {
+    let (mut w, _server) = world("");
+    let api = Api::start(&w.dir.join("api"), &w.dir.join("github"), &w.dir.join("host-a"), &binary("nedry"), "localhost", 0);
+    let hub = w.dir.join("hub.yaml");
+    let text = std::fs::read_to_string(&hub).unwrap();
+    w.stop_hub();
+    std::fs::write(&hub, format!("{text}github: {{api: \"https://localhost:{}\", ca: {}}}\n", api.port, api.ca)).unwrap();
+    w.start_hub();
+    let bring = |w: &World, origin: &str, code: &str| w.post(origin, "/api/v1/github/app", &serde_json::json!({ "code": code }));
+    assert_eq!(bring(&w, "https://evil.example.com", "the-code"), 403);
+    for bad in ["", "../../app", "a?b", "a b", &"a".repeat(201)] {
+        assert_eq!(bring(&w, ORIGIN, bad), 400, "{bad}");
+    }
+    assert_eq!(bring(&w, ORIGIN, "another"), 502);
+    let file = w.dir.join("data/github-app.json");
+    assert!(!file.exists());
+    assert_eq!(bring(&w, ORIGIN, "the-code"), 200);
+    let kept = std::fs::read_to_string(&file).unwrap();
+    // Only what it needs: GitHub gives more secrets.
+    assert!(kept.contains("PRIVATE KEY") && !kept.contains("client_secret"));
+    assert_eq!(std::os::unix::fs::MetadataExt::mode(&file.metadata().unwrap()) & 0o777, 0o600);
+    w.stop_hub();
+    w.start_hub();
+    assert_eq!(bring(&w, ORIGIN, "the-code"), 409);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+}
+
 const PUSHES: &str = "  - id: bot-push
     who: bot
     can: git-push

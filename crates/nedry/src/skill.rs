@@ -311,7 +311,10 @@ mod tests {
         for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|w| w.starts_with("--")) {
             // `--delete` goes to Git.
             assert!(
-                word.trim_matches('-').is_empty() || ["--help", "--delete"].contains(&word) || crate::cli::USAGE.contains(word),
+                word.trim_matches('-').is_empty()
+                    || ["--help", "--delete"].contains(&word)
+                    || crate::cli::USAGE.contains(word)
+                    || crate::access::USAGE.contains(word),
                 "{word}"
             );
         }

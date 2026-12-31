@@ -59,7 +59,7 @@ All the daily work with Git and GitHub, without credentials in the hands of the 
 1. **Read private repositories without asking**, only the ones in the policy. Written, in [#47](https://github.com/andreub/nedry/pull/47): it needs a trial with a real private repository.
 2. **Push with approval**, with the commits on the page, to any allowed branch and never to `main`. Creating and deleting branches, and new tags, go the same way. The page and its checks are written, in the same pull request.
 3. **No server can write to GitHub.** A workflow in each repository, the gate, checks the signature of the approver and does the push. Decided on 2026-12-31 and tried with a pretend passkey; it replaces the write keys of that pull request.
-4. **Access to a repository, or a new one, with one approval**: the read key, the gate and the settings of the repository are made then, and nobody does anything by hand at GitHub.
+4. **Access to a repository, or a new one, with one approval**: the read key, the gate and the settings of the repository are made then, and nobody does anything by hand at GitHub. Written, with a page on an address of its own and the two Apps made with a tap: it needs a trial with the real GitHub and a phone.
 
 How it works, what it protects from and what is still to be tried: [the design](docs/design.md#writing-to-github-the-gate-of-each-repository).
 
@@ -107,7 +107,7 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [x] New tags, and deleting a branch
 - [ ] The first approved push to a real repository
 - [x] The gate, instead of the write keys
-- [ ] Access to a repository, or a new one, with one approval
+- [x] Access to a repository, or a new one, with one approval
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked

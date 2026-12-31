@@ -12,6 +12,8 @@ const STYLE: &str = include_str!("../../../web/dist/style.css");
 const SCRIPT: &str = include_str!("../../../web/dist/app.js");
 const WORKER: &str = include_str!("../../../web/dist/sw.js");
 const MANIFEST: &str = include_str!("../../../web/dist/manifest.webmanifest");
+/// The page that gives access to repositories, for whoever puts it on its own address.
+pub const ACCESS: &str = include_str!("../../../web/dist/access/index.html");
 const ICON_PNG: &[u8] = include_bytes!("../../../web/dist/icon.png");
 const ICON: &str = include_str!("../../../web/dist/icon.svg");
 
@@ -19,6 +21,8 @@ pub struct Page {
     before: String,
     after: String,
     policy: String,
+    /// The same, for the page that sends a form to GitHub. It comes back to this hub.
+    form_policy: String,
     /// Changes when the page does, so that an open one knows that it is old.
     id: String,
 }
@@ -30,14 +34,16 @@ fn source(code: &str) -> String {
 impl Page {
     pub fn new() -> Self {
         let (before, after) = PAGE.split_once("{{DATA}}").unwrap_or((PAGE, ""));
+        let policy = format!(
+            "default-src 'none'; script-src {}; style-src {}; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            source(SCRIPT),
+            source(STYLE)
+        );
         Page {
             before: before.replace("{{STYLE}}", STYLE),
             after: after.replace("{{SCRIPT}}", SCRIPT),
-            policy: format!(
-                "default-src 'none'; script-src {}; style-src {}; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-                source(SCRIPT),
-                source(STYLE)
-            ),
+            form_policy: policy.replace("form-action 'none'", "form-action https://github.com 'self'"),
+            policy,
             id: nedry_core::b64(&sha256(&[PAGE.as_bytes(), SCRIPT.as_bytes(), STYLE.as_bytes()])),
         }
     }
@@ -48,11 +54,19 @@ impl Page {
 
     /// `None` shows that the request does not exist.
     pub fn render(&self, view: Option<&impl Serialize>) -> Response {
+        self.with(view, &self.policy)
+    }
+
+    pub fn render_form(&self, view: &impl Serialize) -> Response {
+        self.with(Some(view), &self.form_policy)
+    }
+
+    fn with(&self, view: Option<&impl Serialize>, policy: &str) -> Response {
         let data = view.and_then(|v| serde_json::to_string(v).ok()).unwrap_or_else(|| "{}".into());
         // The values are base64url and fixed words, but nothing should be able to close the script element.
         let data = data.replace('<', "\\u003c");
         let mut response = Html(format!("{}{data}{}", self.before, self.after)).into_response();
-        if let Ok(value) = HeaderValue::from_str(&self.policy) {
+        if let Ok(value) = HeaderValue::from_str(policy) {
             response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, value);
         }
         response
