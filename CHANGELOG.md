@@ -21,9 +21,9 @@ To explore it, with a pretend GitHub: `demo/demo.sh tour 0.6`.
 
 ### Better
 
-- **News that the browser loses are told again**: if the notification of a new host or passkey is not there after it was shown, the next push tells it once more.
+- **News that the browser loses are told again**: if the notification of a new host or passkey is missing right after it was shown, the next push tells it once more. One that is lost later is not repeated.
 - **An iPhone removes the notification of what was answered.** It ignores that during the first 30 seconds of a notification, so Nedry asks again later. On another iPhone, "Already handled" takes its place until Nedry is opened.
-- **A Mac with Safari does not get "Already handled" any more**: Safari cannot remove the old notification there, so it was one more. The old one has to be closed by hand.
+- **A Mac with Safari gets no push any more when a request is answered**: Safari cannot remove the old notification there, so "Already handled" was one more. The old one has to be closed by hand. "Already handled" can still come if the answer is faster than the notification.
 - **After an update of the hub, an open list loads itself again**, so a phone does not go on with the old page.
 - **The settings say which version the hub has.**
 - **"There is more below" never skips a part**, not even in a very low window: it goes on by less than what is in view.
@@ -31,7 +31,7 @@ To explore it, with a pretend GitHub: `demo/demo.sh tour 0.6`.
 ### When you update
 
 - Works together with 0.5.0, in both directions.
-- The notifications of an iPhone or a Mac change the next time that Nedry is opened there. This one time, load the page again by hand: the list of 0.5.0 does not do it alone.
+- The notifications of an iPhone or a Mac change the next time that the list of requests is opened there: the page of one request is not enough. This one time, load the list again by hand: the one of 0.5.0 does not do it alone.
 
 ## 0.5.0 (2026-12-30)
 
