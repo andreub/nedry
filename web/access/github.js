@@ -1,6 +1,6 @@
 // What this page does at GitHub, with the key of its App, and nothing else does: it gives access to a repository, or creates one.
 import { b64, hex, join, sha256, unb64 } from '../src/sign.js';
-import { rulesOf, settingsOf, workflow } from './gate.js';
+import { MOST, rulesOf, settingsOf, workflow } from './gate.js';
 
 const API = 'https://api.github.com', text = new TextEncoder();
 const FILE = '.github/workflows/nedry.yml';
@@ -66,8 +66,8 @@ async function writers(key, at) {
   const files = need(list, 'workflows', 200).filter((f) => f.type === 'file' && /\.ya?ml$/.test(f.name) && f.path !== FILE);
   const found = await Promise.all(files.map(async (f) => {
     const said = unbase64(need(await call(key, 'GET', `${at}/contents/${f.path.split('/').map(encodeURIComponent).join('/')}`), f.name, 200).content);
-    // Only the lines that are a comment: a `#` further on may be part of a name.
-    return /\bcontents['"]?\s*:\s*['"]?write\b|\bwrite-all\b/.test(said.replace(/^[ \t]*#.*$/gm, '')) ? f.name : null;
+    // With the comments and without them: a `#` may be part of a name, and a comment may be between the two words.
+    return [said.replace(/^[ \t]*#.*$/gm, ''), said.replace(/#.*$/gm, '')].some((s) => /\bcontents['"]?\s*:\s*['"]?write\b|\bwrite-all\b/.test(s)) ? f.name : null;
   }));
   return found.filter(Boolean);
 }
@@ -110,6 +110,7 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
   const mine = settingsOf(await workflow(rules, [], host.hub));
   if (before && kept?.origin_sha256 !== mine.origin_sha256) throw new Stop('othergate');
   const content = await workflow(rules, before ? rulesOf(kept, peers) : [], host.hub);
+  if (settingsOf(content).rules.length > MOST) throw new Stop('full');
   if (content !== before) {
     const put = await call(key, 'PUT', `${at}/contents/${FILE}`, { message: 'Nedry: pushes that the owner approves', content: base64(text.encode(content)), ...(before ? { sha: old.body.sha } : {}) });
     if (put.status === 409 || (put.status === 422 && /rule|protect/i.test(put.body?.message ?? ''))) throw new Stop('protected');

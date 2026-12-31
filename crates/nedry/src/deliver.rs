@@ -169,10 +169,10 @@ impl GitHub {
     }
 
     /// GitHub makes the workflows of a pull request wait for somebody when a workflow, here the gate, brought the new commits.
-    /// The person approved this push already. `false` if some still wait: that button is there.
+    /// The person approved this push already. `false` if some may still wait: that button is there.
     fn start_checks(&self, slot: &mut Option<Connection>, new: &str) -> bool {
         let waiting = format!("/actions/runs?event=pull_request&status=action_required&per_page=100&head_sha={new}");
-        let (start, mut seen, mut left) = (Instant::now(), false, false);
+        let (start, mut seen, mut left) = (Instant::now(), false, true);
         while start.elapsed() < CHECKS {
             // An answer that is lost says nothing about them.
             if let Ok(said) = self.call(slot, "GET", &waiting, &Value::Null) {

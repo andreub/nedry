@@ -138,7 +138,7 @@ async function givePage({ id, hub, sealed, vault: kept, credentials }) {
       const stop = e instanceof Stop ? e.code : e.message === 'rules' ? 'rules' : null;
       say(stop === 'rules' ? A.stops.rules() : explain(e), 'bad');
       deny.disabled = false;
-      if (['stranger', 'forged', 'rules', 'key', 'othergate', 'late'].includes(stop)) return;
+      if (['stranger', 'forged', 'rules', 'key', 'othergate', 'late', 'full'].includes(stop)) return;
       approve.disabled = false;
       if (opened) approve.textContent = stop === 'writers' ? A.sure : A.retry;
       sure = stop === 'writers' || sure;

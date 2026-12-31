@@ -343,6 +343,15 @@ impl World {
         self.hosts[host].1.lock().unwrap().clone()
     }
 
+    /// Waits until that is in its log, which comes through a pipe and may be later than the answer to the requester.
+    pub fn logged(&self, host: &str, text: &str) {
+        let start = Instant::now();
+        while !self.log(host).contains(text) {
+            assert!(start.elapsed() < PATIENCE, "{text:?} is not in the log of {host}: {}", self.log(host));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     pub fn hub_log(&self) -> String {
         self.hub.as_ref().map_or_else(String::new, |hub| hub.1.lock().unwrap().clone())
     }

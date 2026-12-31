@@ -170,9 +170,16 @@ impl Api {
                                 // It waits until somebody approves it.
                                 let done =
                                     seen.lock().unwrap().iter().any(|(what, _)| what.ends_with("/actions/runs/31/approve"));
+                                let done = done && !places.at.join("stuck").exists();
                                 (200, json!({ "workflow_runs": if done { json!([]) } else { json!([{ "id": 31 }]) } }))
                             }
-                            ("POST", p) if p == format!("{repo}/actions/runs/31/approve") => (201, json!({})),
+                            ("POST", p) if p == format!("{repo}/actions/runs/31/approve") => {
+                                if places.at.join("stuck").exists() {
+                                    (403, json!({}))
+                                } else {
+                                    (201, json!({}))
+                                }
+                            }
                             _ => (404, json!({ "message": "Not Found" })),
                         };
                         let text = if said.is_null() { String::new() } else { said.to_string() };

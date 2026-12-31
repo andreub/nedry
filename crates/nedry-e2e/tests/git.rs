@@ -487,7 +487,7 @@ fn nothing_is_pushed_without_the_right_approval() {
     let ended = asked.end();
     assert!(ended.code != 0 && ended.stderr.contains("the approval did not verify"), "{}", ended.stderr);
     w.reaches(&id, "rejected");
-    assert!(w.log("host-a").contains("ALERT bad approval"));
+    w.logged("host-a", "ALERT bad approval");
 
     // Whoever asked leaves.
     let mut child = push(&w, &["origin", "HEAD:bot/x"]).process_group(0).spawn().unwrap();
@@ -722,10 +722,14 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     assert_eq!(seen("POST /repos/example/web/pulls").len(), 1);
     // GitHub made its workflows wait for somebody, and this approval was enough.
     assert_eq!(seen("POST /repos/example/web/actions/runs/31/approve").len(), 1);
+    // If GitHub does not let it, the push is done all the same and the requester knows what is left.
+    std::fs::write(w.dir.join("api/stuck"), "").unwrap();
+    commit(&w, "And one more", "last");
+    assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("/pull/1 (its workflows wait: press"));
     // The workflows of the main branch that want to know about each push.
     let told = std::fs::read_to_string(w.dir.join("api/told")).unwrap();
     let told: Vec<Value> = told.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(told.len(), 3);
+    assert_eq!(told.len(), 4);
     assert_eq!((&told[2]["event_type"], &told[2]["client_payload"]["ref"]), (&json!("nedry-push"), &json!("refs/heads/bot/x")));
 
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
@@ -791,7 +795,7 @@ fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
     let hub = w.key.prove(nedry_core::ACCESS_CONTEXT, &bytes, ORIGIN, NAME).assertion;
     assert_eq!(w.answer(&asked.id, &hub), 200);
     assert_ne!(asked.end().code, 0);
-    assert!(w.log("host-a").contains("ALERT bad approval"));
+    w.logged("host-a", "ALERT bad approval");
     let (asked, bytes, _) = ask_access(&w, &tells["host_key"], &[repo]);
     std::fs::write(w.dir.join("host-a/policy.yaml"), format!("{before}# changed\n")).unwrap();
     assert_eq!(w.answer(&asked.id, &sign(&bytes)), 200);
@@ -816,7 +820,8 @@ fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
     let ended = asked.end();
     assert!(ended.code == 0 && ended.stderr.contains("ask to push to bot/*"), "{}", ended.stderr);
     w.reaches(&id, "succeeded");
-    assert!(policy(&w).starts_with(before.trim_end()) && w.log("host-a").contains(r#""audit":"access""#));
+    assert!(policy(&w).starts_with(before.trim_end()));
+    w.logged("host-a", r#""audit":"access""#);
 
     // At once, without anything by hand.
     let out = git(&w, "bot", BOT, &["clone", "-q", url]);

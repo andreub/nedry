@@ -59,7 +59,7 @@ fn a_command_can_run_as_another_user() {
     let end = asked.end();
     assert_eq!((end.code, end.stdout.as_str()), (0, "www-data\n/var/www\n1\n"), "{}", end.stderr);
     assert_eq!(end.stderr.matches("ermission denied").count(), 2, "{}", end.stderr);
-    assert!(w.log("host-a").contains("\"as\":\"www-data\""));
+    w.logged("host-a", "\"as\":\"www-data\"");
 
     // What the policy does not name never reaches the phone.
     for (who, uid, user) in [("bot", BOT, "daemon"), ("reviewer", REVIEWER, "www-data"), ("bot", BOT, "33"), ("bot", BOT, "")] {

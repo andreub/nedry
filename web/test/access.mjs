@@ -101,4 +101,10 @@ start(); await no(give(app, host, { ...access, gate: guest }, { peers: points })
 // A `#` inside of a name does not hide what comes after it.
 start({ files: { '.github/workflows/one.yml': '{"name":"CI #1","on":"push","permissions":{"contents":"write"},"jobs":{}}' } });
 await no(give(app, host, access), 'writers');
+start({ files: { '.github/workflows/two.yml': 'on: push\npermissions:\n  contents: # for the release\n    write\n' } });
+await no(give(app, host, access), 'writers');
+// As many rules as can be read back, and not one more.
+const many = await workflow(Array.from({ length: 50 }, (_, i) => ({ branches: [`b${i}/*`], keys: rule.keys, tags: [] })), [], HUB);
+start({ files: { [FILE]: many } }); await no(give(app, host, access), 'full');
+assert.equal(now().files[FILE], many);
 console.log('access: ok');

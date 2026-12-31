@@ -16,13 +16,15 @@ export function settingsOf(workflow) {
 }
 
 // A whole name, or a start and `*`. Never everything, because one of them would be the main branch.
+/** More would not be read back. */
+export const MOST = 50;
 const NAME = /^[\w.@+-]+(\/[\w.@+-]+)*(\/?\*)?$/;
 const fine = (list) => Array.isArray(list) && list.length < 100 && list.every((n) => typeof n === 'string' && n.length < 200 && NAME.test(n));
 
 /** Only what the person can see and only for the passkeys that this page knows. Throws if there is anything else. */
 export function rulesOf(settings, points) {
   const known = points.map((p) => usual(join(SPKI, unb64(p)))), rules = settings?.rules;
-  if (!Array.isArray(rules) || !rules.length || rules.length > 50) throw new Error('rules');
+  if (!Array.isArray(rules) || !rules.length || rules.length > MOST) throw new Error('rules');
   return rules.map(({ branches, tags, keys, ...more }) => {
     if (Object.keys(more).length || !fine(branches) || !fine(tags) || !Array.isArray(keys) || !keys.length || !keys.every((k) => known.includes(k))) throw new Error('rules');
     return { branches, keys, tags };

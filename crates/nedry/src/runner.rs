@@ -308,7 +308,7 @@ pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &Gi
     command.arg("--").arg(nedry).args(["gate-push", &github.api]);
     let mut said = Vec::new();
     collect(command, line.as_slice().chain(job.pack()), &mut said, 1024, GATE_TIME)?;
-    Ok(String::from_utf8_lossy(&said).trim().chars().filter(char::is_ascii_graphic).collect())
+    Ok(String::from_utf8_lossy(&said).trim().chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect())
 }
 
 /// The gate has its own time to wait, which is shorter.
