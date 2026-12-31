@@ -80,7 +80,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Two at once would not know which one is the last.
-    concurrency: latest
+    concurrency:
+      group: latest
+      # Each one waits for its turn: by default, an older release could take the place of the newest one that waits.
+      queue: max
     permissions:
       contents: read
       packages: write
