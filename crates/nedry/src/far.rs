@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nedry_core::{
-    Ask, CliEvent, EXIT_DENIED, EXIT_REFUSED, EXIT_UNAVAILABLE, FarAsk, FarAsked, FarEvents, PROTOCOL_FAR, REQUEST_SECONDS,
+    Ask, CliEvent, EXIT_DENIED, EXIT_REFUSED, EXIT_UNAVAILABLE, FarAsk, FarAsked, FarEvents, MAX_REQUEST_SECONDS, PROTOCOL_FAR,
     Requester, check_shape, random_id, unb64, valid_name,
 };
 
@@ -333,9 +333,9 @@ impl Daemon {
                 }
             };
             let _ = end.why.set(why);
-            // Somebody could approve what nobody waits for, so it insists as long as a request lasts.
+            // Somebody could approve what nobody waits for, so it insists as long as the longest request.
             let start = Instant::now();
-            while !matches!(daemon.hub.post_now(&path, b""), Ok(200 | 404)) && start.elapsed().as_secs() < REQUEST_SECONDS {
+            while !matches!(daemon.hub.post_now(&path, b""), Ok(200 | 404)) && start.elapsed().as_secs() < MAX_REQUEST_SECONDS {
                 std::thread::sleep(Duration::from_secs(1));
             }
         });

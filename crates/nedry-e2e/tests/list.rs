@@ -163,7 +163,7 @@ fn a_push_that_waits_for_an_iphone_survives_a_restart_of_the_hub() {
     let kept = w.dir.join("data/push-late.json");
     let start = std::time::Instant::now();
     while !kept.exists() {
-        assert!(start.elapsed() < Duration::from_secs(5), "it is not on the disk");
+        assert!(start.elapsed() < PATIENCE, "it is not on the disk");
         std::thread::sleep(Duration::from_millis(20));
     }
     w.stop_hub();
@@ -173,6 +173,94 @@ fn a_push_that_waits_for_an_iphone_survives_a_restart_of_the_hub() {
     assert!(w.push.as_ref().unwrap().wait(2)[1].0.starts_with("POST /later "));
     std::thread::sleep(Duration::from_millis(300));
     assert!(!kept.exists(), "only once");
+}
+
+#[test]
+fn a_policy_that_is_not_the_one_of_its_folder_is_told_once() {
+    let mut w = world();
+    let platform_port = w.push.as_ref().unwrap().port;
+    assert_eq!(subscribe(&w, ORIGIN, &format!("https://localhost:{platform_port}/sub")), 200);
+    for (host, after) in [("host-a", ", after_minutes: 0"), ("host-b", "")] {
+        let folder = w.dir.join(format!("folder-{host}"));
+        std::fs::create_dir(&folder).unwrap();
+        for file in ["policy.yaml", "requesters.yaml"] {
+            std::fs::copy(w.dir.join(host).join(file), folder.join(file)).unwrap();
+        }
+        let line = format!("policy_folder: {{path: {}{after}}}\n", folder.display());
+        w.restart_with(host, "nedryd.yaml", |t| t + &line);
+    }
+    w.connected();
+    let status = |host: &str| {
+        let mut c = std::process::Command::new(binary("nedry"));
+        let out = c.arg("status").env("NEDRY_SOCKET", w.dir.join(format!("run-{host}/root.sock"))).output().unwrap();
+        // It is no failure: an update looks at this to know if Nedry works.
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let shown = |host: &str| {
+        let page = String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap();
+        let row = page.split_once(&format!(r#"{{"name":"{host}","#)).unwrap().1;
+        row.split_once(r#""differs":"#).unwrap().1.starts_with("true")
+    };
+    assert!(!status("host-a").contains("NOTE") && !shown("host-a"));
+
+    for host in ["host-a", "host-b"] {
+        std::fs::write(w.dir.join(format!("folder-{host}/policy.yaml")), "secret: 1\n").unwrap();
+        assert!(status(host).contains("NOTE: policy.yaml is not the one of "), "{}", status(host));
+    }
+    soon("the hub does not know it", || shown("host-a"));
+    let calls = w.push.as_ref().unwrap().wait(1);
+    assert!(calls[0].0.starts_with("POST /sub ") && calls[0].0.contains("TTL: 86400\r\n"));
+    let page = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
+    assert_eq!(page.matches(r#""what":"policy-differs","name":"host-a""#).count(), 1);
+    // The usual hour has not passed on the other one. What is not a policy may be any file, so it never leaves the host.
+    let policy = || String::from_utf8(w.call(None, "GET", "/policy/host-a", b"").1).unwrap();
+    assert!(!shown("host-b") && policy().contains(r#""differs":true,"folder":null"#), "{}", policy());
+    let kept = std::fs::read_to_string(w.dir.join("data/policies.json")).unwrap();
+    for (place, text) in [("the list", page), ("the policy", policy()), ("the disk of the hub", kept)] {
+        let found = text.split_once("secret: 1").map(|(_, after)| after.chars().take(80).collect::<String>());
+        assert_eq!(found, None, "{place}");
+    }
+    // A real one is shown.
+    let other = POLICY.replace("bot-any", "bot-other");
+    std::fs::write(w.dir.join("folder-host-a/policy.yaml"), &other).unwrap();
+    soon("the phone cannot see it", || policy().contains(r#""folder":{"policy":"#) && policy().contains("bot-other"));
+
+    // Something that is not a file does not stop the host. After the next heartbeats, it was told once.
+    let file = w.dir.join("folder-host-a/policy.yaml");
+    std::fs::remove_file(&file).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&file).status().unwrap().success());
+    assert!(status("host-a").contains("NOTE: the policy cannot be compared with its folder"), "{}", status("host-a"));
+    std::thread::sleep(Duration::from_secs(11));
+    assert_eq!(w.push.as_ref().unwrap().calls.lock().unwrap().len(), 1);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::copy(w.dir.join("host-a/policy.yaml"), &file).unwrap();
+    soon("the hub still says it", || !shown("host-a"));
+    assert!(policy().contains(r#""differs":false,"folder":null"#) && !policy().contains("bot-other"));
+    assert!(!status("host-a").contains("NOTE"));
+
+    // A host that starts again goes on saying it, and it is not news.
+    std::fs::write(&file, &other).unwrap();
+    soon("the hub does not know it", || shown("host-a"));
+    let calls = w.push.as_ref().unwrap().wait(2).len();
+    w.stop_host("host-a");
+    w.start_host("host-a");
+    w.connected();
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(String::from_utf8(w.call(None, "GET", "/policy/host-a", b"").1).unwrap().contains(r#""differs":true"#));
+    assert_eq!(w.push.as_ref().unwrap().calls.lock().unwrap().len(), calls);
+
+    // The other one has been different for two hours, and its nedryd started now.
+    w.stop_host("host-b");
+    let mark = std::fs::File::options().write(true).open(w.dir.join("run-host-b/policy-differs")).unwrap();
+    mark.set_modified(std::time::SystemTime::now() - Duration::from_secs(7200)).unwrap();
+    w.start_host("host-b");
+    w.connected();
+    let page = || String::from_utf8(w.call(None, "GET", "/policy/host-b", b"").1).unwrap();
+    soon("it forgot since when", || page().contains(r#""differs":true"#));
+    // When they are the same again, the next time counts from zero.
+    std::fs::copy(w.dir.join("host-b/policy.yaml"), w.dir.join("folder-host-b/policy.yaml")).unwrap();
+    soon("the mark is still there", || !w.dir.join("run-host-b/policy-differs").exists());
 }
 
 #[test]
@@ -247,7 +335,7 @@ fn a_push_tells_that_a_request_does_not_wait_any_more() {
     asked.end();
     let heads = next(1);
     assert!(
-        heads[0].starts_with("POST /tablet ") && heads[0].contains("TTL: 3600\r\n") && heads[0].contains("Urgency: normal\r\n")
+        heads[0].starts_with("POST /tablet ") && heads[0].contains("TTL: 86400\r\n") && heads[0].contains("Urgency: normal\r\n")
     );
     assert_eq!(waiting(), "[]");
 
@@ -284,7 +372,7 @@ fn subscriptions_and_the_key_survive_a_restart() {
     w.stop_hub();
     w.start_hub();
     assert_eq!(key(home(&w).1), before);
-    std::thread::sleep(Duration::from_millis(2500));
+    w.has_stream("host-a");
     let asked = w.ask("host-a", &["--", "true"]);
     w.push.as_ref().unwrap().wait(1);
     w.deny(&asked.id);
@@ -338,7 +426,7 @@ fn the_certificate_comes_from_tailscale_and_is_renewed() {
     std::fs::write(w.dir.join("cert.pem"), new.cert.pem()).unwrap();
     let start = std::time::Instant::now();
     while !connects(&w.client(None)) {
-        assert!(start.elapsed() < Duration::from_secs(5), "the new certificate is not in use");
+        assert!(start.elapsed() < PATIENCE, "the new certificate is not in use");
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!connects(&old));
@@ -363,7 +451,7 @@ fn a_request_from_the_disk_waits_again_with_its_passkeys() {
     let folder = w.dir.join("data/requests");
     std::fs::write(folder.join(format!("{}.json", asked.id)), kept.to_string()).unwrap();
     w.start_hub();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while view(&w)["phase"] != "pending" {
         assert!(std::time::Instant::now() < deadline, "{}", view(&w));
         std::thread::sleep(Duration::from_millis(50));
@@ -377,13 +465,14 @@ fn a_request_from_the_disk_waits_again_with_its_passkeys() {
 #[test]
 fn a_command_that_ends_without_the_hub_is_not_running_for_ever() {
     let mut w = world();
-    let asked = w.ask("host-a", &["--", "sleep", "2"]);
+    let go = w.dir.join("go");
+    let asked = w.ask("host-a", &["--", "sh", "-c", &format!("while [ ! -e {} ]; do sleep 0.1; done", go.display())]);
     let phase = |w: &World| -> String {
         let (_, body) = w.call(None, "GET", &format!("/api/v1/requests/{}", asked.id), b"");
         serde_json::from_slice::<serde_json::Value>(&body).map_or(String::new(), |v| v["phase"].as_str().unwrap_or("").into())
     };
     let until = |w: &World, wanted: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + PATIENCE;
         while phase(w) != wanted {
             assert!(std::time::Instant::now() < deadline, "{} and not {wanted}", phase(w));
             std::thread::sleep(Duration::from_millis(50));
@@ -391,9 +480,9 @@ fn a_command_that_ends_without_the_hub_is_not_running_for_ever() {
     };
     w.approve(&asked.id);
     until(&w, "running");
-    std::thread::sleep(Duration::from_millis(200));
     w.stop_hub();
-    std::thread::sleep(Duration::from_millis(2500));
+    std::fs::write(&go, "").unwrap();
+    soon("it did not end", || w.log("host-a").contains("\"audit\":\"done\""));
     w.start_hub();
     until(&w, "succeeded");
     assert_eq!(asked.end().code, 0);

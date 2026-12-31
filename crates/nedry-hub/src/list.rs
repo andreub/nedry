@@ -160,7 +160,7 @@ pub enum Screen {
     /// Where this person adds a host. The secret of its link never gets here.
     Pair { passkeys: Vec<passkeys::Shown> },
     /// The policy of a host, and the ones that it had.
-    Policy { host: String, signed: bool, versions: serde_json::Value },
+    Policy { host: String, signed: bool, differs: bool, folder: Option<nedry_core::FolderPolicy>, versions: serde_json::Value },
     /// The device is not in `viewers`, or nobody knows who it is.
     Stranger { device: Option<Device> },
 }

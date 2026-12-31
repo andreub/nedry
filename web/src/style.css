@@ -189,3 +189,8 @@ textarea:focus-visible { outline: 3px solid var(--ink); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
 .source { margin-top: 1.4rem; }
 .source a { color: inherit; }
+.diff { margin-top: .8rem; } .diff div { display: flex; gap: .5rem; padding: .15rem .5rem; } .diff div + div { margin-top: 1px; }
+.diff code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85em; } .diff span, .legend span { font-weight: 700; }
+.legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .9rem; }
+.here { color: var(--bad); } .there { color: var(--good); } .diff .here { background: var(--bad-ground); } .diff .there { background: color-mix(in srgb, var(--good) 14%, transparent); }
+#folder { background: transparent; border-color: currentColor; }

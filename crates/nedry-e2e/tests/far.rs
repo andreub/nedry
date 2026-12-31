@@ -213,14 +213,14 @@ fn the_hub_can_start_again_while_the_command_runs() {
     w.stop_hub();
     // It ends while there is no hub.
     std::fs::write(&go, "").unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(w.log("host-b").contains("\"audit\":\"done\"") && undelivered() == 1);
+    soon("it did not end", || w.log("host-b").contains("\"audit\":\"done\""));
+    assert_eq!(undelivered(), 1);
     w.start_hub();
     let end = asked.end();
     assert_eq!((end.code, end.stdout.as_str()), (5, "before\nafter\n"), "{}", end.stderr);
     let start = Instant::now();
     while undelivered() != 0 {
-        assert!(start.elapsed() < Duration::from_secs(5), "it was delivered, and is still counted");
+        assert!(start.elapsed() < PATIENCE, "it was delivered, and is still counted");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -268,7 +268,7 @@ fn a_host_that_cannot_be_reached_is_said_at_once() {
     }
     w.stop_host("host-b");
     assert_eq!(refused(&w, "host-a", ME, &["--on", "host-b", "--", "true"]).0, 123);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < PATIENCE);
 }
 
 #[test]

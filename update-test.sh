@@ -48,7 +48,7 @@ cat > "$dir/hub/compose.yaml" <<C
 name: $name
 services:
   hub:
-    image: \${NEDRY_HUB_IMAGE:-$name/hub:1.0.0}
+    image: \${NEDRY_HUB_IMAGE:-$name/hub:latest}
     restart: unless-stopped
     network_mode: none
     environment: {OTHER: "\${OTHER:?}"}
@@ -60,8 +60,8 @@ echo 'KEPT=yes' > "$dir/hub/.env"
 
 tool() { docker run --rm --name "$name-tool" -v /var/run/docker.sock:/var/run/docker.sock -v "$dir:$dir" -v "$dir/conf:/conf:ro" -v "$PWD/examples/hub/nedry-hub-update:/update:ro" "$name/tool" sh -c "cp $dir/bin/nedry /usr/local/bin/ && cp /conf /etc/nedry-hub-update.conf && chmod 600 /etc/nedry-hub-update.conf && $1"; }
 bad() { echo "BAD $1"; cat "$dir/said" 2> /dev/null || true; exit 1; }
-# A clean start with 1.0.0.
-fresh() { tool "cd $dir/hub && export OTHER=x && docker compose down -t 0 2> /dev/null; rm -rf data data.*; mkdir data; echo good > data/keys; echo KEPT=yes > .env; docker compose up -d 2> /dev/null; sleep 1" > /dev/null; }
+# A clean start with 1.0.0, as `latest`.
+fresh() { tool "docker tag $name/hub:1.0.0 $name/hub:latest; cd $dir/hub && export OTHER=x && docker compose down -t 0 2> /dev/null; rm -rf data data.*; mkdir data; echo good > data/keys; echo KEPT=yes > .env; docker compose up -d 2> /dev/null; sleep 1" > /dev/null; }
 # update VERSION EXIT-CODE VERSION-AFTERWARDS WORDS
 update() {
   code=0
@@ -81,6 +81,10 @@ update 1.5.0 2 1.0.0 "says that it is '9.9.9'"
 update 1.2.0 1 1.0.0 '1.0.0 works again'
 grep -q broken "$dir/hub/data.failed/keys" || bad "what the new hub wrote is not there to look at it"
 update 1.3.0 1 1.0.0 '1.0.0 works again'
+# `latest` is another one since the hub started: it goes back to the one that ran.
+fresh
+docker tag "$name/hub:1.3.0" "$name/hub:latest"
+update 1.2.0 1 1.0.0 '1.0.0 works again'
 update 1.4.0 1 1.0.0 '1.0.0 works again'
 update 1.1.0 0 1.1.0 'the hub has Nedry 1.1.0'
 # Whoever starts it by hand later gets the same one.

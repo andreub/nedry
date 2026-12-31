@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use nedry_core::{Ask, Branch, Permission, Repo, Requester, Step, label, unb64, valid_name, valid_user};
+use nedry_core::{
+    Ask, Branch, MAX_REQUEST_SECONDS, Permission, REQUEST_SECONDS, Repo, Requester, Step, label, unb64, update_of, valid_name,
+    valid_user,
+};
 use serde::{Deserialize, Deserializer};
 
 mod diff;
@@ -37,6 +40,9 @@ struct Rule {
     #[serde(default)]
     return_output: Option<bool>,
     can: Can,
+    /// How many hours its requests wait for an answer, instead of the usual minutes.
+    #[serde(default)]
+    wait_hours: Option<u64>,
     /// Names of users. Only for commands.
     #[serde(default)]
     run_as: Vec<String>,
@@ -54,19 +60,36 @@ struct Rule {
     approvers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Can {
     /// Any command.
     Any,
     GitRead,
     GitPush,
+    /// Only to change the version of Nedry, on a host or on the hub.
+    Updates,
+}
+
+/// What somebody asks for, as the rules tell it apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    Command,
+    Update,
+}
+
+impl Wish {
+    /// Of a request whose programs are resolved: before that, a name without a path is not known to be an update.
+    pub fn of(steps: &[Step], files: usize, env: &BTreeMap<String, String>) -> Self {
+        if update_of(steps, files, env).is_some() { Wish::Update } else { Wish::Command }
+    }
 }
 
 impl Can {
     fn name(self) -> &'static str {
         match self {
             Can::Any => "any",
+            Can::Updates => "updates",
             Can::GitRead => "git-read",
             Can::GitPush => "git-push",
         }
@@ -147,12 +170,27 @@ pub enum Decision {
         approvers: Vec<String>,
         /// Always true for a requester of this host.
         return_output: bool,
+        /// How long it waits for an answer, in seconds.
+        seconds: u64,
     },
 }
 
 impl Rule {
     fn label(&self) -> String {
         label(&self.who, self.from.as_deref())
+    }
+
+    fn covers(&self, wish: Wish) -> bool {
+        match self.can {
+            Can::Any => true,
+            Can::Updates => wish == Wish::Update,
+            // Neither is a command.
+            Can::GitRead | Can::GitPush => false,
+        }
+    }
+
+    fn seconds(&self) -> u64 {
+        self.wait_hours.map_or(REQUEST_SECONDS, |h| h.saturating_mul(3600))
     }
 }
 
@@ -173,7 +211,7 @@ impl Policy {
                 return Err(format!("rule id missing or repeated: {:?}", rule.id));
             }
             match (rule.can, rule.approval) {
-                (Can::Any, Approval::Required) => {
+                (Can::Any | Can::Updates, Approval::Required) => {
                     if rule.approvers.is_empty() || rule.run_as.is_empty() {
                         return Err(format!("rule {}: approvers and run_as cannot be empty", rule.id));
                     }
@@ -181,7 +219,7 @@ impl Policy {
                         return Err(format!("rule {}: repos is only for git-read and git-push", rule.id));
                     }
                 }
-                (Can::Any, Approval::Never) => {
+                (Can::Any | Can::Updates, Approval::Never) => {
                     return Err(format!("rule {}: a command always needs approval: required", rule.id));
                 }
                 (Can::GitRead, Approval::Never) => {
@@ -211,14 +249,24 @@ impl Policy {
             if rule.can != Can::GitPush && !(rule.branches.is_empty() && rule.tags.is_empty()) {
                 return Err(format!("rule {}: branches and tags are only for git-push", rule.id));
             }
-            if rule.can != Can::Any && rule.from.is_some() {
-                return Err(format!("rule {}: {} is only for requesters of this host, without from", rule.id, rule.can.name()));
+            if matches!(rule.can, Can::GitRead | Can::GitPush) && (rule.from.is_some() || rule.wait_hours.is_some()) {
+                return Err(format!(
+                    "rule {}: {} is only for requesters of this host, without from and without wait_hours",
+                    rule.id,
+                    rule.can.name()
+                ));
             }
             if rule.who.contains('@') {
                 return Err(format!("rule {}: write the host in `from`, not in `who`", rule.id));
             }
             if rule.from.as_ref().is_some_and(|host| !valid_name(host)) {
                 return Err(format!("rule {}: from is not the name of a host", rule.id));
+            }
+            if rule.wait_hours.is_some_and(|h| h == 0 || h > MAX_REQUEST_SECONDS / 3600) {
+                return Err(format!("rule {}: wait_hours goes from 1 to 24", rule.id));
+            }
+            if rule.can == Can::Updates && rule.run_as != ["root"] {
+                return Err(format!("rule {}: an update runs as root: run_as: [root]", rule.id));
             }
             if rule.from.is_none() && rule.return_output.is_some() {
                 return Err(format!("rule {}: return_output is only for a rule with from", rule.id));
@@ -285,18 +333,23 @@ impl Policy {
         self.rules.iter().any(|r| r.label() == label || r.who == label)
     }
 
-    /// The first rule for that requester and that user decides. No rule, no permission.
-    pub fn decide(&self, who: &Requester, run_as: &str) -> Decision {
-        let runs =
-            |r: &&Rule| r.can == Can::Any && r.who == who.name && r.from == who.from && r.run_as.iter().any(|u| u == run_as);
-        match self.rules.iter().find(runs) {
+    /// The first rule for that requester, that user and what it asks for decides. No rule, no permission.
+    pub fn decide(&self, who: &Requester, run_as: &str, wish: Wish) -> Decision {
+        let mine = |r: &&Rule| r.who == who.name && r.from == who.from && r.run_as.iter().any(|u| u == run_as);
+        match self.rules.iter().filter(mine).find(|r| r.covers(wish)) {
             Some(rule) => Decision::Required {
                 rule: rule.id.clone(),
                 approvers: rule.approvers.clone(),
                 return_output: rule.return_output.unwrap_or(true),
+                seconds: rule.seconds(),
             },
             None => Decision::Refused,
         }
+    }
+
+    /// Whether that requester of this host may ask for updates of Nedry here, or was given only that.
+    pub fn may_update(&self, requester: &str) -> bool {
+        self.rules.iter().any(|r| r.who == requester && r.from.is_none() && r.can == Can::Updates)
     }
 
     /// What each rule gives that requester of this host, for `nedry whoami`. As in `decide`, only the first rule for a user counts.
@@ -304,7 +357,13 @@ impl Policy {
         let mut seen = BTreeSet::new();
         let mut found = Vec::new();
         for r in self.rules.iter().filter(|r| r.who == requester && r.from.is_none()) {
-            let run_as: Vec<_> = r.run_as.iter().filter(|u| seen.insert(u.as_str())).cloned().collect();
+            let run_as: Vec<_> = r
+                .run_as
+                .iter()
+                // One for any command leaves nothing for the ones after it.
+                .filter(|u| !seen.contains(&(u.as_str(), Can::Any)) && seen.insert((u.as_str(), r.can)))
+                .cloned()
+                .collect();
             if !run_as.is_empty() || !r.repos.is_empty() {
                 found.push(Permission {
                     rule: r.id.clone(),
@@ -314,6 +373,7 @@ impl Policy {
                     branches: r.branches.iter().map(|b| b.text.clone()).collect(),
                     tags: r.tags.iter().map(|b| b.text.clone()).collect(),
                     approvers: r.approvers.clone(),
+                    wait_hours: r.wait_hours,
                 });
             }
         }
@@ -625,17 +685,85 @@ mod tests {
         let far = |name: &str, host: &str| Requester { uid: None, name: name.into(), from: Some(host.into()) };
         let text = GOOD.replace("who: bot", "who: bot\n    from: host-b\n    return_output: false");
         let policy = Policy::parse(&text).unwrap();
-        let expected = Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()], return_output: false };
-        assert_eq!(policy.decide(&far("bot", "host-b"), "root"), expected);
+        let expected = Decision::Required {
+            rule: "bot-any".into(),
+            approvers: vec!["admin".into()],
+            return_output: false,
+            seconds: REQUEST_SECONDS,
+        };
+        assert_eq!(policy.decide(&far("bot", "host-b"), "root", Wish::Command), expected);
         for other in [me("bot"), far("bot", "host-c"), far("reviewer", "host-b"), far("bot@host-b", "host-b")] {
-            assert_eq!(policy.decide(&other, "root"), Decision::Refused, "{other:?}");
+            assert_eq!(policy.decide(&other, "root", Wish::Command), Decision::Refused, "{other:?}");
         }
-        assert_eq!(policy.decide(&far("bot", "host-b"), "www-data"), Decision::Refused);
-        assert_eq!(Policy::parse(GOOD).unwrap().decide(&far("bot", "host-b"), "root"), Decision::Refused);
+        assert_eq!(policy.decide(&far("bot", "host-b"), "www-data", Wish::Command), Decision::Refused);
+        assert_eq!(Policy::parse(GOOD).unwrap().decide(&far("bot", "host-b"), "root", Wish::Command), Decision::Refused);
         assert!(policy.permissions("bot").is_empty() && policy.names("bot@host-b") && policy.names("bot"));
         assert!(!policy.names("bot@host-c") && !policy.names("host-b"));
         let gains: Vec<_> = changes(&Policy::parse(GOOD).unwrap(), &policy);
         assert!(gains.iter().any(|c| c.gain && c.what == What::RunAs { requester: "bot@host-b".into(), user: "root".into() }));
+    }
+
+    #[test]
+    fn a_rule_for_updates_gives_nothing_else() {
+        let rule = |can: &str| {
+            format!(
+                "version: 1\nrules:\n  - {{id: up, who: bot, {can}, run_as: [root], approval: required, approvers: [admin]}}\n"
+            )
+        };
+        let policy = Policy::parse(&rule("can: updates, wait_hours: 24")).unwrap();
+        assert_eq!(policy.decide(&me("bot"), "root", Wish::Command), Decision::Refused);
+        assert!(matches!(policy.decide(&me("bot"), "root", Wish::Update), Decision::Required { seconds: 86_400, .. }));
+        assert!(policy.may_update("bot") && !policy.may_update("other"));
+        assert_eq!(policy.permissions("bot").first().unwrap().can, "updates");
+        // Without `wait_hours`, the usual minutes.
+        let usual = Policy::parse(&rule("can: any")).unwrap();
+        assert!(matches!(usual.decide(&me("bot"), "root", Wish::Update), Decision::Required { seconds: REQUEST_SECONDS, .. }));
+        assert!(!usual.may_update("bot"));
+        // The rule for updates first: any other command takes the next one.
+        let any = "  - {id: any, who: bot, can: any, run_as: [root], approval: required, approvers: [admin]}\n";
+        let both = Policy::parse(&(rule("can: updates") + any)).unwrap();
+        let of = |wish| match both.decide(&me("bot"), "root", wish) {
+            Decision::Required { rule, .. } => rule,
+            Decision::Refused => String::new(),
+        };
+        assert_eq!((of(Wish::Update), of(Wish::Command)), ("up".into(), "any".into()));
+        assert_eq!(both.permissions("bot").len(), 2);
+        for bad in ["can: any, wait_hours: 0", "can: any, wait_hours: 25", "can: any, wait_hours: -1", "can: update"] {
+            assert!(Policy::parse(&rule(bad)).is_err(), "{bad}");
+        }
+        assert!(Policy::parse(&rule("can: updates").replace("[root]", "[root, web]")).is_err());
+    }
+
+    #[test]
+    fn only_the_exact_update_is_one() {
+        let good = format!("1.2.3@sha256:{}", "a0".repeat(32));
+        let wish = |argv: &[&str]| Wish::of(&[step(argv)], 0, &BTreeMap::new());
+        for program in ["/usr/local/sbin/nedry-update", "/usr/local/sbin/nedry-hub-update"] {
+            assert_eq!(wish(&[program, &good]), Wish::Update);
+            let short = good[..good.len() - 1].to_owned();
+            let bad = [
+                "1.2.3",
+                "latest",
+                &short,
+                &format!("{good}0"),
+                &format!("x{good}"),
+                &format!("{good};id"),
+                &good.to_uppercase(),
+            ];
+            for version in bad.into_iter().map(str::to_owned).chain([good.replace("1.2.3", "1.2"), good.replace("1.2.3", "1..3")])
+            {
+                assert_eq!(wish(&[program, &version]), Wish::Command, "{version}");
+            }
+            assert_eq!(wish(&[program]), Wish::Command);
+            assert_eq!(wish(&[program, &good, "x"]), Wish::Command);
+        }
+        for other in ["nedry-update", "/tmp/nedry-update", "/usr/local/sbin/../sbin/nedry-update", "/bin/sh"] {
+            assert_eq!(wish(&[other, &good]), Wish::Command, "{other}");
+        }
+        let one = step(&["/usr/local/sbin/nedry-update", &good]);
+        assert_eq!(Wish::of(&[one.clone(), one.clone()], 0, &BTreeMap::new()), Wish::Command);
+        assert_eq!(Wish::of(std::slice::from_ref(&one), 1, &BTreeMap::new()), Wish::Command);
+        assert_eq!(Wish::of(&[one], 0, &BTreeMap::from([("TZ".to_owned(), "x".to_owned())])), Wish::Command);
     }
 
     #[test]
@@ -657,7 +785,7 @@ mod tests {
     #[test]
     fn the_examples_are_valid() {
         let policy = Policy::parse(include_str!("../../../examples/host/policy.yaml")).unwrap();
-        assert!(matches!(policy.decide(&me("bot"), "root"), Decision::Required { .. }));
+        assert!(matches!(policy.decide(&me("bot"), "root", Wish::Command), Decision::Required { .. }));
         // Every whole policy of the design, too.
         let design = include_str!("../../../docs/design.md");
         let whole: Vec<_> = design.split("```yaml\n").skip(1).filter(|b| b.contains("policy.yaml\nversion: 1")).collect();
@@ -671,11 +799,19 @@ mod tests {
     fn refused_by_default() {
         let policy = Policy::parse(GOOD).unwrap();
         assert_eq!(
-            policy.decide(&me("bot"), "root"),
-            Decision::Required { rule: "bot-any".into(), approvers: vec!["admin".into()], return_output: true }
+            policy.decide(&me("bot"), "root", Wish::Command),
+            Decision::Required {
+                rule: "bot-any".into(),
+                approvers: vec!["admin".into()],
+                return_output: true,
+                seconds: REQUEST_SECONDS
+            }
         );
-        assert_eq!(policy.decide(&me("reviewer"), "root"), Decision::Refused);
-        assert_eq!(Policy::parse("version: 1\nrules: []\n").unwrap().decide(&me("bot"), "root"), Decision::Refused);
+        assert_eq!(policy.decide(&me("reviewer"), "root", Wish::Command), Decision::Refused);
+        assert_eq!(
+            Policy::parse("version: 1\nrules: []\n").unwrap().decide(&me("bot"), "root", Wish::Command),
+            Decision::Refused
+        );
     }
 
     #[test]
@@ -745,7 +881,9 @@ rules:
             assert_eq!(push(who, repo, branch), None, "{who} {repo} {branch}");
         }
         // Pushing gives no command, and no other thing to read.
-        assert_eq!(policy.decide(&me("bot"), "root"), Decision::Refused);
+        for wish in [Wish::Command, Wish::Update] {
+            assert_eq!(policy.decide(&me("bot"), "root", wish), Decision::Refused);
+        }
         assert_eq!(policy.permissions("bot")[1].branches, ["bot/*", "next"]);
     }
 
@@ -819,7 +957,9 @@ rules:
         }
         // Reading gives no command, and a command gives no reading.
         let only = Policy::parse(&format!("version: 1\nrules:\n{rule}")).unwrap();
-        assert_eq!(only.decide(&me("bot"), "root"), Decision::Refused);
+        for wish in [Wish::Command, Wish::Update] {
+            assert_eq!(only.decide(&me("bot"), "root", wish), Decision::Refused);
+        }
         assert_eq!(Policy::parse(GOOD).unwrap().read("bot", &"github:example/web".parse().unwrap()), None);
         for (from, to) in [
             ("approval: never", "approval: required"),
@@ -844,7 +984,7 @@ rules:
     fn each_user_needs_permission() {
         let extra = "  - id: bot-deploy\n    who: bot\n    can: any\n    run_as: [deploy, web]\n    approval: required\n    approvers: [other]\n";
         let policy = Policy::parse(&format!("{GOOD}{extra}")).unwrap();
-        let rule = |who, user| match policy.decide(&me(who), user) {
+        let rule = |who, user| match policy.decide(&me(who), user, Wish::Command) {
             Decision::Required { rule, .. } => Some(rule),
             Decision::Refused => None,
         };

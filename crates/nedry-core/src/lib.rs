@@ -22,7 +22,10 @@ pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
 /// Orders that say when they were signed are good for this long, before and after (seconds).
 pub const ORDER_SECONDS: u64 = 300;
+/// How long a request waits, unless its rule says more.
 pub const REQUEST_SECONDS: u64 = 300;
+/// The most that a rule can give.
+pub const MAX_REQUEST_SECONDS: u64 = 86_400;
 pub const POLICY_SECONDS: u64 = 600;
 /// Of each of the two files of a policy that comes from the hub.
 pub const MAX_POLICY_BYTES: usize = 16 * 1024;
@@ -32,7 +35,7 @@ pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
-pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, Speaks, about};
+pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, PROTOCOL_LONG, Speaks, about};
 
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
@@ -360,6 +363,8 @@ pub struct HostFacts {
     pub rule: String,
     pub flags: BTreeSet<String>,
     pub now: u64,
+    /// How long it waits for an answer.
+    pub seconds: u64,
 }
 
 /// A request waiting for an answer, with the bytes that get signed. It is not `Clone`: approving consumes it,
@@ -469,6 +474,27 @@ fn resolve(program: &str, cwd: &str) -> Result<String, String> {
     Err(format!("program not found: {program}"))
 }
 
+/// The two programs that change the version of Nedry on a host, by the only path where they are looked for.
+pub const UPDATE_HOST: &str = "/usr/local/sbin/nedry-update";
+pub const UPDATE_HUB: &str = "/usr/local/sbin/nedry-hub-update";
+
+/// The version and digest, if a checked ask does nothing but change the version of Nedry. Without the digest it is not one:
+/// what runs would not be decided yet when somebody approves it.
+pub fn update_of<'a>(steps: &'a [Step], files: usize, env: &BTreeMap<String, String>) -> Option<&'a str> {
+    let [Step { argv, .. }] = steps else { return None };
+    let [program, version] = argv.as_slice() else { return None };
+    let (number, digest) = version.split_once("@sha256:")?;
+    let parts: Vec<&str> = number.split('.').collect();
+    let good = files == 0
+        && env.is_empty()
+        && [UPDATE_HOST, UPDATE_HUB].contains(&program.as_str())
+        && parts.len() == 3
+        && parts.iter().all(|p| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+        && digest.len() == 64
+        && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    good.then_some(version)
+}
+
 /// Turns a checked ask into the request. This is the only place where it is serialized.
 pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
     let id = random_id().ok_or("no randomness available")?;
@@ -490,7 +516,7 @@ pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
         flags: facts.flags,
         rule: facts.rule,
         created_at: facts.now,
-        expires_at: facts.now.saturating_add(REQUEST_SECONDS),
+        expires_at: facts.now.saturating_add(facts.seconds.min(MAX_REQUEST_SECONDS)),
     };
     let bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_MESSAGE_BYTES {
@@ -927,6 +953,19 @@ pub struct ActivePolicy {
     pub signed: bool,
     pub policy: String,
     pub requesters: String,
+    /// For a while already, it is not the one of the folder where its files come from. Only for a hub that knows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub differs: bool,
+    /// The one of that folder, if it is a valid policy. Anything else that is there stays on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderPolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderPolicy {
+    pub policy: String,
+    pub requesters: String,
 }
 
 /// Why a host did not make a request from a proposal.
@@ -976,6 +1015,9 @@ pub enum CliEvent {
 #[serde(deny_unknown_fields)]
 pub struct AskReport {
     pub report: bool,
+    /// Also the hosts of the hub. Only for whoever may ask for updates, and for root.
+    #[serde(default)]
+    pub hosts: bool,
 }
 
 /// How a host is, for `nedry status` and `nedry whoami`.
@@ -989,6 +1031,9 @@ pub struct Report {
     pub locked: Option<String>,
     /// Why the rules cannot be read. Until then everything is refused.
     pub policy_error: Option<String>,
+    /// The policy is not the one of `policy_folder`, or it cannot be compared. Everything still works.
+    #[serde(default)]
+    pub policy_note: Option<String>,
     /// The ones of whoever asks. Root sees all.
     pub waiting: Vec<WaitingReport>,
     /// Commands for other hosts that run, or whose end the hub does not have yet. A restart now would lose it. Only root sees it.
@@ -998,6 +1043,18 @@ pub struct Report {
     pub requester: Option<Requester>,
     /// What the policy gives to that requester.
     pub can: Vec<Permission>,
+    /// Only if it was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Vec<HostReport>>,
+}
+
+/// A host, as its hub sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostReport {
+    pub name: String,
+    pub connected: bool,
+    /// Its version, if it has called since the hub started.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1022,7 +1079,7 @@ pub struct WaitingReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
     pub rule: String,
-    /// `any` (a command), `git-read` or `git-push`, as in the policy.
+    /// `any` (a command), `updates` (of Nedry), `git-read` or `git-push`, as in the policy.
     pub can: String,
     pub run_as: Vec<String>,
     pub repos: Vec<Repo>,
@@ -1032,6 +1089,9 @@ pub struct Permission {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     pub approvers: Vec<String>,
+    /// If a request of this rule waits longer than the usual minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_hours: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

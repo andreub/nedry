@@ -37,11 +37,12 @@ export const mark = (phase) => icon(LAMPS[TONE[phase]] ?? 'cross');
 export function lamp(phase, expires = '', text = T.short[phase]) {
   return el('div', { class: `lamp ${TONE[phase] ?? 'off'}` }, mark(phase), el('span', { class: 'state' }, text), el('span', { class: 'clock', 'data-expires': phase === 'pending' ? expires : '' }));
 }
+const timeLeft = (left) => (left >= 3600 ? `${Math.floor(left / 3600)} h ${Math.floor((left % 3600) / 60)} min` : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
 /** Only for display: the host decides with its own clock. */
 export function clocks() {
   for (const clock of document.querySelectorAll('.clock[data-expires]')) {
     const left = Number(clock.dataset.expires) - Math.floor(Date.now() / 1000);
-    clock.textContent = !clock.dataset.expires ? '' : left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : T.expiredNow;
+    clock.textContent = !clock.dataset.expires ? '' : left > 0 ? timeLeft(left) : T.expiredNow;
   }
 }
 

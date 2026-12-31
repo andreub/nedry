@@ -21,6 +21,8 @@ pub enum What {
     /// A host that was already in got the passkey of one more approver or device.
     HostTrusts,
     HostRemoved,
+    /// The policy of a host is not the one of the folder where its files come from.
+    PolicyDiffers,
     PasskeyCreated,
     PasskeyRemoved,
 }

@@ -2,6 +2,7 @@
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
 #   demo/demo.sh tour 0.7       what is new in 0.7: git pull without asking, git push with your approval
+#   demo/demo.sh tour 0.6       what is new in 0.6: Nedry asks for its own updates
 #   demo/demo.sh tour 0.5       what is new in 0.5: the new pages, and a history that stays
 #   demo/demo.sh tour 0.4       what is new in 0.4: ask on one host for another, updates that go back
 #   demo/demo.sh tour 0.3       what is new in 0.3: policy from the phone, status, lock…
@@ -33,6 +34,8 @@ run_host() {
   docker create --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -v nedry-demo-view:/view -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
     umask 077; mkdir -p /etc/nedry; cd /etc/nedry
     printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\npolicy: signed\nview_dir: /view/%s\nview_url: https://%s:8443/%s\n" "$HOST" "$NAME" "$NAME" "$HOST" "$NAME" "$HOST" > nedryd.yaml
+    # What a tour adds for a while.
+    test ! -s more.yaml || cat more.yaml >> nedryd.yaml
     # The rest stays as it was when the demo is updated.
     test -s policy.yaml || printf "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
     test -s approvers.yaml || echo "{}" > approvers.yaml
@@ -174,7 +177,7 @@ telegram() {
 case "${1:-}" in
   tour)
     # shellcheck disable=SC1090
-    case "${2:-}" in 0.3 | 0.4 | 0.5 | 0.7) . "demo/tour-$2.sh"; exit ;; esac
+    case "${2:-}" in 0.3 | 0.4 | 0.5 | 0.6 | 0.7) . "demo/tour-$2.sh"; exit ;; esac
     start
     say "3/4  Your passkey"
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then

@@ -17,6 +17,7 @@ Run a command as root, or as another user, once a person approves it on their ph
   nedry run [--as USER] [--dir DIR] [--reason TEXT] [--file F]... [--env K=V]... -- CMD [ARGS...]
   nedry run [--as USER] [--dir DIR] [--reason TEXT] --step 'CMD ARGS' --step 'CMD ARGS'
   nedry run --on HOST ...
+  nedry run --progress ...    also says when it is approved
 
 With --on it runs on that host, if its policy lets you ask from here. The approver sees both names.
 
@@ -32,8 +33,14 @@ pub fn run(args: &[String]) -> i32 {
         println!("{USAGE}");
         return 0;
     }
-    match parse(args) {
-        Ok(ask) => talk(&ask, &socket()).unwrap_or_else(|e| {
+    // For a script that stops waiting by itself: not once it is approved.
+    let (progress, args) = match args.split_first() {
+        Some((first, rest)) if first == "--progress" => (true, rest),
+        _ => (false, args),
+    };
+    let result = parse(args).map(|ask| (ask, socket()));
+    match result {
+        Ok((ask, socket)) => talk(&ask, &socket, progress).unwrap_or_else(|e| {
             eprintln!("nedry: not available: {e}");
             EXIT_UNAVAILABLE
         }),
@@ -150,7 +157,7 @@ pub fn no_service(e: &std::io::Error) -> String {
     }
 }
 
-fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
+fn talk(ask: &Ask, socket: &str, progress: bool) -> std::io::Result<i32> {
     let mut stream = UnixStream::connect(socket).map_err(|e| std::io::Error::other(no_service(&e)))?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');
@@ -169,6 +176,7 @@ fn talk(ask: &Ask, socket: &str) -> std::io::Result<i32> {
             CliEvent::Notified { channel, ok: false } => {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
+            CliEvent::Started if progress => eprintln!("nedry: approved"),
             CliEvent::Ready | CliEvent::Started | CliEvent::Report { .. } => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();

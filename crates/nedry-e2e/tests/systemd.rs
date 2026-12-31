@@ -21,7 +21,7 @@ fn sh(line: &str) -> String {
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        assert!(start.elapsed() < PATIENCE, "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -92,7 +92,7 @@ fn nothing_is_left_after_the_time_limit() {
     w.approve(&asked.id);
     let end = asked.end();
     assert_eq!(end.code, 137);
-    assert!(end.stderr.contains("stopped after 1 seconds") && start.elapsed() < Duration::from_secs(8), "{}", end.stderr);
+    assert!(end.stderr.contains("stopped after 1 seconds") && start.elapsed() < PATIENCE, "{}", end.stderr);
     assert_eq!(sh("pgrep -f 'sleep 543[2]'"), "");
     // Also when the command itself ends well.
     let asked = w.ask("host-a", &["--", "sh", "-c", "setsid sleep 6543 >/dev/null 2>&1 & true"]);
@@ -125,7 +125,7 @@ fn the_service_works_with_its_sandbox() {
     };
     let start = Instant::now();
     while !ready() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{}", sh("journalctl -u nedryd -u nedry-notify -n 30 --no-pager"));
+        assert!(start.elapsed() < PATIENCE, "{}", sh("journalctl -u nedryd -u nedry-notify -n 30 --no-pager"));
         std::thread::sleep(Duration::from_millis(100));
     }
     std::thread::sleep(Duration::from_millis(300));

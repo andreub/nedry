@@ -1,0 +1,13 @@
+[Unit]
+Description=Nedry: looks for a new version every day
+Documentation=https://github.com/andreub/nedry
+
+[Timer]
+OnCalendar=*-*-* 10:00
+# After a restart too: a request that waited then is gone.
+OnBootSec=3min
+RandomizedDelaySec=2min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

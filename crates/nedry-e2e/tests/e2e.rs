@@ -334,7 +334,7 @@ fn the_hub_can_restart_while_a_request_waits() {
     w.stop_hub();
     w.start_hub();
     let path = format!("/api/v1/requests/{}", asked.id);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while w.call(None, "GET", &path, b"").0 != 200 {
         assert!(Instant::now() < deadline, "the host did not publish it again");
         std::thread::sleep(Duration::from_millis(50));
@@ -372,7 +372,7 @@ fn a_command_over_its_time_ends_with_its_children() {
     let asked = w.ask("host-a", &["--", "sh", "-c", "sleep 4321 & sleep 4321"]);
     w.approve(&asked.id);
     assert_eq!(asked.end().code, 137);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(start.elapsed() < PATIENCE);
     let left = std::fs::read_dir("/proc").unwrap().flatten().any(|p| {
         std::fs::read(p.path().join("cmdline")).is_ok_and(|c| c == b"sleep\x004321\x00")
             && std::fs::read_to_string(p.path().join("stat")).is_ok_and(|s| !s.contains(") Z "))
@@ -490,7 +490,7 @@ fn the_log_says_who_what_and_why() {
     w.answer(&bad.id, &signed_elsewhere);
     assert_eq!(bad.end().code, 123);
     // Another thread reads the log, so the last line may arrive after the answer.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while !w.log("host-a").contains("UnknownCredential") && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -532,7 +532,7 @@ fn a_renewed_certificate_is_used_without_a_restart() {
     std::fs::write(&key, new.signing_key.serialize_pem()).unwrap();
     let start = Instant::now();
     while !connects(&w.client(None)) {
-        assert!(start.elapsed() < Duration::from_secs(5), "the new certificate is not in use");
+        assert!(start.elapsed() < PATIENCE, "the new certificate is not in use");
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!connects(&old), "a client that only trusts the old certificate still connects");

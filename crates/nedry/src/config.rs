@@ -39,6 +39,9 @@ pub struct Config {
     /// Who changes the policy: `policy.yaml`, and `requesters.yaml` if the policy has no requesters section.
     #[serde(default)]
     pub policy: PolicySource,
+    /// Where the files of the policy come from, such as a checkout of a repository. It is only compared, never applied.
+    #[serde(default)]
+    pub policy_folder: Option<PolicyFolder>,
     #[serde(default)]
     pub github: GitHub,
 }
@@ -62,6 +65,19 @@ impl Default for GitHub {
             host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyFolder {
+    pub path: String,
+    /// How long it has to be different before the phone hears about it: whoever changes it needs a moment to install it.
+    #[serde(default = "an_hour")]
+    pub after_minutes: u64,
+}
+
+fn an_hour() -> u64 {
+    60
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -192,6 +208,42 @@ fn requesters_file(dir: &Path) -> Result<String, String> {
             Ok(text)
         }
     }
+}
+
+/// The policy of a folder that is not the one in use.
+pub struct Other {
+    /// The files that are different.
+    pub names: Vec<&'static str>,
+    /// What the folder has for both.
+    pub texts: Vec<Vec<u8>>,
+}
+
+/// What is different from the folder of the policy, or why it cannot be compared. Anybody may write in that folder, so it
+/// only says that they are not equal, and it does not wait for something that is not a file.
+pub fn differs_from(folder: &Path, dir: &Path) -> Result<Option<Other>, String> {
+    let (policy, requesters) = policy_texts(dir)?;
+    let (mut names, mut texts) = (Vec::new(), Vec::new());
+    for (name, here) in [("policy.yaml", policy), ("requesters.yaml", requesters)] {
+        let path = folder.join(name);
+        let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let flags = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
+        let there = match std::fs::OpenOptions::new().read(true).custom_flags(flags).open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "requesters.yaml" => Vec::new(),
+            Err(e) => return Err(fail(&e)),
+            Ok(file) if !file.metadata().is_ok_and(|m| m.is_file()) => return Err(fail(&"it is not a file")),
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                // One more, or a longer file would look the same.
+                file.take(MAX_CONFIG.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| fail(&e))?;
+                bytes
+            }
+        };
+        if there != here.as_bytes() {
+            names.push(name);
+        }
+        texts.push(there);
+    }
+    Ok((!names.is_empty()).then_some(Other { names, texts }))
 }
 
 const NEXT_POLICY: &str = "policy.next";

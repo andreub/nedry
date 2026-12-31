@@ -1,0 +1,172 @@
+#!/bin/sh
+# Looks for a new version of Nedry and asks for it on the phone: first the hub, then each host, and this one at the end.
+# Nothing is installed without an approval, and it stops at the first one that does not work.
+#
+# It runs once a day as its own user, which may ask for updates and for nothing else (`can: updates` in the policy). It is
+# optional: `nedry install` sets it up if /etc/nedry-updates.conf is there.
+#
+# GitHub does not accept post-quantum TLS. What goes over it is public, and what was approved is the digest that is installed.
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CONF=/etc/nedry-updates.conf
+STATE=${STATE_DIRECTORY:-/var/lib/nedry-updates}
+RELEASES=https://github.com/andreub/nedry/releases
+# The version that somebody denied, or that did not work. Nobody is asked about it again.
+SKIP=$STATE/skip
+
+command -v curl > /dev/null || { echo 'nedry-updates: it needs curl'; exit 1; }
+
+say() { echo "nedry-updates: $*"; }
+
+# Where the hub runs, if it is one of the hosts and has nedry-hub-update. Without it, only the hosts are updated.
+HUB_HOST=''
+# How often it looks for a newer one while a request waits, how long a version has to start to work, for how long it has to
+# go on, and how long it waits to ask again if the answer was lost, in seconds. An update checks itself for about 40
+# seconds and may go back after that, so STAYS has to be longer. It may also wait up to 1500 seconds for other commands.
+LOOK_AGAIN=3600 SECONDS_TO_WORK=1800 STAYS=90 ASK_AGAIN=60
+# shellcheck source=/dev/null
+[ ! -f "$CONF" ] || . "$CONF"
+
+get() { curl -fsS --proto '=https' -m 30 "$@"; }
+# Nothing, if GitHub does not answer or says something else.
+newest() { get -o /dev/null -w '%{redirect_url}\n' "$RELEASES/latest" 2> /dev/null | sed -nE "s#^$RELEASES/tag/v([0-9]{1,4}(\.[0-9]{1,4}){2})\$#\1#p"; }
+digest() {
+  token=$(get "https://ghcr.io/token?scope=repository:andreub/$1:pull" | sed -nE 's/.*"token": *"([A-Za-z0-9._=+/-]+)".*/\1/p')
+  get -I -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.index.v1+json' \
+    "https://ghcr.io/v2/andreub/$1/manifests/$2" | tr -d '\r' | sed -nE 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: (sha256:[0-9a-f]{64})$/\1/p'
+}
+older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
+
+# WHAT NAME VERSION LINK of the first one that has an older version. One that is away is for another day.
+behind() {
+  echo "$hosts" | awk -v hub="$HUB_HOST" -v without="$without" '
+    $1 != "hub" && index(without, " " $2 " ") { next }
+    $1 == "hub" && hub != "" { print "hub", hub, $2 }
+    $1 == "host" && $4 == "connected" { print }
+    $1 == "this" { last = $0 }
+    END { if (last != "") print last }' |
+    while read -r what name has _; do
+      if echo "$has" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' && older "$has" "$1"; then
+        echo "$what $name $has"
+        break
+      fi
+    done
+}
+
+# Ends with what `nedry run` said, or with 200 if there is a newer version now.
+ask() {
+  nedry run --progress "$@" > "$STATE/said" 2>&1 &
+  asked=$! waited=0
+  while kill -0 "$asked" 2> /dev/null; do
+    sleep 2
+    waited=$((waited + 2))
+    if [ "$waited" -ge "$LOOK_AGAIN" ]; then
+      waited=0
+      now=$(newest) || now=
+      # Not after the answer: then it is being installed.
+      if [ -n "$now" ] && older "$new" "$now" && ! grep -qxF 'nedry: approved' "$STATE/said"; then
+        # The phone shows it as cancelled, and an approval that arrives later does nothing.
+        kill "$asked" 2> /dev/null || true
+        wait "$asked" 2> /dev/null || true
+        asked=
+        return 200
+      fi
+    fi
+  done
+  code=0
+  wait "$asked" || code=$?
+  asked=
+  sed 's/^/  /' "$STATE/said"
+  return "$code"
+}
+asked=
+# Whoever stops this does not wait for the answer either.
+trap '[ -z "$asked" ] || kill "$asked" 2> /dev/null; exit 1' INT TERM HUP
+
+skip() {
+  echo "$new" > "$SKIP"
+  say "$1. It does not ask for $new again. To change that: rm $SKIP"
+}
+
+# The hosts whose policy does not allow it: they are not updated from here.
+without=' '
+new='' lost=0
+while :; do
+  before=$new
+  new=$(newest) || new=
+  [ -n "$new" ] || { say "GitHub does not say which one is the newest version"; exit 1; }
+  if [ "$(cat "$SKIP" 2> /dev/null)" = "$new" ]; then say "$new was denied, or did not work"; exit 0; fi
+  if [ "$new" != "$before" ]; then hub_digest='' host_digest=''; fi
+  if ! hosts=$(nedry status --hosts 2> "$STATE/said"); then
+    lost=$((lost + 1))
+    [ "$lost" -le 10 ] || { sed 's/^/  /' "$STATE/said"; say "Nedry does not answer"; exit 1; }
+    sleep "$ASK_AGAIN"
+    continue
+  fi
+  next=$(behind "$new")
+  if [ -z "$next" ]; then
+    if [ "$without" = ' ' ]; then say "everything has $new"; else say "everything has $new, without:$without"; fi
+    exit 0
+  fi
+  read -r what name has <<N
+$next
+N
+  case $what in
+    hub)
+      program=/usr/local/sbin/nedry-hub-update
+      [ -n "$hub_digest" ] || hub_digest=$(digest nedry-hub "$new") || hub_digest=
+      exact=$hub_digest reason="Nedry $new is out. Update the hub from $has"
+      ;;
+    *)
+      program=/usr/local/sbin/nedry-update
+      [ -n "$host_digest" ] || host_digest=$(digest nedry-host "$new") || host_digest=
+      exact=$host_digest reason="Nedry $new is out. Update $name from $has"
+      ;;
+  esac
+  [ -n "$exact" ] || { say "the image of $new is not there"; exit 1; }
+  say "asking to update $what $name from $has to $new"
+  this=$(echo "$hosts" | awk '$1 == "this" { print $2 }')
+  set -- --dir / --reason "$reason" -- "$program" "$new@$exact"
+  [ "$name" = "$this" ] || set -- --on "$name" "$@"
+  code=0
+  ask "$@" || code=$?
+  case $code in
+    0) ;;
+    200) say "there is a newer one than $new"; continue ;;
+    120) skip "it was denied"; exit 0 ;;
+    121) say "nobody answered. It asks again the next time"; exit 0 ;;
+    122)
+      say "the policy of $name does not let this user ask for it"
+      # The hub goes first, or nothing goes.
+      [ "$what" != hub ] || exit 1
+      without="$without$name "
+      ;;
+    123)
+      # nedryd started again while it waited, or a host was lost.
+      lost=$((lost + 1))
+      [ "$lost" -le 10 ] || { say "$name cannot be asked"; exit 1; }
+      sleep "$ASK_AGAIN"
+      continue
+      ;;
+    75)
+      # The one before was approved at the very moment when this one took its place. That says nothing about this version.
+      lost=$((lost + 1))
+      [ "$lost" -le 10 ] || { say "another update of $name does not end"; exit 1; }
+      sleep "$ASK_AGAIN"
+      continue
+      ;;
+    *) skip "the update of $what $name failed"; exit 1 ;;
+  esac
+  [ "$code" = 0 ] || continue
+  # The command ends before the new version works, and it may go back by itself.
+  left=$SECONDS_TO_WORK steady=0
+  while [ "$steady" -lt "$STAYS" ]; do
+    if nedry status --hosts 2> /dev/null | awk -v what="$what" -v name="$name" -v new="$new" '
+    what == "hub" ? $1 == "hub" && $2 == new : $1 == what && $2 == name && $3 == new && $4 == "connected" { found = 1 } END { exit !found }'; then steady=$((steady + 3)); else steady=0; fi
+    [ "$left" -gt 0 ] || { skip "$what $name does not have $new after $SECONDS_TO_WORK s"; exit 1; }
+    sleep 3
+    left=$((left - 3))
+  done
+  say "$what $name has $new"
+  lost=0
+done

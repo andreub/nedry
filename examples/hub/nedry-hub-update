@@ -2,11 +2,12 @@
 # Changes the version of the hub, and goes back to the one before if the new one does not work. As root, on the machine of
 # the hub, which is a host too:
 #
-#   nedry run --on HOST --reason "Update the hub" -- /usr/local/sbin/nedry-hub-update 0.5.1@sha256:...
+#   nedry run --on HOST --reason "Update the hub" -- /usr/local/sbin/nedry-hub-update VERSION@sha256:...
 #
 # The hub goes away in the middle. That is fine: nedryd on this machine keeps the result until it is back.
 # Settings, in /etc/nedry-hub-update.conf (see nedry-hub-update.conf next to this file in the repository).
-# It ends with 0 if it is updated, 1 if it went back, 2 if nothing was changed, and 3 if neither version works.
+# It ends with 0 if it is updated, 1 if it went back, 2 if nothing was changed, 3 if neither version works, and 75 if
+# another update is running.
 set -eu
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CONF=/etc/nedry-hub-update.conf
@@ -14,11 +15,12 @@ KEY=NEDRY_HUB_IMAGE
 
 say() { echo "nedry-hub-update: $*"; }
 no() { say "$*. Nothing was changed" >&2; exit 2; }
+busy() { say "another update is running. Nothing was changed" >&2; exit 75; }
 
 [ "$(id -u)" = 0 ] || no "only root can do this"
-[ "$#" = 1 ] || no "it needs one version, such as 0.5.1 or 0.5.1@sha256:..."
+[ "$#" = 1 ] || no "it needs one version, such as 1.2.3 or 1.2.3@sha256:..."
 # Only a version: which image it is, is not for whoever asks to choose.
-echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.5.1 or 0.5.1@sha256:..."
+echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 1.2.3 or 1.2.3@sha256:..."
 version=${1%%@*}
 
 DIR='' SERVICE=hub DATA=data ENV='' IMAGE=ghcr.io/andreub/nedry-hub SECONDS_TO_WORK=120
@@ -30,7 +32,7 @@ cd "${DIR:?DIR is missing in $CONF}" || no "no folder $DIR"
 new=$IMAGE:$1
 
 exec 9> /run/nedry-hub-update.lock
-flock -n 9 || no "another update is running"
+flock -n 9 || busy
 # What the compose file needs, if it does not come from its .env.
 if [ -n "$ENV" ]; then set -a; . "$ENV"; set +a; fi
 # The one of .env decides.
@@ -41,6 +43,21 @@ old=$(docker inspect --format '{{.Config.Image}}' "$id")
 old_version=$(docker exec "$id" nedry-hub version) || no "the hub that is running does not say its version"
 old_version=$(echo "$old_version" | awk 'NR == 1 { print $2 }')
 [ -n "$old_version" ] || no "the hub that is running does not say its version"
+# A tag such as `latest` may be another image by now, so going back needs the one that runs, whatever its name is today.
+case $old in
+  *@sha256:*) ;;
+  *)
+    runs=$(docker inspect --format '{{.Image}}' "$id")
+    digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$runs" | sed -n "s#^$IMAGE@##p" | head -1)
+    if [ -n "$digest" ]; then
+      old=$IMAGE:$old_version@$digest
+    else
+      # One that was built here.
+      old=$IMAGE:$old_version-before
+      docker tag "$runs" "$old"
+    fi
+    ;;
+esac
 env NEDRY_HUB_IMAGE="$new" docker compose config --images | grep -qxF "$new" || no "the image of $SERVICE has to be \${$KEY:-...} in the compose file"
 say "from $old_version to $version"
 # Before anything stops: a hub that cannot be downloaded, or is another version, changes nothing.

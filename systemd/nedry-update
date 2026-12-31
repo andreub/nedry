@@ -1,7 +1,7 @@
 #!/bin/sh
 # Changes the version of Nedry on this host, and goes back to the one before if the new one does not work:
 #
-#   nedry run --reason "Update Nedry" -- nedry-update 0.5.1@sha256:...
+#   nedry run --reason "Update Nedry" -- nedry-update VERSION@sha256:...
 #
 # nedryd cannot restart while an approved command runs, and this is one. So this one gets the new version, checks it, and
 # ends; another unit waits for that, installs it and looks if it works. `nedry status` says the version afterwards, and
@@ -12,10 +12,11 @@ IMAGE=ghcr.io/andreub/nedry-host
 WORK=/var/lib/nedry-update
 # Not `nedry-...`: those are the approved commands.
 UNIT=nedryd-update
-FILES='/usr/local/bin/nedry /usr/local/bin/nedry-notify /usr/local/sbin/nedry-update /etc/systemd/system/nedryd.service /etc/systemd/system/nedry-notify.service'
+FILES='/usr/local/bin/nedry /usr/local/bin/nedry-notify /usr/local/sbin/nedry-update /etc/systemd/system/nedryd.service /etc/systemd/system/nedry-notify.service /usr/local/bin/nedry-updates /etc/systemd/system/nedryd-updates.service /etc/systemd/system/nedryd-updates.timer'
 
 say() { echo "nedry-update: $*"; }
 no() { say "$*. Nothing was changed" >&2; exit 2; }
+busy() { say "another update is running. Nothing was changed" >&2; exit 75; }
 says() { timeout 20 "$1" version 2> /dev/null | awk 'NR == 1 { print $2 }'; }
 
 # Everything that an approval needs: it runs, reads its policy, and reaches the hub. Several times, without falling over.
@@ -99,15 +100,15 @@ finish() {
 
 [ "$(id -u)" = 0 ] || no "only root can do this"
 if [ "$#" = 2 ] && [ "$1" = --finish ]; then finish "$2"; exit; fi
-[ "$#" = 1 ] || no "it needs one version, such as 0.5.1 or 0.5.1@sha256:..."
+[ "$#" = 1 ] || no "it needs one version, such as 1.2.3 or 1.2.3@sha256:..."
 # Only a version: which image it is, is not for whoever asks to choose.
-echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.5.1 or 0.5.1@sha256:..."
+echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 1.2.3 or 1.2.3@sha256:..."
 version=${1%%@*}
 command -v docker > /dev/null || no "it needs Docker to get the image. Without it, get the program by hand and run: sudo ./nedry install"
 # Until the other unit runs: two approved ones at once would prepare the same folder.
 exec 9> /run/nedry-update.lock
-flock -n 9 || no "another update is running"
-! systemctl -q is-active "$UNIT" || no "another update is running"
+flock -n 9 || busy
+! systemctl -q is-active "$UNIT" || busy
 # Otherwise it would look as if the new one were the broken one.
 nedry status > /dev/null 2>&1 || no "nedry status shows a problem: solve it first"
 

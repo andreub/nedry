@@ -14,7 +14,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 7 | Native app | ⬜ Only if push falls short |
 | – | Automatic approval | ⬜ No date, on purpose |
 
-## Next: 0.5.0
+## Done: 0.5.0
 
 A clearer page for the phone, for the list with its history and for one request:
 
@@ -24,14 +24,48 @@ A clearer page for the phone, for the list with its history and for one request:
 4. ✅ The history stays after the hub restarts.
 5. ✅ The folder of the requester is a warning only when the command reads it.
 
-**Done when** the owner approves a real request with it, on their servers. The update from the phone is used for the first time to install it.
+On the servers of the owner since 2026-12-30: the hub and both hosts were updated from the phone, for the first time, and the last two requests were approved with the new page.
 
-## Later: 0.7.0
+## Done: 0.5.1
 
-GitHub without credentials in the hands of the requesters (phase 4):
+Small things ([#45](https://github.com/andreub/nedry/pull/45)):
 
-1. **Read private repositories without asking**, only the ones in the policy. Written: it needs a trial with a real private repository.
-2. **`git push` with approval**, with the commits on the page. Written: the same trial.
+1. ✅ An iPhone removes the notification of what was answered ([#46](https://github.com/andreub/nedry/issues/46)). Tried on a real one.
+2. ✅ A notification that the browser drops is told again ([#43](https://github.com/andreub/nedry/issues/43)).
+3. ✅ The settings show the version of the hub.
+4. ✅ "There is more below" never skips a part.
+
+On the servers of the owner since 2026-12-31, updated from the phone.
+
+## Next: 0.6.0, Updates
+
+New versions ask by themselves, optional, so that nobody has to look for them:
+
+1. Once a day, one host looks if there is a new version of Nedry. It asks for the hub first, then for each host, and stops if one does not work. The phone shows the version and its digest, and nothing is installed without an approval.
+2. **A rule only for updates**: whoever asks can ask for nothing else. Today a rule for commands is for any command.
+3. **A rule can give its requests more time**, up to 24 hours; the others stay at 5 minutes. The host decides it, not the hub. The push lasts as long, and the request is asked again if the host restarts while it waits.
+4. **Only one at a time for each host.** A newer version cancels the request of the older one and takes the place of its notification; an approval of the old one that comes later does nothing. The same version is not asked twice while it waits, nor after a denial.
+5. Each version has the tag `latest` too, for new installations. An update always says the version and the digest.
+6. It says when the policy of a host is not the one of a folder, such as a Git repository with the configuration.
+
+GitHub and its registry do not accept post-quantum TLS. What goes over it is public, and the digest that was approved is the one that is installed.
+
+**Done when** a new version arrives on the servers of the owner without anybody asking for it: only by approving on the phone.
+
+## Then: 0.7.0, Git
+
+All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
+
+1. **Read private repositories without asking**, only the ones in the policy. Written, in [#47](https://github.com/andreub/nedry/pull/47): it needs a trial with a real private repository.
+2. **Push with approval**, with the commits on the page, to any allowed branch and never to `main`. Creating and deleting branches, and new tags, go the same way. The page and its checks are written, in the same pull request.
+3. **No server can write to GitHub.** A workflow in each repository, the gate, checks the signature of the approver and does the push. Decided on 2026-12-31 and tried with a pretend passkey; it replaces the write keys of that pull request.
+4. **Access to a repository, or a new one, with one approval**: the read key, the gate and the settings of the repository are made then, and nobody does anything by hand at GitHub.
+
+How it works, what it protects from and what is still to be tried: [the design](docs/design.md#writing-to-github-the-gate-of-each-repository).
+
+**Not post-quantum:** a push goes through the API of GitHub, which does not offer it. Whoever records it could read that code years later. Reading goes over SSH, which is.
+
+**Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
 
 ## 1. First version
 
@@ -72,6 +106,8 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [x] `git-push`, with the commits on the page
 - [x] New tags, and deleting a branch
 - [ ] The first approved push to a real repository
+- [ ] The gate, instead of the write keys
+- [ ] Access to a repository, or a new one, with one approval
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked
