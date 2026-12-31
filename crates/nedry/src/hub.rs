@@ -23,6 +23,7 @@ const SILENCE: Duration = Duration::from_secs(25);
 const MAX_ANSWER: usize = 64 * 1024;
 const REQUESTS: &str = "/api/v1/requests";
 const PUSHES: &str = "/api/v1/pushes";
+const ACCESSES: &str = "/api/v1/accesses";
 
 /// What a person is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub enum Kind {
     Run,
     Policy,
     Push,
+    Access,
 }
 
 pub enum Answer {
@@ -125,7 +127,11 @@ impl Hub {
     /// Publishes a request. The answer, if any, arrives through `answer`. `credentials` are the ids of the passkeys
     /// that may approve it, so that the phone offers the right one.
     pub fn publish(&self, kind: Kind, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        let path = if kind == Kind::Push { PUSHES } else { REQUESTS };
+        let path = match kind {
+            Kind::Push => PUSHES,
+            Kind::Access => ACCESSES,
+            Kind::Run | Kind::Policy => REQUESTS,
+        };
         self.publish_at(kind, path.into(), id, bytes, credentials, answer)
     }
 
@@ -178,7 +184,9 @@ impl Hub {
         }
         match post(&self.client, &self.sending, &w.path, &[(CREDENTIALS_HEADER, &w.credentials)], &w.bytes)? {
             200 => Ok(()),
-            404 if w.kind == Kind::Push => Err(Error::other("it is older than this host and does not know pushes: update it")),
+            404 if matches!(w.kind, Kind::Push | Kind::Access) => {
+                Err(Error::other("it is older than this host and does not know this kind of request: update it"))
+            }
             status => Err(Error::other(format!("the hub answered {status}"))),
         }
     }

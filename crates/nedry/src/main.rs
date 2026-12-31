@@ -1,5 +1,6 @@
 //! `nedry`: the command line of the requester, and with `nedry daemon` the root broker of a host.
 
+mod access;
 mod admin;
 mod approver;
 mod cli;
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
         }
         Some(order @ ("install" | "verify" | "uninstall")) => install::main(order, args.get(1..).unwrap_or_default()),
         Some("skill") => skill::main(args.get(1..).unwrap_or_default()),
+        Some("access") => access::main(args.get(1..).unwrap_or_default()),
         Some("key") => keys::main(args.get(1..).unwrap_or_default()),
         Some("git") => git::main(args.get(1..).unwrap_or_default()),
         Some("git-look") => look::main(args.get(1..).unwrap_or_default()),

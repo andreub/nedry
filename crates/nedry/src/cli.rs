@@ -157,7 +157,7 @@ pub fn no_service(e: &std::io::Error) -> String {
     }
 }
 
-fn talk(ask: &Ask, socket: &str, progress: bool) -> std::io::Result<i32> {
+pub fn talk(ask: &impl serde::Serialize, socket: &str, progress: bool) -> std::io::Result<i32> {
     let mut stream = UnixStream::connect(socket).map_err(|e| std::io::Error::other(no_service(&e)))?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');

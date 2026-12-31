@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{PolicyChange, Push, Request, code, policy_code, push_code};
+use nedry_core::{Access, PolicyChange, Push, Request, access_code, code, policy_code, push_code};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
@@ -38,6 +38,9 @@ pub struct Summary {
     /// It is a push, and has no command: the repository and the branch.
     #[serde(default)]
     pub push: Option<(String, String, bool)>,
+    /// It is access to a repository: which one, and if it is new.
+    #[serde(default)]
+    pub access: Option<(String, bool)>,
     /// What the thing that it updates had when it was asked: the hub, or that host.
     pub host_version: Option<String>,
 }
@@ -76,6 +79,7 @@ impl Summary {
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
             push: None,
+            access: None,
             host_version: None,
         }
     }
@@ -93,6 +97,7 @@ impl Summary {
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: true,
             push: None,
+            access: None,
             host_version: None,
         }
     }
@@ -110,6 +115,27 @@ impl Summary {
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
             push: Some((cut(&push.repo.to_string()), cut(push.branch.as_str()), push.new.is_none())),
+            access: None,
+            host_version: None,
+        }
+    }
+}
+
+impl Summary {
+    pub fn of_access(access: &Access, bytes: &[u8]) -> Self {
+        Summary {
+            host: access.host.clone(),
+            requester: access.requester.label(),
+            run_as: String::new(),
+            code: access_code(bytes),
+            command: Vec::new(),
+            more_steps: 0,
+            reason: cut(&access.reason),
+            expires_at: access.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: false,
+            push: None,
+            access: Some((cut(&access.repo.to_string()), access.create)),
             host_version: None,
         }
     }

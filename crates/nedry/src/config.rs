@@ -44,6 +44,9 @@ pub struct Config {
     pub policy_folder: Option<PolicyFolder>,
     #[serde(default)]
     pub github: GitHub,
+    /// Address of the page that gives access to repositories, without the last `/`. Neither the hub nor a host serves it.
+    #[serde(default)]
+    pub access_page: Option<String>,
 }
 
 /// Where the repositories are read from.
@@ -96,7 +99,27 @@ pub enum PolicySource {
     Signed,
 }
 
+/// The origin of that page and the name of its passkeys. A browser lets a page use the passkeys of the names above its own, so
+/// the name of the hub cannot be below it.
+fn site_of<'a>(page: &'a str, hub: &str) -> Result<(&'a str, &'a str), String> {
+    let name = page.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or_default();
+    let plain = page.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-._:/".contains(c)) && !page.ends_with('/');
+    let origin = page.get(..name.len().saturating_add("https://".len())).filter(|_| plain);
+    let site = origin.zip(name.split(':').next().filter(|n| !n.is_empty()));
+    let (origin, rp_id) = site.ok_or("nedryd.yaml: access_page needs https://, only lowercase, and no / at the end")?;
+    let hub = hub.to_ascii_lowercase();
+    if hub.strip_suffix(rp_id).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')) {
+        return Err("nedryd.yaml: access_page has to be on another name than the hub, which could use its passkey".into());
+    }
+    Ok((origin, rp_id))
+}
+
 impl Config {
+    /// The origin of the page that gives access, and the name that its passkeys belong to.
+    pub fn access_site(&self) -> Result<Option<(&str, &str)>, String> {
+        self.access_page.as_deref().map(|page| site_of(page, &self.hub_name)).transpose()
+    }
+
     /// Where the second view of this host is, if it takes policies from the phone. That page is what a hub that lies cannot
     /// change, so without it there are no signed policies.
     pub fn signed_view(&self) -> Result<Option<&str>, String> {
@@ -162,6 +185,16 @@ pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, Str
         token: Some(token(dir)?),
         says: Some((nedry_core::PROTOCOL_HEADER, nedry_core::Speaks::this().to_string())),
     })
+}
+
+/// A file that only root reads, made the first time.
+pub fn secret(dir: &Path, name: &str, make: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    let _lock = lock_keys(dir)?;
+    let path = dir.join(name);
+    if !path.exists() {
+        replace(&path, &make()?)?;
+    }
+    read_private(&path)
 }
 
 /// The first time, it creates it. It is never shown: the admin compares a code made from its hash.
@@ -368,7 +401,15 @@ pub struct KeyEntry {
 pub type KeyFile = BTreeMap<String, Vec<KeyEntry>>;
 
 pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
-    serde_saphyr::from_str(&read_private(&dir.join("approvers.yaml"))?).map_err(|e| format!("approvers.yaml: {e}"))
+    keys_in(dir, APPROVERS)
+}
+
+const APPROVERS: &str = "approvers.yaml";
+/// The passkeys of the page that gives access to repositories. They are good for nothing else.
+const ACCESS_KEYS: &str = "access.yaml";
+
+fn keys_in(dir: &Path, file: &str) -> Result<KeyFile, String> {
+    serde_saphyr::from_str(&read_private(&dir.join(file))?).map_err(|e| format!("{file}: {e}"))
 }
 
 /// Only one at a time changes the keys, here or in another process, until the answer goes away. Take it before reading, or
@@ -483,10 +524,22 @@ pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
 }
 
 pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
+    pinned(dir, APPROVERS)
+}
+
+/// Those that may give access to repositories.
+pub fn access_approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
+    if !dir.join(ACCESS_KEYS).exists() {
+        return Ok(Vec::new());
+    }
+    pinned(dir, ACCESS_KEYS)
+}
+
+fn pinned(dir: &Path, file: &str) -> Result<Vec<PinnedKey>, String> {
     let mut keys = Vec::new();
-    for (approver, list) in key_file(dir)? {
+    for (approver, list) in keys_in(dir, file)? {
         for entry in list {
-            let decode = |s: &str| unb64(s).ok_or_else(|| format!("approvers.yaml: {approver}: key is not base64url"));
+            let decode = |s: &str| unb64(s).ok_or_else(|| format!("{file}: {approver}: key is not base64url"));
             keys.push(PinnedKey {
                 es256: decode(&entry.es256_public_key)?,
                 mldsa65: decode(&entry.mldsa65_public_key)?,
@@ -497,4 +550,26 @@ pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
         }
     }
     Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hub_cannot_use_the_passkey_of_the_access_page() {
+        let hub = "hub.example.com";
+        assert_eq!(site_of("https://me.pages.example/nedry", hub).unwrap(), ("https://me.pages.example", "me.pages.example"));
+        assert_eq!(site_of("https://localhost:8443", hub).unwrap(), ("https://localhost:8443", "localhost"));
+        assert!(site_of("https://b.example.com", hub).is_ok() && site_of("https://ub.example.com", hub).is_ok());
+        for bad in ["https://hub.example.com/x", "https://example.com", "https://com", "https://hub.example.com:8443"] {
+            assert!(site_of(bad, hub).unwrap_err().contains("another name"), "{bad}");
+        }
+        assert!(site_of("https://example.com", "HUB.Example.com").is_err());
+        for bad in
+            ["", "https://", "https://:1", "http://a.example", "https://a.example/", "https://A.example", "https://a@b.example"]
+        {
+            assert!(site_of(bad, hub).unwrap_err().contains("needs https"), "{bad}");
+        }
+    }
 }

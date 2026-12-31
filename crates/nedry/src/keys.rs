@@ -76,12 +76,31 @@ fn add(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {
     if !config::requesters(dir)?.contains_key(who) {
         return Err(format!("{who:?} is not a requester of this host"));
     }
-    let _lock = config::lock_keys(dir)?;
-    let key = read_key(dir, who, repo);
-    let title = format!("nedry/{host}/{who}/read");
-    if key.exists() {
+    let title = title(&host, who);
+    let (text, new) = make(dir, &host, who, repo)?;
+    if !new {
         println!("There is a key already.");
-    } else {
+    }
+    println!("Register it at GitHub, without write access:\n");
+    println!("  https://github.com/{}/{}/settings/keys/new", repo.owner(), repo.name());
+    println!("  Title: {title}\n  Key:   {text}");
+    if config::policy(dir)?.read(who, repo).is_none() {
+        println!("\nThe policy does not let {who} do that yet: it needs a rule with can: git-read.");
+    }
+    Ok(())
+}
+
+/// The name of the key at GitHub.
+pub fn title(host: &str, who: &str) -> String {
+    format!("nedry/{host}/{who}/read")
+}
+
+/// The public part of the key, which is made if there is none, and whether it is new.
+pub fn make(dir: &Path, host: &str, who: &str, repo: &Repo) -> Result<(String, bool), String> {
+    let _lock = config::lock_keys(dir)?;
+    let (key, title) = (read_key(dir, who, repo), title(host, who));
+    let new = !key.exists();
+    if new {
         let parent = folder(dir, who, repo);
         DirBuilder::new().recursive(true).mode(0o700).create(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         let made = Command::new(KEYGEN)
@@ -95,13 +114,16 @@ fn add(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {
         }
     }
     let text = std::fs::read_to_string(public(&key)).map_err(|e| format!("{}: {e}", public(&key).display()))?;
-    println!("Register it at GitHub, without write access:\n");
-    println!("  https://github.com/{}/{}/settings/keys/new", repo.owner(), repo.name());
-    println!("  Title: {title}\n  Key:   {}", text.trim());
-    if config::policy(dir)?.read(who, repo).is_none() {
-        println!("\nThe policy does not let {who} do that yet: it needs a rule with can: git-read.");
+    Ok((text.trim().to_owned(), new))
+}
+
+/// Takes away a key that was made for an access that nobody gave.
+pub fn discard(dir: &Path, who: &str, repo: &Repo) {
+    let key = read_key(dir, who, repo);
+    if let Ok(_lock) = config::lock_keys(dir) {
+        let _ = std::fs::remove_file(public(&key));
+        let _ = std::fs::remove_file(key);
     }
-    Ok(())
 }
 
 fn remove(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {

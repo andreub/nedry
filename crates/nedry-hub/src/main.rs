@@ -31,7 +31,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, b64};
+use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, SealedAccess, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -303,6 +303,22 @@ async fn publish_push(State(hub): Shared, ConnectInfo(peer): From, headers: Head
     hub.keep(push.id, entry)
 }
 
+/// The same for access to a repository. It is kept as it came, with the signatures of the host.
+async fn publish_access(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status,
+    };
+    let sealed = serde_json::from_slice::<SealedAccess>(&bytes).ok();
+    let Some((inner, access)) = sealed.and_then(|s| s.open()) else { return StatusCode::BAD_REQUEST };
+    if access.host != host {
+        return StatusCode::FORBIDDEN;
+    }
+    let summary = list::Summary::of_access(&access, &inner);
+    let entry = Entry::new(host, bytes, access.expires_at, credentials(&headers), summary);
+    hub.keep(access.id, entry)
+}
+
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
 impl Hub {
     fn keep(self: &Arc<Self>, id: String, entry: Entry) -> StatusCode {
@@ -415,6 +431,7 @@ struct View {
     policy: bool,
     /// It is a push.
     push: bool,
+    access: bool,
     host_version: Option<String>,
 }
 
@@ -434,6 +451,7 @@ impl Hub {
             credentials: entry.credentials.clone(),
             policy: entry.summary.policy,
             push: entry.summary.push.is_some(),
+            access: entry.summary.access.is_some(),
             host_version: entry.summary.host_version.clone(),
         })
     }
@@ -590,6 +608,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/passkeys/trust", post(held::endorse))
         .route("/api/v1/hosts/remove", post(hosts::remove))
         .route("/api/v1/pushes", post(publish_push))
+        .route("/api/v1/accesses", post(publish_access))
         .route("/api/v1/policies", post(policies::publish))
         .route("/api/v1/policies/active", post(policies::active))
         .route("/api/v1/policies/refused", post(policies::refused))

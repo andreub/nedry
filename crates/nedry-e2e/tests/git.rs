@@ -86,7 +86,10 @@ fn key(w: &World, repo: &str) {
         .unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success() && said.contains("/settings/keys/new"), "{said}{}", String::from_utf8_lossy(&out.stderr));
-    let public = said.lines().find_map(|l| l.trim().strip_prefix("Key:")).unwrap().trim().to_owned();
+    register(w, said.lines().find_map(|l| l.trim().strip_prefix("Key:")).unwrap().trim());
+}
+/// What the owner, or the page that gives access, does at GitHub.
+fn register(w: &World, public: &str) {
     let at = w.dir.join("github");
     let line = format!(
         "command=\"case $SSH_ORIGINAL_COMMAND in git-upload-pack*) cd {} && exec git-shell -c \\\"$SSH_ORIGINAL_COMMAND\\\";; esac; exit 9\",restrict {public}\n",
@@ -143,7 +146,12 @@ fn clone_and_pull_work_without_asking() {
     // The log says what it was and why, and no unit or key is left.
     let log = w.log("host-a");
     assert!(log.contains(r#""audit":"read""#) && log.contains("never:bot-read") && log.contains("github:example/web"), "{log}");
-    assert_eq!(sh("systemctl list-units --all --no-legend 'nedry-read-*'; ls /run/credentials | grep nedry-read || true"), "");
+    // The other tests read too, but each reading ends at once. One that stays is a mistake.
+    let start = Instant::now();
+    while !sh("systemctl list-units --all --no-legend 'nedry-read-*'; ls /run/credentials | grep nedry-read || true").is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(20), "a unit or a key stays");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // The connection was post-quantum.
     let log = std::fs::read_to_string(at.join("log")).unwrap();
     assert!(log.contains("kex: algorithm: mlkem768x25519-sha256"), "{log}");
@@ -685,4 +693,105 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
 
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
     fails(&out, "a pull request is for a branch that is pushed");
+}
+
+const PAGE: (&str, &str) = ("https://access.example.com", "access.example.com");
+
+/// `bot` asks for access to a repository. The request that the page gets, once the signatures of the host are checked.
+fn ask_access(w: &World, args: &[&str]) -> (Asked, Vec<u8>, Value) {
+    let mut command = Command::new(binary("nedry"));
+    command.arg("access").args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT);
+    let asked = Asked::wait(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let sealed: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    let part = |name: &str| nedry_core::unb64(sealed[name].as_str().unwrap()).unwrap();
+    let bytes = part("access");
+    let keys = std::fs::read_to_string(w.dir.join("host-a/access-key")).unwrap();
+    let keys: Vec<_> = keys.lines().map(|l| nedry_core::unb64(l).unwrap()).collect();
+    use aws_lc_rs::signature::*;
+    let es256 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &keys[0]).unwrap();
+    let text = nedry_core::challenge(nedry_core::ACCESS_CONTEXT, &bytes);
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, es256.public_key().as_ref()).verify(&text, &part("es256")).unwrap();
+    let mldsa = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &keys[1]).unwrap();
+    PqdsaVerifier::new(&ParsedPublicKey::new(&ML_DSA_65, mldsa.public_key().as_ref()).unwrap())
+        .unwrap()
+        .verify_with_context(&bytes, b"nedry/v1/access-host", &part("mldsa65"))
+        .unwrap();
+    assert_eq!(sealed["page"], "https://access.example.com/nedry");
+    let access = serde_json::from_slice(&bytes).unwrap();
+    (asked, bytes, access)
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
+    let (mut w, _server) = world("");
+    let (repo, url) = ("github:example/secret", "git@github.com:example/secret.git");
+    let plain = |w: &World| {
+        let mut command = Command::new(binary("nedry"));
+        command.args(["access", repo]).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT).output().unwrap()
+    };
+    fails(&plain(&w), "this host does not give access from the phone");
+    w.sign_policies("host-a");
+    w.restart_with("host-a", "nedryd.yaml", |t| t + "access_page: https://access.example.com/nedry\n");
+    w.connected();
+    fails(&plain(&w), "no passkey may give access");
+    let giver = nedry_testkey::SoftKey::new();
+    let file = w.dir.join("host-a/access.yaml");
+    let entry = json!({ "admin": [{ "name": "phone", "credential_id": giver.id, "policy": true,
+        "es256_public_key": nedry_core::b64(&giver.es256_public()), "mldsa65_public_key": nedry_core::b64(&giver.mldsa65_public()) }] });
+    std::fs::write(&file, entry.to_string()).unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+
+    let policy = |w: &World| std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
+    let key = w.dir.join("host-a/keys/bot/github/example/secret.read");
+    let before = policy(&w);
+    let sign = |bytes: &[u8]| giver.prove(nedry_core::ACCESS_CONTEXT, bytes, PAGE.0, PAGE.1).assertion;
+
+    // Denied, signed with the passkey of the hub, or with the policy changed in between: nothing stays.
+    let (asked, ..) = ask_access(&w, &[repo]);
+    fails(&plain(&w), "another access is waiting");
+    w.deny(&asked.id);
+    assert_eq!(asked.end().code, 120);
+    let (asked, bytes, _) = ask_access(&w, &[repo]);
+    let hub = w.key.prove(nedry_core::ACCESS_CONTEXT, &bytes, ORIGIN, NAME).assertion;
+    assert_eq!(w.answer(&asked.id, &hub), 200);
+    assert_ne!(asked.end().code, 0);
+    assert!(w.log("host-a").contains("ALERT bad approval"));
+    let (asked, bytes, _) = ask_access(&w, &[repo]);
+    std::fs::write(w.dir.join("host-a/policy.yaml"), format!("{before}# changed\n")).unwrap();
+    assert_eq!(w.answer(&asked.id, &sign(&bytes)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("the policy changed"), "{}", ended.stderr);
+    std::fs::write(w.dir.join("host-a/policy.yaml"), &before).unwrap();
+    assert!(!key.exists() && policy(&w) == before);
+    fails(&git(&w, "bot", BOT, &["ls-remote", url]), "the policy does not let bot read");
+
+    let (asked, bytes, access) = ask_access(&w, &["--reason", "To fix the title", repo]);
+    let is = |place: &str, value: Value| assert_eq!(access.pointer(place), Some(&value), "{place}");
+    is("/repo", repo.into());
+    is("/create", false.into());
+    is("/branches", json!(["bot/*"]));
+    is("/reason", "To fix the title".into());
+    is("/key_title", "nedry/host-a/bot/read".into());
+    assert!(access["gate"].as_str().unwrap().contains("bot/*"));
+    assert!(!access.to_string().contains("PRIVATE KEY") && access["read_key"].as_str().unwrap().starts_with("ssh-ed25519 "));
+    register(&w, access["read_key"].as_str().unwrap());
+    let id = asked.id.clone();
+    assert_eq!(w.answer(&asked.id, &sign(&bytes)), 200);
+    let ended = asked.end();
+    assert!(ended.code == 0 && ended.stderr.contains("ask to push to bot/*"), "{}", ended.stderr);
+    w.reaches(&id, "succeeded");
+    assert!(policy(&w).starts_with(before.trim_end()) && w.log("host-a").contains(r#""audit":"access""#));
+
+    // At once, without anything by hand.
+    let out = git(&w, "bot", BOT, &["clone", "-q", url]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let push = |to: &str| git(&w, "bot", BOT, &["-C", "secret", "push", "origin", to]);
+    fails(&push("main:other"), "the policy does not let bot push to other");
+    // This one gets as far as this hub, that has no app.
+    fails(&push("main:refs/heads/bot/x"), "the hub has no GitHub App");
+    fails(&git(&w, "reviewer", REVIEWER, &["ls-remote", url]), "the policy does not let reviewer read");
+    fails(&plain(&w), "already");
+    // The same answer again is for nobody.
+    assert_ne!(w.answer(&id, &sign(&bytes)), 200);
 }

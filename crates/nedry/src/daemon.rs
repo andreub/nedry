@@ -16,7 +16,7 @@ use nedry_approval::{AuthorizedRequest, Reject, Site, authorize};
 use nedry_core::{
     Ask, AskRead, AskReport, Assertion, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind,
     HostFacts, MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, Push, REQUEST_SECONDS, Report, Request, Requester,
-    WaitingReport, b64, build, check, code, policy_code, push_code,
+    SealedAccess, WaitingReport, access_code, b64, build, check, code, policy_code, push_code,
 };
 use nedry_policy::{Decision, Policy, Wish, can_enter, flags, refused_program};
 
@@ -49,6 +49,8 @@ pub struct Daemon {
     pub rules: RwLock<()>,
     /// A new policy waits for an answer.
     pub proposing: AtomicBool,
+    /// Somebody is being asked for access to a repository. One at a time, because each one changes the policy.
+    pub giving: AtomicBool,
     sockets: Mutex<BTreeMap<String, Socket>>,
     reading: Mutex<BTreeMap<String, usize>>,
     pub pushing: Mutex<BTreeMap<String, usize>>,
@@ -172,6 +174,7 @@ fn start(dir: &Path) -> Result<(), String> {
         view,
         rules: RwLock::default(),
         proposing: AtomicBool::default(),
+        giving: AtomicBool::default(),
         sockets: Mutex::default(),
         reading: Mutex::default(),
         pushing: Mutex::default(),
@@ -371,6 +374,9 @@ impl Daemon {
             // With what may have come already of the pack.
             return self.push(&mut from, cli, who, push);
         }
+        if let Ok(ask) = serde_json::from_str(&line) {
+            return self.access(cli, who, ask);
+        }
         if let Ok(ask) = serde_json::from_str::<AskReport>(&line) {
             cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who), ask.hosts)) });
             return Ok(0);
@@ -501,6 +507,11 @@ impl Daemon {
                 Kind::Push => {
                     serde_json::from_slice::<Push>(&bytes).map(|p| one(Some(p.requester), push_code(&bytes), p.expires_at))
                 }
+                Kind::Access => serde_json::from_slice::<SealedAccess>(&bytes).map(|s| {
+                    let (id, access) = s.open().map_or((String::new(), None), |(b, a)| (access_code(&b), Some(a)));
+                    let expires_at = access.as_ref().map_or(0, |a| a.expires_at);
+                    one(access.map(|a| a.requester), id, expires_at)
+                }),
                 Kind::Run => {
                     serde_json::from_slice::<Request>(&bytes).map(|r| one(Some(r.requester), code(&bytes), r.expires_at))
                 }

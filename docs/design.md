@@ -453,11 +453,17 @@ Not built yet: the page that sets up a repository. Not tried yet: the weak app a
 
 **The page that gives access: proposal, not built.** One approval has to do two things, change the policy of the host and set up the repository at GitHub, so one passkey has to be good for both:
 
-1. The requester asks (`nedry access github:owner/name`, or `--new` for one that does not exist). The host makes the read key and the request: the repository, the branches, the new rule, the public key and the workflow of the gate.
-2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens.
-   Built so far: the change of the policy, which keeps its text and adds only the two rules of that requester, with `REQUESTER/*` as its branches (`crates/nedry-policy/src/grant.rs`), and the request with its signature, `nedry/v1/access` (`authorize_access`). The key that signs it needs the permission to sign policies, and one of the page of the hub is refused.
-3. The approval signs the request, and with the same touch opens the strong credential (PRF). The page calls GitHub, and gives the signature to the host through the hub.
-4. The host checks the signature, adds the rule and answers the requester.
+1. The requester asks (`nedry access github:owner/name`, or `--new` for one that does not exist). The host makes the read key, the new rules and the request: the repository, the branches, the public key and the workflow of the gate. **Built** (`crates/nedry/src/access.rs`). The change of the policy keeps its text and adds only the two rules of that requester, with `REQUESTER/*` as its branches (`crates/nedry-policy/src/grant.rs`). One is asked at a time, and what is denied leaves neither a key nor a rule.
+2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens. The hub is only the way there and back: the request goes in the part of the address after `#`, and the answer comes back in the same way, so that page needs no connection with the hub.
+3. The approval signs the request (`nedry/v1/access`), and with the same touch opens the strong credential (PRF). The page calls GitHub, and gives the signature to the host through the hub.
+4. The host checks the signature, adds the rules and answers the requester. **Built** (`authorize_access`). The passkey needs the permission to sign policies, `policy: signed` has to be on, and `access_page` in `nedryd.yaml` says which page it is. Its passkeys are in `access.yaml`, apart from the ones of the hub, and one of the hub is refused. `nedryd` refuses a page whose name is the one of the hub or above it (`example.com` for `hub.example.com`), because a browser would let the hub use its passkeys.
+
+**Who the page believes.** The strong credential can write to `main`, so what the page puts there cannot depend on the hub nor on one host:
+
+- *A hub that was broken into* could change the public key, to read the repository, or the workflow. So the host signs the exact bytes (ES256 and ML-DSA-65, with a key of its own, `access-key`). The page learns that key when the host is added, and keeps it inside of what the passkey encrypts, where the hub cannot change it. **Built on the host.**
+- *A host that was broken into* could sign a request with a workflow of its own. So the page does not use that text as it comes: it makes the workflow from its own copy of the gate, with the branches that it shows and the passkeys of the hub that it learned at the start, and stops if the result is not the same. **To build with the page.**
+
+What is left for a host that was broken into is to ask for what the person sees: that repository, for that requester, with those branches.
 
 What was checked on 2026-12-31 in the documentation of GitHub and with its API, still without an app:
 

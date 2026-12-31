@@ -172,6 +172,18 @@ pub struct AskPush {
     pub pull_request: bool,
 }
 
+/// To get access to a repository, or a new one. Somebody has to approve it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskAccess {
+    pub git_access: Repo,
+    /// It does not exist yet.
+    #[serde(default)]
+    pub create: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
 /// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
 /// side, so nothing else gets in.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -766,6 +778,28 @@ pub struct Access {
     pub policy_sha256: String,
     pub created_at: u64,
     pub expires_at: u64,
+}
+
+/// How an [`Access`] travels to the page that gives it. The hub is in between, and could change the key or the workflow: so the
+/// host signs the exact bytes, and that page knows the keys of each host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedAccess {
+    /// The bytes of the [`Access`], and both signatures of the host over them. All base64url.
+    pub access: String,
+    pub es256: String,
+    pub mldsa65: String,
+    /// Address of the page.
+    pub page: String,
+}
+
+impl SealedAccess {
+    /// The bytes that were signed, and what they say. It does not check the signatures.
+    pub fn open(&self) -> Option<(Vec<u8>, Access)> {
+        let bytes = unb64(&self.access)?;
+        let access = serde_json::from_slice(&bytes).ok()?;
+        Some((bytes, access))
+    }
 }
 
 /// What the host knows about the access before it asks.
