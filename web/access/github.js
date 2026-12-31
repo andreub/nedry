@@ -103,12 +103,19 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
     made();
   }
   const key = await token(app, card, installation, { repositories: [name], permissions: PERMISSIONS });
-  const same = async () => need(await call(key, 'GET', `${at}/keys?per_page=100`), 'keys', 200).find((k) => k.key === access.read_key.split(' ').slice(0, 2).join(' '));
+  const wanted = access.read_key.split(' ').slice(0, 2).join(' ');
+  const same = async () => {
+    for (let page = 1; ; page++) {
+      const some = need(await call(key, 'GET', `${at}/keys?per_page=100&page=${page}`), 'keys', 200), found = some.find((k) => k.key === wanted);
+      if (found || some.length < 100) return found;
+    }
+  };
+  let added = null;
   // The same, once the read key may be there: the host threw the other half away, and this one would be there for nobody.
   const soon = async () => {
     try { still(); } catch (e) {
       if (!adding) throw e;
-      const mine = await same().catch(() => { throw new Stop('stays', access.key_title); });
+      const mine = added ?? await same().catch(() => { throw new Stop('stays', access.key_title); });
       if (mine && ![204, 404].includes((await call(key, 'DELETE', `${at}/keys/${mine.id}`).catch(() => ({}))).status)) throw new Stop('stays', access.key_title);
       throw e;
     }
@@ -140,13 +147,14 @@ export async function give(app, host, access, { sure = false, made = () => {}, a
 
   // The last one, so nobody reads before the rest is right.
   say('key');
-  if (!await same()) {
+  const there = await same();
+  if (!there) {
     await soon();
     attempt(); adding = true;
-    const added = await call(key, 'POST', `${at}/keys`, { title: access.key_title, key: access.read_key, read_only: true });
-    if (added.status === 422) throw new Stop('key');
-    need(added, 'key', 201);
-  } else if (!(await same()).read_only) throw new Stop('key');
+    const answer = await call(key, 'POST', `${at}/keys`, { title: access.key_title, key: access.read_key, read_only: true });
+    if (answer.status === 422) throw new Stop('key');
+    added = need(answer, 'key', 201);
+  } else if (!there.read_only) throw new Stop('key');
   await soon();
   call(key, 'DELETE', '/installation/token').catch(() => {});
 }

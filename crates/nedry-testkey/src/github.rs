@@ -204,6 +204,15 @@ impl Api {
                             }
                             _ => (404, json!({ "message": "Not Found" })),
                         };
+                        // It did it, and nobody hears about it.
+                        let lost = places.at.join(if what.ends_with("/dispatches") { "lost-start" } else { "lost-part" });
+                        if status != 200
+                            && what.starts_with("POST ")
+                            && (what.ends_with("/dispatches") || what.ends_with("/deployments"))
+                            && std::fs::remove_file(lost).is_ok()
+                        {
+                            return;
+                        }
                         let text = if said.is_null() { String::new() } else { said.to_string() };
                         // In pieces, as GitHub sends the long ones.
                         let answer = if status == 200 {

@@ -609,6 +609,31 @@ fn the_token_is_for_one_approved_push_and_a_big_one_leaves_nothing_behind() {
 
 #[test]
 #[ignore = "needs systemd"]
+fn an_answer_of_github_that_is_lost_is_not_told_as_a_push_that_failed() {
+    let (w, _server, api) = pushing_with_api();
+    std::fs::write(w.dir.join("api/lost-start"), "").unwrap();
+    let new = String::from_utf8(git(&w, "bot", BOT, &["-C", "web", "rev-parse", "HEAD"]).stdout).unwrap().trim().to_owned();
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert_eq!((ended.code, at(&w, "bot/x")), (0, new), "{}", ended.stderr);
+    let starts = api.seen.lock().unwrap().iter().filter(|(what, _)| what.ends_with("/dispatches")).count();
+    assert_eq!(starts, 1);
+
+    // A part that may be there: nothing is pushed, the others are deleted, and the requester hears about it.
+    std::fs::write(w.dir.join("api/lost-part"), "").unwrap();
+    let big = w.home(BOT).join("web/big");
+    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", big.display()));
+    commit(&w, "Something big", "small");
+    let asked = self::asked(&w, &["origin", "HEAD:bot/y"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("did not say if it made 1 more deployments"), "{}", ended.stderr);
+    assert_eq!((at(&w, "bot/y"), std::fs::read_dir(w.dir.join("api/parts")).unwrap().count()), (String::new(), 1));
+}
+
+#[test]
+#[ignore = "needs systemd"]
 fn a_gate_that_takes_too_long_is_stopped_before_the_push_is_told_as_failed() {
     let (mut w, _server, api) = pushing_with_api();
     w.restart_with("host-a", "nedryd.yaml", |t| t.replace("github: {", "github: {gate_seconds: 2, "));

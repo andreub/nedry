@@ -107,9 +107,9 @@ pub enum PolicySource {
 fn site_of<'a>(page: &'a str, hub: &str) -> Result<(&'a str, &'a str), String> {
     let name = page.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or_default();
     let plain = page.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-._:/".contains(c)) && !page.ends_with('/');
-    let origin = page.get(..name.len().saturating_add("https://".len())).filter(|_| plain);
+    let origin = page.get(..name.len().saturating_add("https://".len())).filter(|_| plain && !name.ends_with(":443"));
     let site = origin.zip(name.split(':').next().filter(|n| !n.is_empty()));
-    let (origin, rp_id) = site.ok_or("nedryd.yaml: access_page needs https://, only lowercase, and no / at the end")?;
+    let (origin, rp_id) = site.ok_or("nedryd.yaml: access_page needs https://, only lowercase, and no :443 nor / at the end")?;
     let hub = hub.to_ascii_lowercase();
     if hub.strip_suffix(rp_id).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')) {
         return Err("nedryd.yaml: access_page has to be on another name than the hub, which could use its passkey".into());
@@ -574,9 +574,16 @@ mod tests {
             assert!(site_of(bad, hub).unwrap_err().contains("another name"), "{bad}");
         }
         assert!(site_of("https://example.com", "HUB.Example.com").is_err());
-        for bad in
-            ["", "https://", "https://:1", "http://a.example", "https://a.example/", "https://A.example", "https://a@b.example"]
-        {
+        for bad in [
+            "",
+            "https://",
+            "https://:1",
+            "http://a.example",
+            "https://a.example/",
+            "https://A.example",
+            "https://a@b.example",
+            "https://a.example:443/x",
+        ] {
             assert!(site_of(bad, hub).unwrap_err().contains("needs https"), "{bad}");
         }
     }

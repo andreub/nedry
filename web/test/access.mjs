@@ -129,6 +129,11 @@ for (const [more, left] of [[{ until }, 1], [{ until: ended }, 0]]) {
   if (left) await give(app, host, access, { ...more, adding: true }); else await no(give(app, host, access, { ...more, adding: true }), 'late');
   assert.equal(now().keys.length, left);
 }
+// It gives 100 keys at a time, and this one is the last.
+const lots = () => Array.from({ length: 120 }, (_, n) => ({ id: n + 1, key: `other ${n}`, read_only: true }));
+start({ keys: lots(), cutKey: true }); await no(give(app, host, access, { until }), 'offline');
+await no(give(app, host, access, { until: ended, adding: true }), 'late');
+assert.equal(now().keys.length, 120);
 // GitHub does not delete it: the person is told where it is.
 start({ keys: [{ id: 3, key: 'ssh-ed25519 AAAA', read_only: true }], fail: { 'DELETE /repos/example/web/keys/3': [500, {}] } });
 await assert.rejects(give(app, host, access, { until: ended, adding: true }), (e) => e.code === 'stays' && e.detail === access.key_title);

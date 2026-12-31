@@ -4,8 +4,8 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nedry_core::{Assertion, Push, Repo, unb64};
@@ -29,8 +29,14 @@ const MAX_ANSWER: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// For a run that was told to stop.
 const STOPS: Duration = Duration::from_secs(30);
-/// The unit has 420 seconds. After this nothing more is deleted, so what was pushed is not told as something that failed.
-const CLEANS: Duration = Duration::from_secs(330);
+/// All of these count from the start, and the unit has 420 seconds. No part is sent after this.
+const SENDS: Duration = Duration::from_secs(180);
+/// The gate has until here, if its own time did not end before.
+const GATE: Duration = Duration::from_secs(320);
+/// No part is deleted after this.
+const CLEANS: Duration = Duration::from_secs(375);
+/// Whatever is still going on, the requester is told how far it got.
+const LAST: Duration = Duration::from_secs(400);
 /// For the workflows of a pull request to appear. A repository may have none.
 const CHECKS: Duration = Duration::from_secs(12);
 const WORKFLOW: &str = "actions/workflows/nedry.yml";
@@ -77,22 +83,64 @@ fn ordered(args: &[String]) -> Result<String> {
         return Err("the push is too big".into());
     }
     let push = unb64(&order.request).and_then(|b| serde_json::from_slice::<Push>(&b).ok()).ok_or("the request is not valid")?;
-    let github = GitHub::new(api, &ca, &order.token, &order.repo)?;
-    let (main, mut notes) = github.deliver(&order, &pack)?;
-    if push.pull_request {
-        // The branch is there already: an error here would make Git say that it is not.
-        notes.push(match github.pull_request(&push, &main) {
-            Ok(address) => format!("the pull request: {address}"),
-            Err(e) => format!("it is pushed, but the pull request was not opened: {e}"),
-        });
-    }
-    Ok(notes.join("; "))
+    let github = Arc::new(GitHub::new(api, &ca, &order.token, &order.repo)?);
+    let (tell, told) = std::sync::mpsc::channel();
+    let works = github.clone();
+    // A server that sends one byte from time to time keeps a connection busy for as long as it wants.
+    std::thread::spawn(move || tell.send(works.whole(&order, &push, &pack)));
+    told.recv_timeout(LAST).unwrap_or_else(|_| github.reached().too_late())
 }
+
+/// How far a push got.
+#[derive(Default)]
+struct Reached {
+    /// The gate may have been told to start.
+    asked: bool,
+    done: bool,
+    /// The parts that are at GitHub, by their number.
+    parts: Vec<(usize, u64)>,
+    /// Parts that GitHub may have, because its answer was lost.
+    unsure: usize,
+}
+
+impl Reached {
+    /// What stays at GitHub, if something does.
+    fn note(&self) -> Option<String> {
+        let ids: Vec<_> = self.parts.iter().take(5).map(|(_, id)| id.to_string()).collect();
+        let more = if self.parts.len() > ids.len() { " and more" } else { "" };
+        let known = (!ids.is_empty()).then(|| {
+            let count = self.parts.len();
+            format!(
+                "{count} deployments of the repository still have parts of this push, delete them at GitHub: {}{more}",
+                ids.join(" ")
+            )
+        });
+        let maybe = (self.unsure > 0).then(|| {
+            format!("GitHub did not say if it made {} more deployments of the repository: look for them there", self.unsure)
+        });
+        let all: Vec<_> = known.into_iter().chain(maybe).collect();
+        (!all.is_empty()).then(|| all.join("; "))
+    }
+
+    fn too_late(&self) -> Result<String> {
+        let said = match (self.done, self.asked) {
+            (true, _) => "it is pushed, but GitHub was too slow for what comes after",
+            (false, true) => UNKNOWN,
+            (false, false) => "GitHub was too slow, and nothing was pushed",
+        };
+        let said = [Some(said.to_owned()), self.note()].into_iter().flatten().collect::<Vec<_>>().join("; ");
+        if self.done { Ok(said) } else { Err(said) }
+    }
+}
+
+const UNKNOWN: &str = "it is not known if it was pushed: look at the Actions of the repository before you push again";
 
 struct GitHub {
     client: Client,
     /// Before each path.
     base: String,
+    begin: Instant,
+    reached: Mutex<Reached>,
 }
 
 impl GitHub {
@@ -103,36 +151,71 @@ impl GitHub {
         }
         let tls = nedry_http::github_config(ca).map_err(|e| e.to_string())?;
         let client = Client { tls, name, address, token: Some(token.into()), says: Some(("User-Agent", "nedry".into())) };
-        Ok(GitHub { client, base: format!("{}/repos/{}/{}", path.trim_end_matches('/'), repo.owner(), repo.name()) })
+        Ok(GitHub {
+            client,
+            base: format!("{}/repos/{}/{}", path.trim_end_matches('/'), repo.owner(), repo.name()),
+            begin: Instant::now(),
+            reached: Mutex::default(),
+        })
+    }
+
+    fn reached(&self) -> MutexGuard<'_, Reached> {
+        self.reached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn whole(&self, order: &Order, push: &Push, pack: &[u8]) -> Result<String> {
+        let (main, mut notes) = self.deliver(order, pack)?;
+        if push.pull_request {
+            // The branch is there already: an error here would make Git say that it is not.
+            notes.push(match self.pull_request(push, &main) {
+                Ok(address) => format!("the pull request: {address}"),
+                Err(e) => format!("it is pushed, but the pull request was not opened: {e}"),
+            });
+        }
+        Ok(notes.join("; "))
+    }
+
+    fn open(&self, slot: &mut Option<Connection>) -> Result<Connection> {
+        // Not again by itself: a second start of the gate would be another push of the same thing.
+        match slot.take() {
+            Some(open) => Ok(open),
+            None => self.client.connect(TIMEOUT).map_err(|e| format!("GitHub cannot be reached: {e}")),
+        }
     }
 
     fn call(&self, slot: &mut Option<Connection>, method: &str, path: &str, body: &Value) -> Result<Value> {
+        self.change(slot, method, path, body).0
+    }
+
+    /// Also whether GitHub may have done it, when this is an error.
+    fn change(&self, slot: &mut Option<Connection>, method: &str, path: &str, body: &Value) -> (Result<Value>, bool) {
         let path = format!("{}{path}", self.base);
         let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
         let extra = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
-        // Not again by itself: a second start of the gate would be another push of the same thing.
-        let mut open = match slot.take() {
-            Some(open) => open,
-            None => self.client.connect(TIMEOUT).map_err(|e| format!("GitHub cannot be reached: {e}"))?,
+        let mut open = match self.open(slot) {
+            Ok(open) => open,
+            Err(e) => return (Err(e), false),
         };
-        let answer = self.client.send_with(&mut open, method, &path, &extra, &body, MAX_ANSWER);
-        let answer = answer.map_err(|e| format!("GitHub did not answer: {e}"))?;
+        let answer = match self.client.send_with(&mut open, method, &path, &extra, &body, MAX_ANSWER) {
+            Ok(answer) => answer,
+            Err(e) => return (Err(format!("GitHub did not answer: {e}")), true),
+        };
         if answer.complete && answer.head.header("connection").is_none_or(|c| !c.eq_ignore_ascii_case("close")) {
             *slot = Some(open);
         }
         let said: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
-        match answer.status {
+        let result = match answer.status {
             200..=299 => Ok(said),
             404 if path.contains("/actions/") => Err("the repository has no gate, or Nedry has no access to it".into()),
             status => Err(format!("GitHub answered {status}: {}", plain(text(&said, "message")))),
-        }
+        };
+        (result, answer.status >= 500)
     }
 
     /// The name of the main branch, and what is left to do.
     fn deliver(&self, order: &Order, pack: &[u8]) -> Result<(String, Vec<String>)> {
         let again = |text: &str| unb64(text).map(|b| usual(&b)).ok_or("the answer is not valid");
         let request = again(&order.request)?;
-        let begin = Instant::now();
         let answer = json!({ "client": again(&order.answer.client_data)?, "auth": again(&order.answer.authenticator_data)?,
             "sig": again(&order.answer.es256)? });
         let (answer, data) = (answer.to_string(), usual(pack));
@@ -144,26 +227,42 @@ impl GitHub {
         let main = Some(text(&about, "default_branch")).filter(|m| !m.is_empty()).ok_or("GitHub answered something else")?;
 
         let fits = [&request, &answer, &data].iter().fold(0usize, |sum, s| sum.saturating_add(s.len())) <= ROOM;
-        let (made, sent) = if fits { (Vec::new(), Ok(())) } else { self.upload(main, pack) };
+        let sent = if fits { Ok(()) } else { self.upload(main, pack) };
         if !fits {
             // It was idle during the upload, so GitHub may have closed it, and the start is not sent twice.
             slot = None;
         }
+        let made: Vec<_> = self.reached().parts.iter().map(|(_, id)| *id).collect();
         let parts = made.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
         let data = if fits { data } else { String::new() };
         let inputs = json!({ "id": order.id, "data": data, "parts": parts, "request": request, "answer": answer });
         let start = json!({ "ref": main, "inputs": inputs });
-        let done = sent
-            .and_then(|()| self.call(&mut slot, "POST", &format!("/{WORKFLOW}/dispatches"), &start))
-            .and_then(|_| self.wait(&mut slot, &order.id, Duration::from_secs(order.wait)));
+        let done = sent.and_then(|()| {
+            self.reached().asked = true;
+            match self.change(&mut slot, "POST", &format!("/{WORKFLOW}/dispatches"), &start) {
+                (Err(e), false) => {
+                    self.reached().asked = false;
+                    Err(e)
+                }
+                // If the answer was lost, the run says whether it started.
+                _ => {
+                    let left = GATE.saturating_sub(self.begin.elapsed());
+                    self.wait(&mut slot, &order.id, Duration::from_secs(order.wait).min(left))
+                }
+            }
+        });
+        self.reached().done = done.is_ok();
         // They have what was pushed, so they do not stay. A second try has a new connection.
-        let mut delete = |id: &u64| {
-            begin.elapsed() < CLEANS && self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null).is_ok()
-        };
-        let left = made.iter().filter(|id| !delete(id) && !delete(id)).count();
-        let note = (left > 0)
-            .then(|| format!("{left} deployments of the repository still have parts of this push: delete them at GitHub"));
-        match (done, note) {
+        for id in made {
+            let mut delete = || {
+                self.begin.elapsed() < CLEANS
+                    && self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null).is_ok()
+            };
+            if delete() || delete() {
+                self.reached().parts.retain(|(_, part)| *part != id);
+            }
+        }
+        match (done, self.reached().note()) {
             (Ok(()), note) => Ok((main.to_owned(), note.into_iter().collect())),
             (Err(e), Some(note)) => Err(format!("{e}; {note}")),
             (Err(e), None) => Err(e),
@@ -212,32 +311,41 @@ impl GitHub {
         !left
     }
 
-    /// The parts that were made, in order, and whether they are all of them.
-    fn upload(&self, main: &str, pack: &[u8]) -> (Vec<u64>, Result<()>) {
+    /// `reached` has the parts that were made, in order, and this whether they are all of them.
+    fn upload(&self, main: &str, pack: &[u8]) -> Result<()> {
         let parts: Vec<_> = pack.chunks(PART).collect();
         if parts.len() > PARTS {
-            return (Vec::new(), Err("the push is too big".into()));
+            return Err("the push is too big".into());
         }
-        let (next, made) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let next = AtomicUsize::new(0);
         let work = || {
             let mut slot = None;
             loop {
                 let number = next.fetch_add(1, Ordering::Relaxed);
                 let Some(part) = parts.get(number) else { return Ok(()) };
+                if self.begin.elapsed() > SENDS {
+                    return Err("GitHub was too slow, and nothing was pushed".into());
+                }
                 let body = json!({ "ref": main, "task": "nedry", "auto_merge": false, "required_contexts": [], "environment": "nedry",
                     "transient_environment": true, "production_environment": false, "payload": { "data": usual(part) } });
-                let said = self.call(&mut slot, "POST", "/deployments", &body)?;
-                let id = said.get("id").and_then(Value::as_u64).ok_or("GitHub answered something else")?;
-                made.lock().map_err(|_| "a part failed")?.push((number, id));
+                let (said, maybe) = self.change(&mut slot, "POST", "/deployments", &body);
+                let id = said.as_ref().ok().and_then(|said| said.get("id")).and_then(Value::as_u64);
+                match id {
+                    Some(id) => self.reached().parts.push((number, id)),
+                    None => {
+                        let mut reached = self.reached();
+                        reached.unsure = reached.unsure.saturating_add(usize::from(maybe || said.is_ok()));
+                        return said.and(Err("GitHub answered something else".into()));
+                    }
+                }
             }
         };
         let done: Vec<Result<()>> = std::thread::scope(|s| {
             let all: Vec<_> = (0..AT_ONCE).map(|_| s.spawn(work)).collect();
             all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("a part failed".into()))).collect()
         });
-        let mut made = made.into_inner().unwrap_or_default();
-        made.sort_unstable();
-        (made.into_iter().map(|(_, id)| id).collect(), done.into_iter().collect())
+        self.reached().parts.sort_unstable();
+        done.into_iter().collect()
     }
 
     /// GitHub does not say which run it started: it is the one with the id of the push in its name.
@@ -263,7 +371,7 @@ impl GitHub {
         if late {
             // It could still push after this says that it did not.
             let Some(number) = run.get("id").and_then(Value::as_u64) else {
-                return Err("GitHub did not start the gate in time, and it is not known if it will: look at the Actions of the repository before you push again".into());
+                return Err(format!("GitHub did not start the gate in time, and {UNKNOWN}"));
             };
             let _ = self.call(slot, "POST", &format!("/actions/runs/{number}/cancel"), &Value::Null);
             run = ends(slot, STOPS);
@@ -294,4 +402,27 @@ pub fn usual(bytes: &[u8]) -> String {
 /// The other side chose the words: they go to a terminal.
 fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(300).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_push_that_runs_out_of_time_says_how_far_it_got() {
+        let mut far = Reached::default();
+        assert_eq!(far.too_late().unwrap_err(), "GitHub was too slow, and nothing was pushed");
+        far.parts = (0..7).map(|n| (n, 40 + n as u64)).collect();
+        far.asked = true;
+        let said = far.too_late().unwrap_err();
+        assert!(
+            said.starts_with(UNKNOWN) && said.contains("7 deployments") && said.ends_with(": 40 41 42 43 44 and more"),
+            "{said}"
+        );
+        far = Reached { asked: true, done: true, parts: Vec::new(), unsure: 1 };
+        let said = far.too_late().unwrap();
+        assert!(said.starts_with("it is pushed") && said.contains("1 more deployments"), "{said}");
+        // Each limit leaves time for what comes after it.
+        assert!(SENDS < GATE && GATE + STOPS < CLEANS && CLEANS < LAST);
+    }
 }

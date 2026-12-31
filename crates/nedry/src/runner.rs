@@ -299,8 +299,7 @@ fn apart<T: serde::de::DeserializeOwned>(nedry: &Path, id: &str, args: &[&str], 
 /// `deliver::main` runs inside of the unit, and gets the same bytes that were signed.
 pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &GitHub) -> Result<String, String> {
     let (push, (request, answer)) = (job.push(), job.proof());
-    // The unit has to have time left for the rest.
-    let wait = github.gate_seconds.min(240);
+    let wait = github.gate_seconds;
     let order =
         Order { id: push.id.clone(), repo: push.repo.clone(), token, wait, request: b64(request), answer: answer.clone() };
     let mut line = serde_json::to_vec(&order).map_err(|e| e.to_string())?;
@@ -314,7 +313,7 @@ pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &Gi
     Ok(String::from_utf8_lossy(&said).trim().chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect())
 }
 
-/// The gate has its own time to wait, which is shorter.
+/// `deliver` has its own limits, which are shorter.
 const GATE_TIME: Duration = Duration::from_secs(420);
 /// For each of the steps of a push.
 const LOOK_TIME: Duration = Duration::from_secs(60);
