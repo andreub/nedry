@@ -455,6 +455,7 @@ Not built yet: the page that sets up a repository. Not tried yet: the weak app a
 
 1. The requester asks (`nedry access github:owner/name`, or `--new` for one that does not exist). The host makes the read key and the request: the repository, the branches, the new rule, the public key and the workflow of the gate.
 2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens.
+   Built so far: the change of the policy, which keeps its text and adds only the two rules of that requester, with `REQUESTER/*` as its branches (`crates/nedry-policy/src/grant.rs`), and the request with its signature, `nedry/v1/access` (`authorize_access`). The key that signs it needs the permission to sign policies, and one of the page of the hub is refused.
 3. The approval signs the request, and with the same touch opens the strong credential (PRF). The page calls GitHub, and gives the signature to the host through the hub.
 4. The host checks the signature, adds the rule and answers the requester.
 

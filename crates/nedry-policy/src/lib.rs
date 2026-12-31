@@ -11,7 +11,9 @@ use nedry_core::{
 use serde::{Deserialize, Deserializer};
 
 mod diff;
+mod grant;
 pub use diff::{Change, What, account_changes, changes};
+pub use grant::{own_branches, with_access};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

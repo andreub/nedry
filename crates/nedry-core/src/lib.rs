@@ -17,6 +17,8 @@ pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
 pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
 /// A push to a repository.
 pub const PUSH_CONTEXT: &[u8] = b"nedry/v1/push";
+/// Access to a repository.
+pub const ACCESS_CONTEXT: &[u8] = b"nedry/v1/access";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
@@ -100,6 +102,10 @@ pub fn code(request_bytes: &[u8]) -> String {
 /// The same for a new policy.
 pub fn policy_code(change_bytes: &[u8]) -> String {
     code_in(POLICY_CONTEXT, change_bytes)
+}
+
+pub fn access_code(access_bytes: &[u8]) -> String {
+    code_in(ACCESS_CONTEXT, access_bytes)
 }
 
 pub fn push_code(push_bytes: &[u8]) -> String {
@@ -733,6 +739,95 @@ impl PendingPolicy {
     }
     pub fn into_change(self) -> PolicyChange {
         self.change
+    }
+}
+
+/// What the approver of the access to a repository signs. The host makes it, with everything that has to be set up at GitHub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    /// The repository does not exist yet, and is created, private.
+    pub create: bool,
+    /// Those that it may ask to push to.
+    pub branches: Vec<String>,
+    pub reason: String,
+    /// The name and the public part of the key that reads.
+    pub key_title: String,
+    pub read_key: String,
+    /// Complete content of the workflow that does the approved pushes.
+    pub gate: String,
+    /// Hash of the policy that was active when it was made, and of the one that comes with the approval.
+    pub replaces: String,
+    pub policy_sha256: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// What the host knows about the access before it asks.
+pub struct AccessFacts {
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    pub create: bool,
+    pub branches: Vec<String>,
+    pub reason: String,
+    pub key_title: String,
+    pub read_key: String,
+    pub gate: String,
+    /// Hashes from [`PolicyChange::hash`].
+    pub replaces: String,
+    pub policy_sha256: String,
+    pub now: u64,
+}
+
+/// Like [`PendingRequest`]: not `Clone`, and consumed by its only answer.
+#[derive(Debug)]
+pub struct PendingAccess {
+    access: Access,
+    bytes: Vec<u8>,
+}
+
+impl PendingAccess {
+    pub fn new(facts: AccessFacts) -> Result<PendingAccess, String> {
+        if facts.reason.chars().count() > MAX_REASON_CHARS {
+            return Err("the reason is too long".into());
+        }
+        let access = Access {
+            v: 1,
+            id: random_id().ok_or("no randomness available")?,
+            host: facts.host,
+            requester: facts.requester,
+            repo: facts.repo,
+            create: facts.create,
+            branches: facts.branches,
+            reason: facts.reason,
+            key_title: facts.key_title,
+            read_key: facts.read_key,
+            gate: facts.gate,
+            replaces: facts.replaces,
+            policy_sha256: facts.policy_sha256,
+            created_at: facts.now,
+            expires_at: facts.now.saturating_add(POLICY_SECONDS),
+        };
+        let bytes = serde_json::to_vec(&access).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err("the access is too long to be reviewed".into());
+        }
+        Ok(PendingAccess { access, bytes })
+    }
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_access(self) -> Access {
+        self.access
     }
 }
 

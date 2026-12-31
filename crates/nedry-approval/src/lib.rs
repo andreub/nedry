@@ -6,9 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
-    APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, Endorsement, FORGET_CONTEXT, HostRemoval, NewPasskey, ORDER_SECONDS,
-    PAIR_CONTEXT, POLICY_CONTEXT, PUSH_CONTEXT, PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push,
-    REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge, sha256, sha256_of, unb64,
+    ACCESS_CONTEXT, APPROVE_CONTEXT, Access, Assertion, ENROLL_CONTEXT, Endorsement, FORGET_CONTEXT, HostRemoval, NewPasskey,
+    ORDER_SECONDS, PAIR_CONTEXT, POLICY_CONTEXT, PUSH_CONTEXT, PendingAccess, PendingPolicy, PendingPush, PendingRequest,
+    PolicyChange, Push, REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge, sha256, sha256_of, unb64,
 };
 use serde::Deserialize;
 
@@ -132,6 +132,48 @@ pub fn authorize_policy(
     verify(POLICY_CONTEXT, pending.bytes(), answer, site, key)?;
     let by = format!("signature:{}:{}", key.approver, key.credential_id);
     Ok(AuthorizedPolicy { change: pending.into_change(), by })
+}
+
+/// Access to a repository that somebody with the permission signed for this host. Only this crate can create it.
+#[derive(Debug)]
+pub struct AuthorizedAccess {
+    access: Access,
+    by: String,
+}
+
+impl AuthorizedAccess {
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+/// `site` is the page that gives access, which is not the one of the hub, and `pinned` its passkeys. `active` and `new` are the
+/// hashes of the policy in force now and of the one that will be written.
+pub fn authorize_access(
+    pending: PendingAccess,
+    answer: &Assertion,
+    site: &Site,
+    pinned: &[PinnedKey],
+    (active, new): (&str, &str),
+    now: u64,
+) -> Result<AuthorizedAccess, Reject> {
+    if now >= pending.access().expires_at {
+        return Err(Reject::Expired);
+    }
+    if pending.access().replaces != active || pending.access().policy_sha256 != new {
+        return Err(Reject::Outdated);
+    }
+    let key = pinned.iter().find(|k| k.credential_id == answer.credential_id).ok_or(Reject::UnknownCredential)?;
+    // It changes the policy, so it takes the same permission.
+    if !key.policy {
+        return Err(Reject::ApproverNotAllowed);
+    }
+    verify(ACCESS_CONTEXT, pending.bytes(), answer, site, key)?;
+    let by = format!("signature:{}:{}", key.approver, key.credential_id);
+    Ok(AuthorizedAccess { access: pending.into_access(), by })
 }
 
 /// A push that somebody approved, with the pack that was signed. Only this crate can create it.
@@ -460,6 +502,57 @@ mod tests {
         // And the other way round: the signature of a policy does not approve a command.
         let as_policy = |a: &mut Assertion, p: &PendingRequest| *a = key.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
         assert_eq!(altered(as_policy, std::slice::from_ref(&admin), &key, &["admin".into()]), Reject::ClientData);
+    }
+
+    #[test]
+    fn access_is_given_only_by_the_passkey_of_its_own_page_and_for_one_policy() {
+        const PAGE: (&str, &str) = ("https://access.example", "access.example");
+        let (key, hub) = (SoftKey::new(), SoftKey::new());
+        let admin = PinnedKey { policy: true, ..pin(&key, "admin") };
+        let pending = || {
+            PendingAccess::new(nedry_core::AccessFacts {
+                host: "host-a".into(),
+                requester: Requester { name: "bot".into(), uid: Some(1002), from: None },
+                repo: "github:example/web".parse().unwrap(),
+                create: false,
+                branches: vec!["bot/*".into()],
+                reason: "to fix the title".into(),
+                key_title: "nedry/host-a/bot/read".into(),
+                read_key: "ssh-ed25519 AAAA".into(),
+                gate: "name: Nedry".into(),
+                replaces: "old".into(),
+                policy_sha256: "new".into(),
+                now: 1000,
+            })
+            .unwrap()
+        };
+        let try_it = |pinned: &PinnedKey, site: (&str, &str), policy, now, make: &dyn Fn(&PendingAccess) -> Assertion| {
+            let (p, site) = (pending(), Site { origin: site.0, rp_id: site.1 });
+            let answer = make(&p);
+            authorize_access(p, &answer, &site, std::slice::from_ref(pinned), policy, now)
+        };
+        let good = |p: &PendingAccess| key.prove(ACCESS_CONTEXT, p.bytes(), PAGE.0, PAGE.1).assertion;
+        let now_and_new = ("old", "new");
+        let done = try_it(&admin, PAGE, now_and_new, 1001, &good).unwrap();
+        assert_eq!((done.access().repo.name(), done.by()), ("web", format!("signature:admin:{}", key.id).as_str()));
+
+        let refused = |pinned: &PinnedKey, policy, now, make: &dyn Fn(&PendingAccess) -> Assertion| {
+            try_it(pinned, PAGE, policy, now, make).unwrap_err()
+        };
+        assert_eq!(refused(&pin(&key, "admin"), now_and_new, 1001, &good), Reject::ApproverNotAllowed);
+        assert_eq!(refused(&admin, now_and_new, 1000 + nedry_core::POLICY_SECONDS, &good), Reject::Expired);
+        assert_eq!(refused(&admin, ("changed", "new"), 1001, &good), Reject::Outdated);
+        assert_eq!(refused(&admin, ("old", "wider"), 1001, &good), Reject::Outdated);
+        // The passkey of the hub, the same one used on the page of the hub, another access, and another kind of signature.
+        let by = |k: &SoftKey, context, bytes: &[u8], site: (&str, &str)| k.prove(context, bytes, site.0, site.1).assertion;
+        let hub_key = |p: &PendingAccess| by(&hub, ACCESS_CONTEXT, p.bytes(), PAGE);
+        assert_eq!(refused(&admin, now_and_new, 1001, &hub_key), Reject::UnknownCredential);
+        let on_the_hub = |p: &PendingAccess| by(&key, ACCESS_CONTEXT, p.bytes(), (ORIGIN, RP));
+        assert_eq!(refused(&admin, now_and_new, 1001, &on_the_hub), Reject::ClientData);
+        assert_eq!(refused(&admin, now_and_new, 1001, &|_| good(&pending())), Reject::ClientData);
+        for context in [PUSH_CONTEXT, POLICY_CONTEXT, APPROVE_CONTEXT] {
+            assert_eq!(refused(&admin, now_and_new, 1001, &|p| by(&key, context, p.bytes(), PAGE)), Reject::ClientData);
+        }
     }
 
     #[test]
