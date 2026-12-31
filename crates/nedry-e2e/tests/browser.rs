@@ -988,6 +988,13 @@ fn the_history_can_be_filtered_and_opened() {
     b.no_problems();
     // It is still there after the hub restarts, for its owner only, and a broken file does not stop it.
     let folder = w.dir.join("data/requests");
+    // A thread of the hub writes them, so the last one may come after the page shows it.
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::fs::read_dir(&folder).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "json")).count() < 5
+    {
+        assert!(std::time::Instant::now() < limit, "the hub did not write every request");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     w.stop_hub();
     let mode =
         |p: &std::path::Path| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777;
