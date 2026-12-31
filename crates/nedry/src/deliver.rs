@@ -99,19 +99,18 @@ struct Reached {
     done: bool,
     /// The parts that are at GitHub, by their number.
     parts: Vec<(usize, u64)>,
-    /// Parts that GitHub may have, because its answer was lost.
+    /// Parts that GitHub may have, because its answer was lost or did not come yet.
     unsure: usize,
 }
 
 impl Reached {
     /// What stays at GitHub, if something does.
     fn note(&self) -> Option<String> {
-        let ids: Vec<_> = self.parts.iter().take(5).map(|(_, id)| id.to_string()).collect();
-        let more = if self.parts.len() > ids.len() { " and more" } else { "" };
+        let ids: Vec<_> = self.parts.iter().map(|(_, id)| id.to_string()).collect();
         let known = (!ids.is_empty()).then(|| {
-            let count = self.parts.len();
             format!(
-                "{count} deployments of the repository still have parts of this push, delete them at GitHub: {}{more}",
+                "{} deployments of the repository still have parts of this push, delete them at GitHub: {}",
+                ids.len(),
                 ids.join(" ")
             )
         });
@@ -189,6 +188,8 @@ impl GitHub {
 
     /// Also whether GitHub may have done it, when this is an error.
     fn change(&self, slot: &mut Option<Connection>, method: &str, path: &str, body: &Value) -> (Result<Value>, bool) {
+        // Before the names, which may have the same word.
+        let gate = path.starts_with("/actions/");
         let path = format!("{}{path}", self.base);
         let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
         let extra = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
@@ -206,7 +207,7 @@ impl GitHub {
         let said: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         let result = match answer.status {
             200..=299 => Ok(said),
-            404 if path.contains("/actions/") => Err("the repository has no gate, or Nedry has no access to it".into()),
+            404 if gate => Err("the repository has no gate, or Nedry has no access to it".into()),
             status => Err(format!("GitHub answered {status}: {}", plain(text(&said, "message")))),
         };
         (result, answer.status >= 500)
@@ -332,16 +333,18 @@ impl GitHub {
                 }
                 let body = json!({ "ref": main, "task": "nedry", "auto_merge": false, "required_contexts": [], "environment": "nedry",
                     "transient_environment": true, "production_environment": false, "payload": { "data": usual(part) } });
+                let unsure = |by: fn(usize, usize) -> usize| {
+                    let mut reached = self.reached();
+                    reached.unsure = by(reached.unsure, 1);
+                };
+                unsure(usize::saturating_add);
                 let (said, maybe) = self.change(&mut slot, "POST", "/deployments", &body);
                 let id = said.as_ref().ok().and_then(|said| said.get("id")).and_then(Value::as_u64);
-                match id {
-                    Some(id) => self.reached().parts.push((number, id)),
-                    None => {
-                        let mut reached = self.reached();
-                        reached.unsure = reached.unsure.saturating_add(usize::from(maybe || said.is_ok()));
-                        return said.and(Err("GitHub answered something else".into()));
-                    }
+                if id.is_some() || (!maybe && said.is_err()) {
+                    unsure(usize::saturating_sub);
                 }
+                let Some(id) = id else { return said.and(Err("GitHub answered something else".into())) };
+                self.reached().parts.push((number, id));
             }
         };
         let done: Vec<Result<()>> = std::thread::scope(|s| {
@@ -384,7 +387,9 @@ impl GitHub {
         match text(&run, "conclusion") {
             "success" => Ok(()),
             _ if late => Err(format!("the gate took too long and was told to stop. It is not known if it pushed: {address}")),
-            _ => Err(format!("the gate of the repository did not do it: {address}")),
+            "failure" => Err(format!("the gate of the repository did not do it: {address}")),
+            // Somebody stopped it, maybe after it pushed.
+            _ => Err(format!("the gate was stopped, and {UNKNOWN}: {address}")),
         }
     }
 }
@@ -420,7 +425,7 @@ mod tests {
         far.asked = true;
         let said = far.too_late().unwrap_err();
         assert!(
-            said.starts_with(UNKNOWN) && said.contains("7 deployments") && said.ends_with(": 40 41 42 43 44 and more"),
+            said.starts_with(UNKNOWN) && said.contains("7 deployments") && said.ends_with(": 40 41 42 43 44 45 46"),
             "{said}"
         );
         far = Reached { asked: true, done: true, parts: Vec::new(), unsure: 1 };

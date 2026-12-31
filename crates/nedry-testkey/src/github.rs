@@ -175,7 +175,7 @@ impl Api {
                                 let good = !places.at.join("slow").exists() && run_gate(&places, &body, number);
                                 if !places.at.join("slow").exists() {
                                     runs.lock().unwrap().push(json!({ "display_title": format!("nedry {}", body["inputs"]["id"].as_str().unwrap()),
-                                "status": "completed", "conclusion": if good { "success" } else { "failure" }, "html_url": "https://github.example/run" }));
+                                "status": "completed", "conclusion": if places.at.join("stopped").exists() { "cancelled" } else if good { "success" } else { "failure" }, "html_url": "https://github.example/run" }));
                                 }
                                 (204, Value::Null)
                             }

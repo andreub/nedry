@@ -634,6 +634,16 @@ fn an_answer_of_github_that_is_lost_is_not_told_as_a_push_that_failed() {
     let starts = api.seen.lock().unwrap().iter().filter(|(what, _)| what.ends_with("/dispatches")).count();
     assert_eq!(starts, 1);
 
+    // Somebody stopped the run after it had pushed.
+    std::fs::write(w.dir.join("api/stopped"), "").unwrap();
+    let new = commit(&w, "Another one", "another");
+    let asked = self::asked(&w, &["origin", "HEAD:bot/z"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("the gate was stopped, and it is not known"), "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/z"), new);
+    std::fs::remove_file(w.dir.join("api/stopped")).unwrap();
+
     // A part that may be there: nothing is pushed, the others are deleted, and the requester hears about it.
     std::fs::write(w.dir.join("api/lost-part"), "").unwrap();
     let big = w.home(BOT).join("web/big");
