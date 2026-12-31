@@ -19,6 +19,8 @@ services:
     # Only for a new installation. nedry-hub-update writes the exact version in .env, which wins over this one.
     image: ${NEDRY_HUB_IMAGE:-ghcr.io/andreub/nedry-hub:latest}
     restart: unless-stopped
+    # Watchtower would change the hub without an approval, and without going back if the new one does not work.
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
     network_mode: "service:tailscale"
     user: "65532:65532"
     read_only: true
