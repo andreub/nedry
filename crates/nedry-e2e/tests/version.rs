@@ -21,6 +21,44 @@ fn every_program_says_its_version() {
     }
 }
 
+/// Whoever copies an instruction gets the latest version. A sentence such as "since 0.4.0" is history, and not one of these.
+#[test]
+fn the_instructions_have_the_version_of_now() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let files = [
+        ("README.md", 6),
+        ("docs/design.md", 2),
+        ("site/index.html", 1),
+        ("site/es/index.html", 1),
+        ("site/llms.txt", 2),
+        ("examples/hub/compose.yaml", 2),
+        ("examples/hub/nedry-hub-update", 3),
+        ("systemd/nedry-update", 3),
+    ];
+    let before = ["nedry-host:", "nedry-hub:", "nedry-update ", "nedry-hub-update ", "clone -b v", "such as ", "not a version: "];
+    let mut old = Vec::new();
+    for (file, least) in files {
+        let all = std::fs::read_to_string(root.join(file)).unwrap();
+        let mut found = 0;
+        for (n, line) in all.lines().enumerate() {
+            for (at, word) in before.iter().flat_map(|b| line.match_indices(b)) {
+                let version: String = line[at + word.len()..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+                let version = version.trim_end_matches('.');
+                if version.split('.').count() != 3 {
+                    continue;
+                }
+                found += 1;
+                if version != env!("CARGO_PKG_VERSION") {
+                    old.push(format!("{file}:{}: {word}{version}", n + 1));
+                }
+            }
+        }
+        // If the words change, this test must not pass because it finds nothing.
+        assert!(found >= least, "{file}: only {found} versions found");
+    }
+    assert!(old.is_empty(), "they should say {}:\n{}", env!("CARGO_PKG_VERSION"), old.join("\n"));
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }

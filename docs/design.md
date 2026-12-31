@@ -2,7 +2,7 @@
 
 <img src="assets/nedry-logo.svg" alt="Nedry logo: a smirking operator with glasses, a headset and a microphone" width="160">
 
-Status: **in use, not audited** (0.4.0, 2026-12-30). [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
+Status: **in use, not audited**. [Section 15](#15-phases) says what the prototype already does. Items marked **[verify]** are assumptions still to confirm.
 
 Nedry is a gatekeeper for privileged commands. A program without privileges works freely with its own files, but has to ask to run a command as root, or to change something on an external service; a person sees exactly what
 will run, on their phone, and approves it with their face, fingerprint or PIN; only then does the machine run it. One hub serves any number of machines.
