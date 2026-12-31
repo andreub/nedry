@@ -384,7 +384,7 @@ impl World {
     pub fn published(&self, id: &str) {
         let start = Instant::now();
         while self.call(None, "GET", &format!("/api/v1/requests/{id}"), b"").0 != 200 {
-            assert!(start.elapsed() < Duration::from_secs(15), "the host did not publish it again");
+            assert!(start.elapsed() < PATIENCE, "the host did not publish it again");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -431,11 +431,19 @@ impl World {
         self.connected();
     }
 
+    /// Waits until the hub can send requests to that host. Only for a hub with the list.
+    pub fn has_stream(&self, host: &str) {
+        let wanted = format!(r#"{{"name":"{host}","connected":true"#);
+        soon(&format!("{host} is not connected"), || {
+            String::from_utf8_lossy(&self.call(None, "GET", "/settings", b"").1).contains(&wanted)
+        });
+    }
+
     /// Waits until the hub has both hosts.
     pub fn connected(&self) {
         let start = Instant::now();
         while self.call(None, "GET", "/settings", b"").1.windows(16).filter(|t| t == b"\"connected\":true").count() < 2 {
-            assert!(start.elapsed() < Duration::from_secs(15), "the hosts did not come back");
+            assert!(start.elapsed() < PATIENCE, "the hosts did not come back");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -457,7 +465,7 @@ impl World {
     pub fn reaches(&self, id: &str, phase: &str) {
         let start = Instant::now();
         while self.look(id).0 != phase {
-            assert!(start.elapsed() < Duration::from_secs(5), "it is {} and not {phase}", self.look(id).0);
+            assert!(start.elapsed() < PATIENCE, "it is {} and not {phase}", self.look(id).0);
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -562,6 +570,16 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        // What the programs said, so that a failure that cannot be repeated can still be explained.
+        if std::thread::panicking() {
+            let hub = self.hub.iter().map(|p| ("hub", p));
+            let hosts = self.hosts.iter().map(|(name, p)| (*name, p));
+            for (name, process) in hub.chain(hosts).chain(self.notify.iter().map(|p| ("notify", p))) {
+                let log = process.1.lock().map_or_else(|e| e.into_inner().clone(), |l| l.clone());
+                let from = log.lines().count().saturating_sub(40);
+                eprintln!("--- {name}, last lines ---\n{}", log.lines().skip(from).collect::<Vec<_>>().join("\n"));
+            }
+        }
         self.hosts.clear();
         self.hub = None;
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -697,7 +715,7 @@ impl Platform {
             if calls.len() >= count {
                 return calls;
             }
-            assert!(start.elapsed() < Duration::from_secs(8), "only {} calls: {calls:?}", calls.len());
+            assert!(start.elapsed() < PATIENCE, "only {} calls: {calls:?}", calls.len());
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -778,10 +796,14 @@ impl Drop for Terminal {
     }
 }
 
-pub fn soon(what: &str, done: impl Fn() -> bool) {
+/// How long a test waits for something that must happen. Only a test that fails takes this long, so it is generous: a slow
+/// machine is not a failure.
+pub const PATIENCE: Duration = Duration::from_secs(30);
+
+pub fn soon(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        assert!(start.elapsed() < PATIENCE, "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }

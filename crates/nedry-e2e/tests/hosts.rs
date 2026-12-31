@@ -24,7 +24,7 @@ fn code(w: &World, host: &str) -> String {
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        assert!(start.elapsed() < PATIENCE, "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -40,7 +40,7 @@ fn with_new_host() -> World {
     w.start_host("host-c");
     let start = Instant::now();
     while !admin(&w, 0, &["list"]).1.contains("waiting   host-c") {
-        let late = start.elapsed() > Duration::from_secs(8);
+        let late = start.elapsed() > PATIENCE;
         assert!(!late, "the new host does not ask: {}\n{}\nhub: {}", admin(&w, 0, &["list"]).1, w.log("host-c"), w.hub_log());
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -89,10 +89,9 @@ fn a_new_host_works_only_after_the_admin_compares_its_code() {
     assert!(fails(&w));
 }
 
-/// It asks every two seconds, so by then it has its stream.
 fn connects(w: &World) {
     wait_for("it connects by itself", || w.call(Some(w.token("host-c")), "POST", "/api/v1/ping", b"").0 == 200);
-    std::thread::sleep(Duration::from_millis(2500));
+    w.has_stream("host-c");
 }
 
 #[test]

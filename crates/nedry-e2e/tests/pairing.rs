@@ -74,7 +74,7 @@ fn a_new_host_gets_into_the_hub_with_the_same_yes() {
     assert_eq!(w.pair(&terminal.secret, &w.key), 200);
     assert!(terminal.end().0);
     assert_eq!(ping(&w), 200);
-    std::thread::sleep(Duration::from_millis(2500)); // The daemon asks again every two seconds.
+    w.has_stream("host-c");
     assert!(runs(&w, "host-c"));
 
     // Only from its own device, like any other.
@@ -278,7 +278,7 @@ fn a_qr_code_survives_a_restart_of_the_hub() {
         w.start_hub();
         let start = std::time::Instant::now();
         while !screen(&w, "/api/v1/joining").contains(host) {
-            assert!(start.elapsed() < Duration::from_secs(8), "the terminal did not come back");
+            assert!(start.elapsed() < PATIENCE, "the terminal did not come back");
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(w.pair(&terminal.secret, &w.key), 200);
@@ -459,7 +459,7 @@ fn a_removed_passkey_stops_working_on_every_host() {
     w.start_host("host-b");
     let start = std::time::Instant::now();
     while pinned(&w, "host-b").contains(&w.key.id) || !screen(&w, "/settings").contains(r#""removals":[]"#) {
-        assert!(start.elapsed() < Duration::from_secs(8), "host-b did not forget it");
+        assert!(start.elapsed() < PATIENCE, "host-b did not forget it");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(pinned(&w, "host-b").contains(&second.id));
@@ -615,7 +615,7 @@ fn the_last_passkey_of_a_host_cannot_be_removed() {
     assert!(said.contains("nobody can approve"), "{said}");
     let start = std::time::Instant::now();
     while !screen(&w, "/settings").contains(r#"{"name":"host-a","connected":true,"passkeys":[],"#) {
-        assert!(start.elapsed() < Duration::from_secs(14), "the hub does not know: {}", screen(&w, "/settings"));
+        assert!(start.elapsed() < PATIENCE, "the hub does not know: {}", screen(&w, "/settings"));
         std::thread::sleep(Duration::from_millis(100));
     }
     let terminal = Terminal::add(&w, "host-a");
@@ -626,7 +626,7 @@ fn the_last_passkey_of_a_host_cannot_be_removed() {
 fn wait_until(what: &str, done: impl Fn() -> bool) {
     let start = std::time::Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(8), "{what}");
+        assert!(start.elapsed() < PATIENCE, "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -753,7 +753,7 @@ fn a_host_does_not_believe_the_hub_about_removals() {
         w.start_hub();
         let start = std::time::Instant::now();
         while screen(w, "/settings").contains(r#""waiting":["host-a"]"#) {
-            assert!(start.elapsed() < Duration::from_secs(8), "no answer from the host");
+            assert!(start.elapsed() < PATIENCE, "no answer from the host");
             std::thread::sleep(Duration::from_millis(30));
         }
     };

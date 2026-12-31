@@ -646,7 +646,7 @@ fn the_settings_say_where_nobody_can_approve() {
     enroll(&w, &mut b);
     let start = std::time::Instant::now();
     while !String::from_utf8(w.call(None, "GET", "/settings", b"").1).unwrap().contains(r#""passkeys":[],"policy""#) {
-        assert!(start.elapsed() < std::time::Duration::from_secs(14));
+        assert!(start.elapsed() < PATIENCE);
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     b.open("/settings");

@@ -82,6 +82,8 @@ docker build -t nedry-systemd -f systemd.Dockerfile .
 ./update-test.sh
 ```
 
+Every night GitHub repeats the end-to-end tests five times on one processor, to find the ones that fail only on a slow machine. The same here: `./dev.sh sh -c 'cargo build && ./repeat.sh 5 cargo test -p nedry-e2e'`. A test that fails shows what the hub and the hosts said.
+
 The builds are kept in the Docker volume `nedry-target`. If you work in several checkouts (Git worktrees, for example), give each one its own volume, so that they do not wait for each other or reuse each other's builds:
 
 ```bash

@@ -163,7 +163,7 @@ fn a_push_that_waits_for_an_iphone_survives_a_restart_of_the_hub() {
     let kept = w.dir.join("data/push-late.json");
     let start = std::time::Instant::now();
     while !kept.exists() {
-        assert!(start.elapsed() < Duration::from_secs(5), "it is not on the disk");
+        assert!(start.elapsed() < PATIENCE, "it is not on the disk");
         std::thread::sleep(Duration::from_millis(20));
     }
     w.stop_hub();
@@ -284,7 +284,7 @@ fn subscriptions_and_the_key_survive_a_restart() {
     w.stop_hub();
     w.start_hub();
     assert_eq!(key(home(&w).1), before);
-    std::thread::sleep(Duration::from_millis(2500));
+    w.has_stream("host-a");
     let asked = w.ask("host-a", &["--", "true"]);
     w.push.as_ref().unwrap().wait(1);
     w.deny(&asked.id);
@@ -338,7 +338,7 @@ fn the_certificate_comes_from_tailscale_and_is_renewed() {
     std::fs::write(w.dir.join("cert.pem"), new.cert.pem()).unwrap();
     let start = std::time::Instant::now();
     while !connects(&w.client(None)) {
-        assert!(start.elapsed() < Duration::from_secs(5), "the new certificate is not in use");
+        assert!(start.elapsed() < PATIENCE, "the new certificate is not in use");
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(!connects(&old));
@@ -363,7 +363,7 @@ fn a_request_from_the_disk_waits_again_with_its_passkeys() {
     let folder = w.dir.join("data/requests");
     std::fs::write(folder.join(format!("{}.json", asked.id)), kept.to_string()).unwrap();
     w.start_hub();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while view(&w)["phase"] != "pending" {
         assert!(std::time::Instant::now() < deadline, "{}", view(&w));
         std::thread::sleep(Duration::from_millis(50));
@@ -377,13 +377,14 @@ fn a_request_from_the_disk_waits_again_with_its_passkeys() {
 #[test]
 fn a_command_that_ends_without_the_hub_is_not_running_for_ever() {
     let mut w = world();
-    let asked = w.ask("host-a", &["--", "sleep", "2"]);
+    let go = w.dir.join("go");
+    let asked = w.ask("host-a", &["--", "sh", "-c", &format!("while [ ! -e {} ]; do sleep 0.1; done", go.display())]);
     let phase = |w: &World| -> String {
         let (_, body) = w.call(None, "GET", &format!("/api/v1/requests/{}", asked.id), b"");
         serde_json::from_slice::<serde_json::Value>(&body).map_or(String::new(), |v| v["phase"].as_str().unwrap_or("").into())
     };
     let until = |w: &World, wanted: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + PATIENCE;
         while phase(w) != wanted {
             assert!(std::time::Instant::now() < deadline, "{} and not {wanted}", phase(w));
             std::thread::sleep(Duration::from_millis(50));
@@ -391,9 +392,9 @@ fn a_command_that_ends_without_the_hub_is_not_running_for_ever() {
     };
     w.approve(&asked.id);
     until(&w, "running");
-    std::thread::sleep(Duration::from_millis(200));
     w.stop_hub();
-    std::thread::sleep(Duration::from_millis(2500));
+    std::fs::write(&go, "").unwrap();
+    soon("it did not end", || w.log("host-a").contains("\"audit\":\"done\""));
     w.start_hub();
     until(&w, "succeeded");
     assert_eq!(asked.end().code, 0);

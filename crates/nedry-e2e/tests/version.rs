@@ -78,7 +78,7 @@ fn root(w: &World, args: &[&str]) -> Output {
 fn until(what: &str, mut good: impl FnMut() -> bool) {
     let start = Instant::now();
     while !good() {
-        assert!(start.elapsed() < Duration::from_secs(12), "{what}");
+        assert!(start.elapsed() < PATIENCE, "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }

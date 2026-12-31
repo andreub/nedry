@@ -1,0 +1,40 @@
+# Every night the end-to-end tests run many times on one processor: a test that fails only on a slow machine shows up here,
+# and not on the day of a release.
+name: repeat
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: normal
+            run: ./dev.sh sh -c 'cargo build --locked && ./repeat.sh 5 cargo test --locked -p nedry-e2e'
+          - name: browser
+            image: browser
+            run: |
+              (cd web && npm ci --silent --ignore-scripts --no-audit --no-fund)
+              ./dev.sh --browser sh -c 'cargo build --locked && ./repeat.sh 5 cargo test --locked -p nedry-e2e --test browser -- --ignored --test-threads 2'
+          - name: systemd
+            image: systemd
+            run: ./dev.sh --systemd sh -c 'cargo build --locked && ./repeat.sh 5 cargo test --locked -p nedry-e2e --test systemd --test install --test update -- --ignored --test-threads 1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Images
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker build -q -t nedry-dev -f dev.Dockerfile .
+          [ -z "$IMAGE" ] || docker build -q -t "nedry-$IMAGE" -f "$IMAGE.Dockerfile" .
+      - name: Tests
+        run: ${{ matrix.run }}
