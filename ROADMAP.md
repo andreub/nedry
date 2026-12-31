@@ -58,6 +58,17 @@ All the daily work with Git and GitHub, without credentials in the hands of the 
 - The API of GitHub does not accept post-quantum TLS (tested on 2026-12-30), and there is no other way to create a repository. What goes over it is short-lived tokens, names and public keys; never code, nor the private key of the app.
 - To try before building it: that an app can create a repository in a personal account and add a key to it.
 
+**New versions ask by themselves**, optional, so that nobody has to look for them:
+
+1. Once a day, one host looks if there is a new version of Nedry. It asks for the hub first, then for each host, and stops if one does not work. The phone shows the version and its digest, and nothing is installed without an approval.
+2. **A rule only for updates**: whoever asks can ask for nothing else. Today a rule for commands is for any command.
+3. **A rule can give its requests more time**, up to 24 hours; the others stay at 5 minutes. The host decides it, not the hub. The push lasts as long, and the request is asked again if the host restarts while it waits.
+4. **Only one at a time for each host.** A newer version cancels the request of the older one and takes the place of its notification; an approval of the old one that comes later does nothing. The same version is not asked twice while it waits, nor after a denial.
+5. Each version has the tag `latest` too, for new installations. An update always says the version and the digest.
+6. It says when the policy of a host is not the one of a folder, such as a Git repository with the configuration.
+
+GitHub and its registry do not accept post-quantum TLS. What goes over it is public, and the digest that was approved is the one that is installed.
+
 **Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
 
 ## 1. First version
