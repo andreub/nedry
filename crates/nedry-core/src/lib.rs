@@ -789,8 +789,16 @@ pub struct SealedAccess {
     pub access: String,
     pub es256: String,
     pub mldsa65: String,
+    /// The public keys for them. The page believes them only if [`host_key_id`] is the one that it learned from the terminal.
+    pub host_es256: String,
+    pub host_mldsa65: String,
     /// Address of the page.
     pub page: String,
+}
+
+/// A short name for the two public keys of a host, in base64url, to put in the link of its terminal.
+pub fn host_key_id(es256: &str, mldsa65: &str) -> String {
+    b64(&sha256(&[b"nedry/v1/host-key", &[0], es256.as_bytes(), b"\n", mldsa65.as_bytes()]))
 }
 
 impl SealedAccess {
@@ -894,6 +902,9 @@ pub struct Pairing {
     pub host: String,
     /// The name that the passkey will have on that host.
     pub approver: String,
+    /// It is the passkey of the page that gives access to repositories, which this hub does not know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page: bool,
 }
 
 /// The answer of the phone, on its way to the host.
@@ -914,7 +925,8 @@ impl Pairing {
         b64(&sha256(&[b"nedry/v1/pair-id", &[0], secret]))
     }
 
-    /// The bytes that the passkey signs. `token` is the hash of the token of the host.
+    /// The bytes that the passkey signs. `token` is the hash of the token of the host, or for the page that gives access,
+    /// [`host_key_id`].
     pub fn text(&self, hub: &str, token: &str) -> String {
         [hub, &self.host, token, &self.approver, &self.id].join("\n")
     }

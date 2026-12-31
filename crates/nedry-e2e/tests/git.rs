@@ -698,21 +698,20 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
 const PAGE: (&str, &str) = ("https://access.example.com", "access.example.com");
 
 /// `bot` asks for access to a repository. The request that the page gets, once the signatures of the host are checked.
-fn ask_access(w: &World, args: &[&str]) -> (Asked, Vec<u8>, Value) {
+fn ask_access(w: &World, host_key: &Value, args: &[&str]) -> (Asked, Vec<u8>, Value) {
     let mut command = Command::new(binary("nedry"));
     command.arg("access").args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT);
     let asked = Asked::wait(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
     let sealed: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
     let part = |name: &str| nedry_core::unb64(sealed[name].as_str().unwrap()).unwrap();
     let bytes = part("access");
-    let keys = std::fs::read_to_string(w.dir.join("host-a/access-key")).unwrap();
-    let keys: Vec<_> = keys.lines().map(|l| nedry_core::unb64(l).unwrap()).collect();
+    // The page learned from the terminal which keys are the ones of the host.
+    let text = |name: &str| sealed[name].as_str().unwrap();
+    assert_eq!(nedry_core::host_key_id(text("host_es256"), text("host_mldsa65")), host_key.as_str().unwrap());
     use aws_lc_rs::signature::*;
-    let es256 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &keys[0]).unwrap();
-    let text = nedry_core::challenge(nedry_core::ACCESS_CONTEXT, &bytes);
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, es256.public_key().as_ref()).verify(&text, &part("es256")).unwrap();
-    let mldsa = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &keys[1]).unwrap();
-    PqdsaVerifier::new(&ParsedPublicKey::new(&ML_DSA_65, mldsa.public_key().as_ref()).unwrap())
+    let signed = nedry_core::challenge(nedry_core::ACCESS_CONTEXT, &bytes);
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, part("host_es256")).verify(&signed, &part("es256")).unwrap();
+    PqdsaVerifier::new(&ParsedPublicKey::new(&ML_DSA_65, part("host_mldsa65")).unwrap())
         .unwrap()
         .verify_with_context(&bytes, b"nedry/v1/access-host", &part("mldsa65"))
         .unwrap();
@@ -736,11 +735,10 @@ fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
     w.connected();
     fails(&plain(&w), "no passkey may give access");
     let giver = nedry_testkey::SoftKey::new();
-    let file = w.dir.join("host-a/access.yaml");
-    let entry = json!({ "admin": [{ "name": "phone", "credential_id": giver.id, "policy": true,
-        "es256_public_key": nedry_core::b64(&giver.es256_public()), "mldsa65_public_key": nedry_core::b64(&giver.mldsa65_public()) }] });
-    std::fs::write(&file, entry.to_string()).unwrap();
-    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    let terminal = Terminal::access(&w, "host-a", &[]);
+    let (path, answer, tells) = answer_access(&giver, &terminal.secret, |_| ());
+    assert_eq!(w.post(ORIGIN, &path, &answer), 200);
+    assert!(terminal.end().0);
 
     let policy = |w: &World| std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
     let key = w.dir.join("host-a/keys/bot/github/example/secret.read");
@@ -748,16 +746,16 @@ fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
     let sign = |bytes: &[u8]| giver.prove(nedry_core::ACCESS_CONTEXT, bytes, PAGE.0, PAGE.1).assertion;
 
     // Denied, signed with the passkey of the hub, or with the policy changed in between: nothing stays.
-    let (asked, ..) = ask_access(&w, &[repo]);
+    let (asked, ..) = ask_access(&w, &tells["host_key"], &[repo]);
     fails(&plain(&w), "another access is waiting");
     w.deny(&asked.id);
     assert_eq!(asked.end().code, 120);
-    let (asked, bytes, _) = ask_access(&w, &[repo]);
+    let (asked, bytes, _) = ask_access(&w, &tells["host_key"], &[repo]);
     let hub = w.key.prove(nedry_core::ACCESS_CONTEXT, &bytes, ORIGIN, NAME).assertion;
     assert_eq!(w.answer(&asked.id, &hub), 200);
     assert_ne!(asked.end().code, 0);
     assert!(w.log("host-a").contains("ALERT bad approval"));
-    let (asked, bytes, _) = ask_access(&w, &[repo]);
+    let (asked, bytes, _) = ask_access(&w, &tells["host_key"], &[repo]);
     std::fs::write(w.dir.join("host-a/policy.yaml"), format!("{before}# changed\n")).unwrap();
     assert_eq!(w.answer(&asked.id, &sign(&bytes)), 200);
     let ended = asked.end();
@@ -766,7 +764,7 @@ fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
     assert!(!key.exists() && policy(&w) == before);
     fails(&git(&w, "bot", BOT, &["ls-remote", url]), "the policy does not let bot read");
 
-    let (asked, bytes, access) = ask_access(&w, &["--reason", "To fix the title", repo]);
+    let (asked, bytes, access) = ask_access(&w, &tells["host_key"], &["--reason", "To fix the title", repo]);
     let is = |place: &str, value: Value| assert_eq!(access.pointer(place), Some(&value), "{place}");
     is("/repo", repo.into());
     is("/create", false.into());

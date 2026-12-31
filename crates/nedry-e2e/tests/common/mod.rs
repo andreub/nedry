@@ -529,7 +529,7 @@ impl World {
         }
         let asked: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let field = |name: &str| asked[name].as_str().unwrap().to_owned();
-        let mut pairing = Pairing { id: field("id"), host: field("host"), approver: field("approver") };
+        let mut pairing = Pairing { id: field("id"), host: field("host"), approver: field("approver"), page: false };
         signed(&mut pairing);
         let mut paired = answer_pairing(key, &secret, &pairing, NAME, ORIGIN, &field("token"));
         sent(&mut paired);
@@ -763,17 +763,24 @@ impl Terminal {
     pub fn another(w: &World, host: &str) -> Terminal {
         Terminal::start(&binary("nedry"), &w.dir.join(host), &["--another"])
     }
-    #[expect(clippy::zombie_processes, reason = "the test ends right there if there is no link")]
+    /// For the page that gives access to repositories. The secret has behind it what that page has to know.
+    pub fn access(w: &World, host: &str, options: &[&str]) -> Terminal {
+        Terminal::ask("access", "https://access.example.com/nedry/#add.", &binary("nedry"), &w.dir.join(host), options)
+    }
     pub fn start(program: &Path, etc: &Path, options: &[&str]) -> Terminal {
+        Terminal::ask("add", "/pair#", program, etc, options)
+    }
+    #[expect(clippy::zombie_processes, reason = "the test ends right there if there is no link")]
+    fn ask(what: &str, link: &str, program: &Path, etc: &Path, options: &[&str]) -> Terminal {
         let mut command = Command::new(program);
-        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]).args(options);
+        command.args(["approver", what, "admin", "--config", etc.to_str().unwrap()]).args(options);
         let mut process = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut output = BufReader::new(process.stdout.take().unwrap());
         let mut seen = String::new();
         loop {
             let from = seen.len();
             assert!(output.read_line(&mut seen).unwrap() > 0, "no link: {seen}");
-            if let Some((_, secret)) = seen[from..].trim().split_once("/pair#") {
+            if let Some((_, secret)) = seen[from..].trim().split_once(link) {
                 assert!(seen.contains('█'), "no QR code: {seen}");
                 return Terminal { process, output, secret: secret.into(), screen: seen.clone() };
             }
@@ -794,6 +801,19 @@ impl Drop for Terminal {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
+}
+
+/// What the page that gives access does with the link of a terminal: the answer, and what it learns.
+pub fn answer_access(key: &SoftKey, link: &str, change: impl FnOnce(&mut Pairing)) -> (String, Paired, serde_json::Value) {
+    let (page, name) = ("https://access.example.com", "access.example.com");
+    let (secret, tells) = link.split_once('.').unwrap();
+    let (secret, tells) = (unb64(secret).unwrap(), unb64(tells).unwrap());
+    let tells: serde_json::Value = serde_json::from_slice(&tells).unwrap();
+    let field = |name: &str| tells[name].as_str().unwrap().to_owned();
+    let mut pairing = Pairing { id: Pairing::id_of(&secret), host: field("host"), approver: field("approver"), page: true };
+    let path = format!("/api/v1/pairings/{}", pairing.id);
+    change(&mut pairing);
+    (path, answer_pairing(key, &secret, &pairing, name, page, &field("host_key")), tells)
 }
 
 /// How long a test waits for something that must happen. Only a test that fails takes this long, so it is generous: a slow

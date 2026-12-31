@@ -404,11 +404,15 @@ pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
     keys_in(dir, APPROVERS)
 }
 
-const APPROVERS: &str = "approvers.yaml";
+pub const APPROVERS: &str = "approvers.yaml";
 /// The passkeys of the page that gives access to repositories. They are good for nothing else.
-const ACCESS_KEYS: &str = "access.yaml";
+pub const ACCESS_KEYS: &str = "access.yaml";
 
-fn keys_in(dir: &Path, file: &str) -> Result<KeyFile, String> {
+pub fn keys_in(dir: &Path, file: &str) -> Result<KeyFile, String> {
+    // The one of the page exists only once somebody was added to it.
+    if file == ACCESS_KEYS && !dir.join(file).exists() {
+        return Ok(KeyFile::new());
+    }
     serde_saphyr::from_str(&read_private(&dir.join(file))?).map_err(|e| format!("{file}: {e}"))
 }
 
@@ -500,6 +504,10 @@ pub fn unlock(dir: &Path, who: Option<&str>) -> Result<(), String> {
 
 /// Replaces the file in one step, so nobody reads half of it. The caller has `lock_keys`. JSON is valid YAML, and quotes every value.
 pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
+    write_keys(dir, APPROVERS, keys)
+}
+
+pub fn write_keys(dir: &Path, file: &str, keys: &KeyFile) -> Result<(), String> {
     let mut text = String::from("# Passkeys accepted on this host. Managed by `nedry approver`.\n");
     for (approver, list) in keys {
         text.push_str(&format!("{approver}:\n"));
@@ -520,7 +528,7 @@ pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
     if keys.is_empty() {
         text.push_str("{}\n");
     }
-    replace(&dir.join("approvers.yaml"), &text)
+    replace(&dir.join(file), &text)
 }
 
 pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
@@ -529,9 +537,6 @@ pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
 
 /// Those that may give access to repositories.
 pub fn access_approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
-    if !dir.join(ACCESS_KEYS).exists() {
-        return Ok(Vec::new());
-    }
     pinned(dir, ACCESS_KEYS)
 }
 

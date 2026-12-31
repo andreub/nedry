@@ -7,11 +7,11 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use nedry_approval::{Site, authorize_access};
 use nedry_core::{
     ACCESS_CONTEXT, AccessFacts, AskAccess, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, MAX_REASON_CHARS, PendingAccess,
-    PolicyChange, Requester, SealedAccess, access_code, b64, challenge, unb64,
+    PolicyChange, Requester, SealedAccess, access_code, b64, challenge, host_key_id, unb64,
 };
 use nedry_policy::{Policy, own_branches, with_access};
 
@@ -54,13 +54,13 @@ fn parse(args: &[String]) -> Result<AskAccess, String> {
 }
 
 /// The two keys with which this host signs what it asks to the page that gives access. Made the first time.
-struct HostKey {
+pub struct HostKey {
     es256: EcdsaKeyPair,
     mldsa65: PqdsaKeyPair,
 }
 
 impl HostKey {
-    fn load(dir: &std::path::Path) -> Result<HostKey, String> {
+    pub fn load(dir: &std::path::Path) -> Result<HostKey, String> {
         let bad = |_| "access-key is not valid: delete it, and add this host to the page again".to_owned();
         let text = config::secret(dir, "access-key", || {
             let no = |_| "a key could not be made".to_owned();
@@ -77,13 +77,25 @@ impl HostKey {
         })
     }
 
+    fn public(&self) -> (String, String) {
+        (b64(self.es256.public_key().as_ref()), b64(self.mldsa65.public_key().as_ref()))
+    }
+
+    /// What the page that gives access learns from the terminal.
+    pub fn id(&self) -> String {
+        let (es256, mldsa65) = self.public();
+        host_key_id(&es256, &mldsa65)
+    }
+
     fn seal(&self, bytes: &[u8], page: &str) -> Result<SealedAccess, String> {
         let no = |_| "it could not be signed".to_owned();
         // The same bytes that a passkey signs, but nobody can take one for the other: a passkey signs more than that.
         let es256 = self.es256.sign(&SystemRandom::new(), &challenge(ACCESS_CONTEXT, bytes)).map_err(no)?;
         let mut mldsa65 = vec![0; ML_DSA_65_SIGNING.signature_len()];
         self.mldsa65.sign_with_context(bytes, HOST_CONTEXT, &mut mldsa65).map_err(no)?;
-        Ok(SealedAccess { access: b64(bytes), es256: b64(es256.as_ref()), mldsa65: b64(&mldsa65), page: page.to_owned() })
+        let (host_es256, host_mldsa65) = self.public();
+        let (es256, mldsa65, page) = (b64(es256.as_ref()), b64(&mldsa65), page.to_owned());
+        Ok(SealedAccess { access: b64(bytes), es256, mldsa65, host_es256, host_mldsa65, page })
     }
 }
 /// Not the one of the approver, who signs the same bytes.
@@ -127,7 +139,7 @@ impl Daemon {
         let mut givers = config::access_approvers(&self.dir).map_err(missing)?;
         givers.retain(|k| k.policy);
         if givers.is_empty() {
-            return Err(missing("no passkey may give access to repositories here yet".into()));
+            return Err(missing("no passkey may give access to repositories here yet: sudo nedry approver access NAME".into()));
         }
         // Whoever gives it approves its pushes, with the passkey of the hub.
         let pinned = config::approvers(&self.dir).map_err(missing)?;
