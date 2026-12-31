@@ -27,6 +27,7 @@ use crate::hub::{Answer, Hub};
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
+use crate::signed;
 use crate::view::View;
 
 /// Of one requester: the ones that wait and the ones that run.
@@ -468,6 +469,9 @@ impl Daemon {
             report.waiting.extend(one.ok().filter(|_| mine));
         }
         report.waiting.sort_by_key(|w| w.expires_at);
+        if who.is_none() {
+            report.policy_note = signed::folder_note(&self.dir, &self.config);
+        }
         drop(reading);
         if hosts && may_see {
             report.hosts = self.hub.hosts();

@@ -247,7 +247,7 @@ fn a_push_tells_that_a_request_does_not_wait_any_more() {
     asked.end();
     let heads = next(1);
     assert!(
-        heads[0].starts_with("POST /tablet ") && heads[0].contains("TTL: 3600\r\n") && heads[0].contains("Urgency: normal\r\n")
+        heads[0].starts_with("POST /tablet ") && heads[0].contains("TTL: 86400\r\n") && heads[0].contains("Urgency: normal\r\n")
     );
     assert_eq!(waiting(), "[]");
 

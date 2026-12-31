@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nedry_core::{
-    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PolicyRefused, Speaks,
+    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PROTOCOL_LONG,
+    PolicyRefused, Speaks,
 };
 use nedry_http::{Client, Connection, Head};
 
@@ -62,6 +63,8 @@ pub struct Hub {
     sending: Arc<Slot>,
     /// The policy that the hub knows. Locked while it is read and sent, so an older one never arrives after a newer one.
     policy: Arc<Mutex<Option<ActivePolicy>>>,
+    /// Since when the policy is not the one of its folder.
+    differs: Arc<Mutex<Option<Instant>>>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
@@ -77,6 +80,7 @@ impl Hub {
             code,
             sending: Arc::default(),
             policy: Arc::default(),
+            differs: Arc::default(),
             waiting: Arc::default(),
             reports,
             link: Arc::default(),
@@ -262,10 +266,25 @@ impl Hub {
         Ok(post(&self.client, &self.sending, path, &[], &body)? == 200)
     }
 
+    /// If the policy has not been the one of its folder for long enough to tell the phone. An older hub does not know it.
+    fn differs(&self, daemon: &Daemon) -> bool {
+        let Some(folder) = &daemon.config.policy_folder else { return false };
+        let mut since = lock(&self.differs);
+        if signed::folder_note(&daemon.dir, &daemon.config).is_none() {
+            *since = None;
+            return false;
+        }
+        let long = Duration::from_secs(folder.after_minutes.saturating_mul(60));
+        since.get_or_insert_with(Instant::now).elapsed() >= long && lock(&self.link).protocol >= PROTOCOL_LONG
+    }
+
     /// Whether the hub knows the policy of now.
     pub fn tell_policy(&self, daemon: &Daemon) -> Result<bool> {
         let mut told = lock(&self.policy);
-        let policy = signed::active(&daemon.dir, daemon.config.policy);
+        let mut policy = signed::active(&daemon.dir, daemon.config.policy);
+        if let Some(policy) = &mut policy {
+            policy.differs = self.differs(daemon);
+        }
         if policy.is_some() && *told != policy {
             if !self.takes("/api/v1/policies/active", &policy)? {
                 return Ok(false);

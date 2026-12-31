@@ -167,7 +167,7 @@ fn a_new_version_is_asked_for_in_order_and_only_once() {
         assert!(code == 122 && text.contains("the policy does not allow it as root"), "{args:?}: {code} {text}");
     }
     let (_, text) = run(&c, &["whoami"]);
-    assert!(text.contains("updates of Nedry as root"), "{text}");
+    assert!(text.contains("updates of Nedry as root, if admin approves it, and it waits up to 24 h"), "{text}");
     // The versions are for that user and for root.
     let (code, text) = run(&c, &["status", "--hosts"]);
     let version = env!("CARGO_PKG_VERSION");

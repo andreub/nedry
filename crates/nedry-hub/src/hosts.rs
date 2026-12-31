@@ -223,6 +223,8 @@ pub struct Shown {
     passkeys: Option<Vec<String>>,
     /// Its policy can be seen.
     policy: bool,
+    /// Its policy is not the one of its folder.
+    differs: bool,
     /// Its version, if it has called since the hub started.
     version: Option<String>,
     fit: Option<Fit>,
@@ -247,6 +249,7 @@ impl Hub {
                 connected: streams.get(&name).is_some_and(|s| !s.is_closed()),
                 passkeys: self.held.of(&name),
                 policy: self.policies.has(&name),
+                differs: self.policies.differs(&name),
                 version: speaks.get(&name).map(|s| s.version().to_owned()),
                 fit: speaks.get(&name).map(Speaks::fit),
                 name,

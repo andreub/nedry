@@ -121,10 +121,17 @@ fn status(r: &Report, troubles: &[String]) -> String {
     for w in &r.waiting {
         let seconds = w.expires_at.saturating_sub(daemon::now());
         let who = w.requester.as_deref().unwrap_or("a new policy");
-        text += &format!("\n  {}  {who}, {}:{:02} left", w.code, seconds / 60, seconds % 60);
+        let left = match seconds {
+            3600.. => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+            _ => format!("{}:{:02}", seconds / 60, seconds % 60),
+        };
+        text += &format!("\n  {}  {who}, {left} left", w.code);
     }
     if r.undelivered > 0 {
         text += &format!("\nrunning or not delivered yet, for other hosts: {}", r.undelivered);
+    }
+    if let Some(note) = &r.policy_note {
+        text += &format!("\nNOTE: {note}");
     }
     if troubles.is_empty() {
         return text + "\nEverything works.";
@@ -148,5 +155,6 @@ fn whoami(r: &Report) -> String {
 
 fn line(p: &Permission) -> String {
     let what = if p.can == "updates" { "updates of Nedry" } else { "any command" };
-    format!("{what} as {}, if {} approves it", p.run_as.join(" or "), p.approvers.join(" or "))
+    let wait = p.wait_hours.map_or(String::new(), |h| format!(", and it waits up to {h} h for that"));
+    format!("{what} as {}, if {} approves it{wait}", p.run_as.join(" or "), p.approvers.join(" or "))
 }

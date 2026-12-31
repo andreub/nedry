@@ -15,6 +15,7 @@ use nedry_core::{ActivePolicy, HubMessage, MAX_POLICY_BYTES, PolicyChange, Polic
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+use crate::history::What;
 use crate::identity::Peer;
 use crate::list::{Screen, Summary, from_our_page};
 use crate::push::write_private;
@@ -38,6 +39,8 @@ struct Version {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Known {
     signed: bool,
+    #[serde(default)]
+    differs: bool,
     /// The newest is the first, and the one that the host has now.
     versions: Vec<Version>,
 }
@@ -71,10 +74,13 @@ impl Policies {
         }
     }
 
-    fn set(&self, host: &str, now: ActivePolicy) {
+    /// True if it has just started to be different from the one of its folder.
+    fn set(&self, host: &str, now: ActivePolicy) -> bool {
+        let mut news = false;
         self.change(|all| {
             let known = all.entry(host.to_owned()).or_default();
             known.signed = now.signed;
+            news = now.differs && !std::mem::replace(&mut known.differs, now.differs);
             if known.versions.first().is_some_and(|v| (&v.policy, &v.requesters) == (&now.policy, &now.requesters)) {
                 return;
             }
@@ -82,10 +88,15 @@ impl Policies {
             known.versions.insert(0, Version { at, policy: now.policy, requesters: now.requesters });
             known.versions.truncate(MAX_VERSIONS);
         });
+        news
     }
 
     pub fn without(&self, host: &str) {
         self.change(|all| drop(all.remove(host)));
+    }
+
+    pub fn differs(&self, host: &str) -> bool {
+        lock(&self.all).get(host).is_some_and(|k| k.differs)
     }
 
     /// True if the hub knows the policy of that host.
@@ -112,7 +123,11 @@ pub async fn active(
     Json(now): Json<ActivePolicy>,
 ) -> StatusCode {
     match hub.host(&headers, peer).await {
-        Ok((host, _)) => hub.policies.set(&host, now),
+        Ok((host, _)) => {
+            if hub.policies.set(&host, now) {
+                hub.note(What::PolicyDiffers, &host, "");
+            }
+        }
         Err(status) => return status,
     }
     StatusCode::OK

@@ -6,7 +6,7 @@ import { cell, fold, panel, whereCell } from './panel.js';
 import { bar, card, el, icon, post, safe, section, small, title } from './ui.js';
 
 /** What only helps to look into a problem, at the end of a request. */
-export const pageFoot = (code, { expires_at }) => el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', {}, `${T.expires} ${new Date(expires_at * 1000).toLocaleTimeString(spanish ? 'es' : 'en', { timeStyle: 'short' })}`));
+export const pageFoot = (code, { expires_at }) => el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', {}, `${T.expires} ${new Date(expires_at * 1000).toLocaleTimeString(spanish ? 'es' : 'en', { timeStyle: 'short', ...(expires_at - Date.now() / 1000 > 3600 ? { dateStyle: 'short' } : {}) })}`));
 
 const name = (text) => el('strong', {}, ...safe(text));
 
@@ -14,6 +14,8 @@ const name = (text) => el('strong', {}, ...safe(text));
 function change({ gain, serious, what }) {
   const say = { requester: () => [name(what.name), ` ${T.hasRules}`], 'run-as': () => [name(what.requester), ` ${T.runsAs} `, name(what.user)],
     account: () => [name(what.requester), ` ${T.isAccount} `, name(what.account)],
+    updates: () => [name(what.requester), ` ${T.asksUpdates}`],
+    waits: () => [name(what.requester), ` ${T.asksAs} `, name(what.user), ` ${T.andWaits(what.hours)}`],
     output: () => [name(what.requester), ` ${T.getsOutput} `, name(what.user)],
     approver: () => [name(what.approver), ` ${T.approvesFor} `, name(what.requester), ` ${T.asksAs} `, name(what.user)] }[what.kind];
   return el('li', { class: gain && serious ? 'serious' : '' }, ...(say ? say() : safe(JSON.stringify(what))));

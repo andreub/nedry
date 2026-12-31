@@ -1062,7 +1062,8 @@ fn a_policy_is_changed_from_the_phone() {
     assert_eq!(b.act(json!({ "op": "elements", "at": "#propose:disabled" })), json!(1), "nothing to propose yet");
 
     // The host explains what is wrong, and the draft is still there after leaving the page.
-    let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any");
+    let wanted = POLICY.replace("who: reviewer", "who: stranger").replace("reviewer-any", "stranger-any")
+        + "  - {id: up, who: bot-2, can: updates, wait_hours: 24, run_as: [root], approval: required, approvers: [admin]}\n";
     b.act(json!({ "op": "fill", "at": "#policy", "text": wanted.replace("approval: required", "approval: never") }));
     b.click("#propose");
     b.act(json!({ "op": "has", "at": ".status", "text": "El servidor dice que no" }));
@@ -1074,6 +1075,9 @@ fn a_policy_is_changed_from_the_phone() {
     b.shot("P2-edit");
     b.click("#propose");
     b.act(json!({ "op": "has", "at": ".warn.gains", "text": "stranger pide ejecutar cualquier cosa como root" }));
+    for text in ["bot-2 pide actualizar Nedry, y nada más", "bot-2 pide como root y espera tu respuesta hasta 24 h"] {
+        b.act(json!({ "op": "has", "at": ".warn.gains", "text": text }));
+    }
     assert!(b.text(".losses").contains("reviewer pide ejecutar cualquier cosa como root"));
     let view = b.act(json!({ "op": "attribute", "at": "#view", "name": "href" }));
     let file = view.as_str().unwrap().strip_prefix("https://view.example.com/").unwrap().to_owned();

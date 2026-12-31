@@ -194,7 +194,8 @@ impl Policy {
                 .cloned()
                 .collect();
             if !run_as.is_empty() {
-                found.push(Permission { rule: r.id.clone(), can: r.can.name().into(), run_as, approvers: r.approvers.clone() });
+                let (rule, can, approvers) = (r.id.clone(), r.can.name().into(), r.approvers.clone());
+                found.push(Permission { rule, can, run_as, approvers, wait_hours: r.wait_hours });
             }
         }
         found

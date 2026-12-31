@@ -648,6 +648,9 @@ pub struct ActivePolicy {
     pub signed: bool,
     pub policy: String,
     pub requesters: String,
+    /// For a while already, it is not the one of the folder where its files come from. Only for a hub that knows it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub differs: bool,
 }
 
 /// Why a host did not make a request from a proposal.
@@ -711,6 +714,9 @@ pub struct Report {
     pub locked: Option<String>,
     /// Why the rules cannot be read. Until then everything is refused.
     pub policy_error: Option<String>,
+    /// The policy is not the one of `policy_folder`, or it cannot be compared. Everything still works.
+    #[serde(default)]
+    pub policy_note: Option<String>,
     /// The ones of whoever asks. Root sees all.
     pub waiting: Vec<WaitingReport>,
     /// Commands for other hosts that run, or whose end the hub does not have yet. A restart now would lose it. Only root sees it.
@@ -760,6 +766,9 @@ pub struct Permission {
     pub can: String,
     pub run_as: Vec<String>,
     pub approvers: Vec<String>,
+    /// If a request of this rule waits longer than the usual minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_hours: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

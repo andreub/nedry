@@ -4,8 +4,8 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 // They follow the name, which goes first because the phone cuts long titles.
 const WHAT = es
-  ? { 'host-added': ' añadido', 'host-trusts': ': passkey añadida', 'host-removed': ' quitado', 'passkey-created': ': passkey creada', 'passkey-removed': ': passkey quitada' }
-  : { 'host-added': ' added', 'host-trusts': ': passkey added', 'host-removed': ' removed', 'passkey-created': ': passkey created', 'passkey-removed': ': passkey removed' };
+  ? { 'host-added': ' añadido', 'host-trusts': ': passkey añadida', 'host-removed': ' quitado', 'policy-differs': ': la política no es la de su carpeta', 'passkey-created': ': passkey creada', 'passkey-removed': ': passkey quitada' }
+  : { 'host-added': ' added', 'host-trusts': ': passkey added', 'host-removed': ' removed', 'policy-differs': ': the policy is not the one of its folder', 'passkey-created': ': passkey created', 'passkey-removed': ': passkey removed' };
 // `done` of the two below writes down that it was told. Call it only after showing it, or a failure would lose it.
 /** Asks the hub, and not the push service, what it is about. */
 async function ask(path) {

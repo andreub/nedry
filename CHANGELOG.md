@@ -2,6 +2,28 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.6.0 (not published yet)
+
+### New
+
+- **Nedry asks on the phone for its own updates.** One host looks once a day for a new version and asks for the hub, then for each host. A newer version takes the place of the one that waits, and one that you deny is not asked for again. It is off until you turn it on ([README](README.md#install-on-a-host)).
+- **A rule can allow updates and nothing else**: `can: updates`.
+- **A rule can wait longer than 5 minutes** for an answer: `wait_hours`, up to 24.
+- **A notification when the policy of a host is not the one of your repository**, with `policy_folder` in `nedryd.yaml`.
+- `nedry status --hosts` says the version of the hub and of every host, for root and for whoever may ask for updates.
+- The images also have the tag `latest`, for new installations. An update still asks for an exact version.
+
+### Better
+
+- The phone and Telegram say how long a request really waits.
+- The notification of a request is kept for a phone that is off for as long as the request waits.
+- The updater of the hub goes back to the exact image that was running, also if it was installed with `latest`.
+
+### When you update
+
+- **Update the hub first.** With an older hub, a request still waits 5 minutes, and nobody hears about the policy. An older hub cannot show a proposal with `can: updates` or `wait_hours` in words: it shows it as data.
+- Before you write `can: updates` or `wait_hours` in the policy of a host, that host needs 0.6.0: an older one refuses the whole file, and with it everything.
+
 ## 0.5.1 (2026-12-31)
 
 ### Better

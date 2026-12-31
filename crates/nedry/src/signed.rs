@@ -11,7 +11,7 @@ use nedry_approval::{Site, authorize_policy};
 use nedry_core::{ActivePolicy, PendingPolicy, PolicyChange, PolicyRefused, policy_code};
 use nedry_policy::{Change, Policy, account_changes, changes};
 
-use crate::config::{self, PolicySource};
+use crate::config::{self, Config, PolicySource};
 use crate::daemon::{Daemon, now};
 use crate::hub::Answer;
 
@@ -20,6 +20,16 @@ pub struct Proposal {
     pub id: String,
     pub policy: String,
     pub requesters: String,
+}
+
+/// What `nedry status` says about the folder of the policy. Nothing if they are the same, or there is no folder.
+pub fn folder_note(dir: &Path, config: &Config) -> Option<String> {
+    let folder = config.policy_folder.as_ref()?;
+    match config::differs_from(Path::new(&folder.path), dir) {
+        Ok(names) if names.is_empty() => None,
+        Ok(names) => Some(format!("{} is not the one of {}", names.join(" and "), folder.path)),
+        Err(e) => Some(format!("the policy cannot be compared with its folder: {e}")),
+    }
 }
 
 /// What each requester would gain and lose. It fails if one of the files is not valid as a whole.
@@ -34,7 +44,7 @@ pub fn compare(old: (&str, &str), new: (&str, &str)) -> Result<Vec<Change>, Stri
 pub fn active(dir: &Path, source: PolicySource) -> Option<ActivePolicy> {
     let _lock = config::lock_shared(dir).ok()?;
     let (policy, requesters) = config::policy_texts(dir).ok()?;
-    Some(ActivePolicy { signed: source == PolicySource::Signed, policy, requesters })
+    Some(ActivePolicy { signed: source == PolicySource::Signed, policy, requesters, differs: false })
 }
 
 impl Daemon {

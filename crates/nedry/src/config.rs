@@ -39,6 +39,22 @@ pub struct Config {
     /// Who changes the policy: `policy.yaml`, and `requesters.yaml` if the policy has no requesters section.
     #[serde(default)]
     pub policy: PolicySource,
+    /// Where the files of the policy come from, such as a checkout of a repository. It is only compared, never applied.
+    #[serde(default)]
+    pub policy_folder: Option<PolicyFolder>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyFolder {
+    pub path: String,
+    /// How long it has to be different before the phone hears about it: whoever changes it needs a moment to install it.
+    #[serde(default = "an_hour")]
+    pub after_minutes: u64,
+}
+
+fn an_hour() -> u64 {
+    60
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -169,6 +185,32 @@ fn requesters_file(dir: &Path) -> Result<String, String> {
             Ok(text)
         }
     }
+}
+
+/// What is different from the folder of the policy, or why it cannot be compared. Anybody may write in that folder, so it
+/// only says that they are not equal, and it does not wait for something that is not a file.
+pub fn differs_from(folder: &Path, dir: &Path) -> Result<Vec<&'static str>, String> {
+    let (policy, requesters) = policy_texts(dir)?;
+    let mut found = Vec::new();
+    for (name, here) in [("policy.yaml", policy), ("requesters.yaml", requesters)] {
+        let path = folder.join(name);
+        let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        let flags = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
+        let there = match std::fs::OpenOptions::new().read(true).custom_flags(flags).open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && name == "requesters.yaml" => Vec::new(),
+            Err(e) => return Err(fail(&e)),
+            Ok(file) if !file.metadata().is_ok_and(|m| m.is_file()) => return Err(fail(&"it is not a file")),
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(MAX_CONFIG).read_to_end(&mut bytes).map_err(|e| fail(&e))?;
+                bytes
+            }
+        };
+        if there != here.as_bytes() {
+            found.push(name);
+        }
+    }
+    Ok(found)
 }
 
 const NEXT_POLICY: &str = "policy.next";
