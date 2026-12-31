@@ -21,46 +21,43 @@ fn every_program_says_its_version() {
     }
 }
 
-/// Whoever copies an instruction gets the latest version. A sentence such as "since 0.4.0" is history, and not one of these.
+/// Whoever copies an instruction gets the latest version, so no number in it can stay behind. A sentence such as "since 0.4.0"
+/// is history, and not one of these.
 #[test]
-fn the_instructions_have_the_version_of_now() {
+fn the_instructions_have_no_old_version() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // What each file must have: if the words change, this test must not pass because it finds nothing.
     let files = [
-        ("README.md", 7),
-        ("docs/design.md", 2),
-        ("site/index.html", 1),
-        ("site/es/index.html", 1),
-        ("site/llms.txt", 2),
-        ("examples/hub/compose.yaml", 2),
-        ("examples/hub/nedry-hub-update", 5),
-        ("systemd/nedry-update", 5),
+        ("README.md", "nedry-host:latest"),
+        ("README.md", "nedry-update VERSION"),
+        ("README.md", "nedry-hub-update VERSION"),
+        ("docs/design.md", "nedry-update VERSION@sha256:"),
+        ("site/index.html", "nedry-host:latest"),
+        ("site/es/index.html", "nedry-host:latest"),
+        ("site/llms.txt", "nedry-host:latest"),
+        ("examples/hub/compose.yaml", "nedry-hub:latest"),
+        ("examples/hub/nedry-hub-update", "nedry-hub-update VERSION@sha256:"),
+        ("systemd/nedry-update", "nedry-update VERSION@sha256:"),
     ];
-    let before = ["nedry-host:", "nedry-hub:", "nedry-update ", "nedry-hub-update ", "clone -b v", "such as ", "not a version: "];
+    let before = ["nedry-host:", "nedry-hub:", "nedry-update ", "nedry-hub-update ", "clone -b v"];
+    let is_version = |c: char| c.is_ascii_digit() || c == '.';
     let mut old = Vec::new();
-    for (file, least) in files {
+    for (file, has) in files {
         let all = std::fs::read_to_string(root.join(file)).unwrap();
-        let mut found = 0;
+        assert!(all.contains(has), "{file}: no {has}");
         for (n, line) in all.lines().enumerate() {
-            let is_version = |c: char| c.is_ascii_digit() || c == '.';
             let after = before.iter().flat_map(|b| line.match_indices(b).map(|(at, word)| at + word.len()));
-            // With a digest it is always something to copy, whatever is before it.
             let digests = line.match_indices("@sha256:").map(|(at, _)| line[..at].trim_end_matches(is_version).len());
-            for at in after.chain(digests).collect::<std::collections::BTreeSet<_>>() {
+            for at in after.chain(digests) {
                 let version: String = line[at..].chars().take_while(|c| is_version(*c)).collect();
-                let version = version.trim_end_matches('.');
-                if version.split('.').count() != 3 {
-                    continue;
-                }
-                found += 1;
-                if version != env!("CARGO_PKG_VERSION") {
+                // 1.2.3 is the example of what a version looks like.
+                if version.trim_end_matches('.').split('.').count() == 3 && version != "1.2.3" {
                     old.push(format!("{file}:{}: {version}", n + 1));
                 }
             }
         }
-        // If the words change, this test must not pass because it finds nothing.
-        assert!(found >= least, "{file}: only {found} versions found");
     }
-    assert!(old.is_empty(), "they should say {}:\n{}", env!("CARGO_PKG_VERSION"), old.join("\n"));
+    assert!(old.is_empty(), "use `latest`, or VERSION in an update:\n{}", old.join("\n"));
 }
 
 fn text(bytes: &[u8]) -> String {

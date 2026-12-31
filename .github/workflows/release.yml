@@ -49,6 +49,14 @@ jobs:
         with:
           subject-name: ghcr.io/andreub/nedry-host
           subject-digest: ${{ steps.publish.outputs.host }}
+      # At the end, so that a release that fails in the middle does not reach new installations.
+      - name: Latest
+        env:
+          HUB: ${{ steps.publish.outputs.hub }}
+          HOST: ${{ steps.publish.outputs.host }}
+        run: |
+          docker buildx imagetools create -t ghcr.io/andreub/nedry-hub:latest "ghcr.io/andreub/nedry-hub@$HUB"
+          docker buildx imagetools create -t ghcr.io/andreub/nedry-host:latest "ghcr.io/andreub/nedry-host@$HOST"
     outputs:
       hub: ${{ steps.publish.outputs.hub }}
       host: ${{ steps.publish.outputs.host }}

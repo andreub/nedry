@@ -2,7 +2,7 @@
 # Changes the version of the hub, and goes back to the one before if the new one does not work. As root, on the machine of
 # the hub, which is a host too:
 #
-#   nedry run --on HOST --reason "Update the hub" -- /usr/local/sbin/nedry-hub-update 0.5.1@sha256:...
+#   nedry run --on HOST --reason "Update the hub" -- /usr/local/sbin/nedry-hub-update VERSION@sha256:...
 #
 # The hub goes away in the middle. That is fine: nedryd on this machine keeps the result until it is back.
 # Settings, in /etc/nedry-hub-update.conf (see nedry-hub-update.conf next to this file in the repository).
@@ -16,9 +16,9 @@ say() { echo "nedry-hub-update: $*"; }
 no() { say "$*. Nothing was changed" >&2; exit 2; }
 
 [ "$(id -u)" = 0 ] || no "only root can do this"
-[ "$#" = 1 ] || no "it needs one version, such as 0.5.1 or 0.5.1@sha256:..."
+[ "$#" = 1 ] || no "it needs one version, such as 1.2.3 or 1.2.3@sha256:..."
 # Only a version: which image it is, is not for whoever asks to choose.
-echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 0.5.1 or 0.5.1@sha256:..."
+echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 1.2.3 or 1.2.3@sha256:..."
 version=${1%%@*}
 
 DIR='' SERVICE=hub DATA=data ENV='' IMAGE=ghcr.io/andreub/nedry-hub SECONDS_TO_WORK=120

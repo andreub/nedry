@@ -149,7 +149,8 @@ fn free_port() -> u16 {
     let first = (std::process::id() % 10_000) as u16;
     loop {
         let port = 10_000 + (first + NEXT.fetch_add(1, Ordering::SeqCst)) % 20_000;
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        // Without opening it: a program that another test starts at that moment would keep it open for a while.
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
             return port;
         }
     }
