@@ -2,7 +2,14 @@
 # shellcheck shell=sh disable=SC2154 # $name comes from demo.sh
 step() { say "$*"; }
 # The name is needed: a POSIX `read` has to put it somewhere.
-enter() { printf '\n%s ' "${1:-Press Enter to go on.}"; read -r _ || true; }
+enter() {
+  printf '\n%s ' "${1:-Press Enter to go on.}"; read -r _ || true
+  mine || { echo "Another tour started after this one, which ends here. Go on in the other one."; exit 0; }
+}
+# Two tours would use the same host: the last one that started has it.
+turn=${TMPDIR:-/tmp}/nedry-demo-tour
+echo $$ > "$turn"
+mine() { [ "$(cat "$turn" 2>/dev/null)" = $$ ]; }
 in_a() { docker exec -i -u root nedry-demo-host-a "$@"; }
 updates() { docker exec -i -u nedry-updates -e NEDRY_SOCKET=/run/nedry/r/nedry-updates.sock -e STATE_DIRECTORY=/var/lib/nedry-updates nedry-demo-host-a "$@"; }
 # GitHub says that this is the newest version. The rest of the checker is the real one.
@@ -21,7 +28,7 @@ if [ -z "$(in_a nedry approver list)" ]; then
   say "First, your passkey on host-a"
   docker exec -it -u root nedry-demo-host-a nedry approver add admin
 fi
-trap 'clean; docker restart nedry-demo-host-a >/dev/null' EXIT
+trap '! mine || { clean; docker restart nedry-demo-host-a >/dev/null; }' EXIT
 trap 'exit 1' INT TERM HUP
 
 step "1/5  A user that may only ask for updates"
