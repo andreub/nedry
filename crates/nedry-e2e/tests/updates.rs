@@ -125,7 +125,9 @@ done
     fn start(&self) -> Child {
         self.as_updates(&self.w.dir.join("bin/nedry-updates"), &[]).spawn().unwrap()
     }
-    fn end(&self, child: Child) -> (i32, String) {
+    fn end(&self, mut child: Child) -> (i32, String) {
+        // It says a few lines, so they fit in the pipe.
+        soon("the checker does not end", || child.try_wait().unwrap().is_some());
         let out = child.wait_with_output().unwrap();
         let text = [out.stdout, out.stderr].concat();
         (out.status.code().unwrap_or(-1), String::from_utf8(text).unwrap())
