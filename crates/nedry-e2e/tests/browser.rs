@@ -594,14 +594,30 @@ fn a_policy_that_is_not_the_one_of_its_folder_is_explained() {
         b.open("/policy/host-a");
         b.act(json!({ "op": "elements", "at": "#differs" })) == json!(0)
     });
-    // What is not a policy is not shown.
-    std::fs::write(folder.join("policy.yaml"), "secret: 1\n").unwrap();
+    // Only the ends of the lines, in many lines: a box would lose them, and the page does not show them all.
+    let ends = format!("{other}{}", "# x\n".repeat(200)).replace('\n', "\r\n");
+    std::fs::write(folder.join("policy.yaml"), &ends).unwrap();
     soon("it does not say that it is different", || {
         b.open("/policy/host-a");
         b.act(json!({ "op": "elements", "at": "#differs" })) == json!(1)
     });
-    let text = b.text("#differs");
-    assert!(text.contains("no es una política válida") && !text.contains("secret"), "{text}");
+    b.click("#folder");
+    b.click("#propose");
+    b.act(json!({ "op": "tap", "at": ".actions button.go" }));
+    b.phase("succeeded");
+    assert_eq!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap(), ends);
+    std::fs::write(folder.join("policy.yaml"), format!("{other}{}", "# y\n".repeat(400))).unwrap();
+    soon("it does not count the lines that it leaves out", || {
+        b.open("/policy/host-a");
+        b.act(json!({ "op": "elements", "at": "#differs .diff div" })) == json!(300) && b.text("#differs").contains("líneas más")
+    });
+    // What is not a policy is not shown.
+    std::fs::write(folder.join("policy.yaml"), "secret: 1\n").unwrap();
+    soon("it does not say that it is not a policy", || {
+        b.open("/policy/host-a");
+        b.text("#differs").contains("no es una política válida")
+    });
+    assert!(!b.text("#differs").contains("secret"));
     b.no_problems();
 }
 

@@ -43,6 +43,9 @@ export async function policyRequestPage(app, data) {
   start();
 }
 
+// More than this helps nobody on a phone, and could stop the page.
+const MOST = 300;
+
 /** What is not the same in the folder where the files come from. */
 function difference(now, folder, use) {
   const named = (place) => { place.id = 'differs'; return place; };
@@ -50,7 +53,8 @@ function difference(now, folder, use) {
   const files = [['policy.yaml', now.policy, folder.policy], ['requesters.yaml', now.requesters, folder.requesters]].filter(([, a, b]) => a !== b);
   const shown = files.map(([file, a, b]) => {
     const found = lines(a, b);
-    return el('div', { class: 'diff', 'data-file': file }, el('b', {}, file), ...(found.length ? found.map(([which, line]) => el('div', { class: which === '-' ? 'here' : 'there' }, el('span', {}, which === '-' ? '\u2212' : '+'), el('code', {}, ...(line ? safe(line) : [T.emptyLine])))) : [small(T.onlyEnds)]));
+    return el('div', { class: 'diff', 'data-file': file }, el('b', {}, file), ...found.slice(0, MOST).map(([which, line]) => el('div', { class: which === '-' ? 'here' : 'there' }, el('span', {}, which === '-' ? '\u2212' : '+'), el('code', {}, ...(line ? safe(line) : [T.emptyLine])))),
+      ...(found.length > MOST ? [small(T.moreLines(found.length - MOST))] : []));
   });
   return named(section(T.differs, small(T.differsWhat), el('p', { class: 'legend' }, el('span', { class: 'here' }, `\u2212 ${T.onlyHere}`), el('span', { class: 'there' }, `+ ${T.onlyThere}`)), ...shown,
     ...(use ? [el('button', { class: 'plain', type: 'button', id: 'folder', onclick: use }, T.useFolder)] : [small(T.differsFile)])));
@@ -77,15 +81,17 @@ export function policyPage(app, { host, signed, differs, folder, versions }) {
   const reveal = () => { seen = true; requestersSection.hidden = false; };
   const propose = el('button', { class: 'go', type: 'button', id: 'propose' }, T.propose), discard = el('button', { class: 'no plain', type: 'button', id: 'discard' }, T.undo);
   const status = el('p', { class: 'status', role: 'status' });
-  const texts = () => ({ policy: policy.value, requesters: seen ? requesters.value : '' });
+  // What was loaded, until somebody writes: a box changes the ends of the lines.
+  let loaded = null;
+  const texts = () => loaded ?? { policy: policy.value, requesters: seen ? requesters.value : '' };
   const changed = () => {
     const is = !same(texts());
     if (is) localStorage.setItem(key, JSON.stringify(texts())); else localStorage.removeItem(key);
     propose.disabled = !is;
     discard.hidden = !is;
   };
-  const load = (version) => { if (version.requesters) reveal(); policy.value = version.policy; requesters.value = version.requesters; status.textContent = ''; changed(); };
-  policy.oninput = requesters.oninput = changed;
+  const load = (version) => { if (version.requesters) reveal(); policy.value = version.policy; requesters.value = version.requesters; loaded = { policy: version.policy, requesters: version.requesters }; status.textContent = ''; changed(); };
+  policy.oninput = requesters.oninput = () => { loaded = null; changed(); };
   discard.onclick = () => load(now);
   propose.onclick = async () => {
     propose.disabled = true;

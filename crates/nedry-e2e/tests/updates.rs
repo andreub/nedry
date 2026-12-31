@@ -63,7 +63,8 @@ esac
 [ "$1 ${{2:-}}" = "status --hosts" ] || exec {real} "$@"
 said=$({real} status --hosts) || exit
 echo "$said" | while read -r what name _ link; do
-  if [ "$what" = hub ]; then echo "hub $(cat {dir}/v/hub)"; else echo "$what $name $(cat "{dir}/v/$name") $link"; fi
+  if [ "$what" = hub ] && [ -e {dir}/state/once ]; then echo "hub $(cat {dir}/state/once)"; rm {dir}/state/once
+  elif [ "$what" = hub ]; then echo "hub $(cat {dir}/v/hub)"; else echo "$what $name $(cat "{dir}/v/$name") $link"; fi
 done
 "#,
                 real = binary("nedry").display()
@@ -242,11 +243,11 @@ fn a_new_version_is_asked_for_in_order_and_only_once() {
     let id = c.asks("host-b", HUB_PROGRAM, "9.5.1");
     c.w.approve(&id);
     c.w.reaches(&id, "succeeded");
-    c.has("hub", "9.5.1");
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    c.has("hub", "9.2.0");
+    // Only the next look sees it.
+    std::fs::write(c.w.dir.join("state/once"), "9.5.1").unwrap();
     let (code, text) = c.end(child);
     assert!(code == 1 && text.contains("does not have 9.5.1 after") && text.matches("asking").count() == 1, "{text}");
+    assert!(!c.w.dir.join("state/once").exists(), "nobody looked");
 
     // A host that starts again loses what waited: it is asked for once more. Whoever stops the script cancels it.
     c.newest("9.6.0");

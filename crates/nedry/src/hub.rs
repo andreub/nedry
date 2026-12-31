@@ -64,6 +64,8 @@ pub struct Hub {
     sending: Arc<Slot>,
     /// The policy that the hub knows. Locked while it is read and sent, so an older one never arrives after a newer one.
     policy: Arc<Mutex<Option<ActivePolicy>>>,
+    /// Since when the policy is not the one of its folder.
+    differs: Arc<Mutex<Option<SystemTime>>>,
     waiting: Arc<Mutex<BTreeMap<String, Waiting>>>,
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
@@ -79,6 +81,7 @@ impl Hub {
             code,
             sending: Arc::default(),
             policy: Arc::default(),
+            differs: Arc::default(),
             waiting: Arc::default(),
             reports,
             link: Arc::default(),
@@ -271,14 +274,16 @@ impl Hub {
         // it again. After a restart of the machine, it waits again.
         let mark = Path::new(&daemon.config.run_dir).join("policy-differs");
         let Some((_, other)) = signed::folder(&daemon.dir, &daemon.config) else {
+            *lock(&self.differs) = None;
             let _ = std::fs::remove_file(&mark);
             return;
         };
         let written = || std::fs::metadata(&mark).and_then(|m| m.modified());
-        let since = written().or_else(|_| std::fs::write(&mark, "").and_then(|()| written()));
-        let since = since.unwrap_or_else(|e| {
-            eprintln!("nedryd: {}: {e}", mark.display());
-            SystemTime::now()
+        let since = *lock(&self.differs).get_or_insert_with(|| {
+            written().or_else(|_| std::fs::write(&mark, "").and_then(|()| written())).unwrap_or_else(|e| {
+                eprintln!("nedryd: {}: {e}", mark.display());
+                SystemTime::now()
+            })
         });
         let after = daemon.config.policy_folder.as_ref().map_or(0, |f| f.after_minutes);
         let long = Duration::from_secs(after.saturating_mul(60));
