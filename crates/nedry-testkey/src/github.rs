@@ -160,8 +160,11 @@ impl Api {
                                 (500, json!({}))
                             }
                             ("DELETE", p) if p.starts_with(&format!("{repo}/deployments/")) => {
-                                std::fs::remove_file(parts.join(p.rsplit('/').next().unwrap())).unwrap();
-                                (204, Value::Null)
+                                let gone = std::fs::remove_file(parts.join(p.rsplit('/').next().unwrap())).is_err();
+                                if std::fs::remove_file(places.at.join("lost-delete")).is_ok() {
+                                    return;
+                                }
+                                (if gone { 404 } else { 204 }, Value::Null)
                             }
                             ("POST", p) if p == format!("{repo}/actions/workflows/nedry.yml/dispatches") => {
                                 // A machine that never comes: the run waits until somebody stops it.

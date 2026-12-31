@@ -596,6 +596,20 @@ fn the_token_is_for_one_approved_push_and_a_big_one_leaves_nothing_behind() {
     assert_eq!(std::fs::read_dir(w.dir.join("api/parts")).unwrap().count(), 0);
     assert!(!w.log("host-a").contains("ghs_") && !w.hub_log().contains("ghs_"));
 
+    // One that was deleted and nobody heard about it: the second try says that it is not there, which is what was wanted.
+    std::fs::write(w.dir.join("api/lost-delete"), "").unwrap();
+    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));
+    commit(&w, "Big, once more", "small, once more");
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(
+        ended.code == 0 && !ended.stderr.contains("deployments") && !w.dir.join("api/lost-delete").exists(),
+        "{}",
+        ended.stderr
+    );
+    assert_eq!(std::fs::read_dir(w.dir.join("api/parts")).unwrap().count(), 0);
+
     // If GitHub does not delete them, the push is done and the requester knows that they are there.
     std::fs::write(w.dir.join("api/keeps"), "").unwrap();
     sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));

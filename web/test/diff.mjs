@@ -25,4 +25,6 @@ assert.ok(performance.now() - start < 500);
 const blank = '\n'.repeat(400000), since = Date.now();
 assert.equal(lines(`${blank}a`, 'a').length, 400000);
 assert.equal(lines(`x${blank}a`, 'y\na').length, 400001);
+// Few lines against many: the ones that both have are not shown.
+assert.deepEqual(lines(`x${'\n'.repeat(10001)}same\nb`, 'y\nsame\nc').filter(([, line]) => line), [['-', 'x'], ['+', 'y'], ['-', 'b'], ['+', 'c']]);
 assert(Date.now() - since < 2000);

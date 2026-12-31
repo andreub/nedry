@@ -256,7 +256,11 @@ impl GitHub {
         for id in made {
             let mut delete = || {
                 self.begin.elapsed() < CLEANS
-                    && self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null).is_ok()
+                    && match self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null) {
+                        Ok(_) => true,
+                        // The answer to the first try was lost, and it had deleted it.
+                        Err(e) => e.starts_with("GitHub answered 404"),
+                    }
             };
             if delete() || delete() {
                 self.reached().parts.retain(|(_, part)| *part != id);
