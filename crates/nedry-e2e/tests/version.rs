@@ -26,14 +26,14 @@ fn every_program_says_its_version() {
 fn the_instructions_have_the_version_of_now() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files = [
-        ("README.md", 6),
+        ("README.md", 7),
         ("docs/design.md", 2),
         ("site/index.html", 1),
         ("site/es/index.html", 1),
         ("site/llms.txt", 2),
         ("examples/hub/compose.yaml", 2),
-        ("examples/hub/nedry-hub-update", 3),
-        ("systemd/nedry-update", 3),
+        ("examples/hub/nedry-hub-update", 5),
+        ("systemd/nedry-update", 5),
     ];
     let before = ["nedry-host:", "nedry-hub:", "nedry-update ", "nedry-hub-update ", "clone -b v", "such as ", "not a version: "];
     let mut old = Vec::new();
@@ -41,15 +41,19 @@ fn the_instructions_have_the_version_of_now() {
         let all = std::fs::read_to_string(root.join(file)).unwrap();
         let mut found = 0;
         for (n, line) in all.lines().enumerate() {
-            for (at, word) in before.iter().flat_map(|b| line.match_indices(b)) {
-                let version: String = line[at + word.len()..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            let is_version = |c: char| c.is_ascii_digit() || c == '.';
+            let after = before.iter().flat_map(|b| line.match_indices(b).map(|(at, word)| at + word.len()));
+            // With a digest it is always something to copy, whatever is before it.
+            let digests = line.match_indices("@sha256:").map(|(at, _)| line[..at].trim_end_matches(is_version).len());
+            for at in after.chain(digests).collect::<std::collections::BTreeSet<_>>() {
+                let version: String = line[at..].chars().take_while(|c| is_version(*c)).collect();
                 let version = version.trim_end_matches('.');
                 if version.split('.').count() != 3 {
                     continue;
                 }
                 found += 1;
                 if version != env!("CARGO_PKG_VERSION") {
-                    old.push(format!("{file}:{}: {word}{version}", n + 1));
+                    old.push(format!("{file}:{}: {version}", n + 1));
                 }
             }
         }
