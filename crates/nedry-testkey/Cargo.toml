@@ -12,6 +12,9 @@ publish.workspace = true
 nedry-core.workspace = true
 aws-lc-rs.workspace = true
 serde_json.workspace = true
+nedry-http.workspace = true
+rustls.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [lints.rust]
 unsafe_code = "forbid"

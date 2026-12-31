@@ -676,6 +676,9 @@ version = "0.6.0"
 dependencies = [
  "aws-lc-rs",
  "nedry-core",
+ "nedry-http",
+ "rcgen",
+ "rustls",
  "serde_json",
 ]
 

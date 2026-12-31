@@ -1,5 +1,7 @@
 //! A software passkey. For tests only: it signs whatever it is told, including forged answers.
 
+pub mod github;
+
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use nedry_core::{APPROVE_CONTEXT, Assertion, ENROLL_CONTEXT, NewPasskey, b64, challenge, random_id, sha256};

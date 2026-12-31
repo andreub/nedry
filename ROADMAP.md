@@ -106,7 +106,7 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [x] `git-push`, with the commits on the page
 - [x] New tags, and deleting a branch
 - [ ] The first approved push to a real repository
-- [ ] The gate, instead of the write keys
+- [x] The gate, instead of the write keys
 - [ ] Access to a repository, or a new one, with one approval
 - [ ] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
