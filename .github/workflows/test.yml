@@ -21,6 +21,7 @@ jobs:
           - name: normal
             run: |
               web/build.sh --check
+              node web/test/access.mjs
               ./dev.sh sh -c 'cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo build --locked && cargo test --locked --workspace'
           - name: browser
             image: browser

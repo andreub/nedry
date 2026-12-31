@@ -461,7 +461,7 @@ Not built yet: the page that sets up a repository. Not tried yet: the weak app a
 **Who the page believes.** The strong credential can write to `main`, so what the page puts there cannot depend on the hub nor on one host:
 
 - *A hub that was broken into* could change the public key, to read the repository, or the workflow. So the host signs the exact bytes (ES256 and ML-DSA-65, with a key of its own, `access-key`). The page learns which key it is from the link of `sudo nedry approver access NAME`, which goes from the terminal to the phone without the hub, and keeps it inside of what the passkey encrypts, where the hub cannot change it. **Built on the host.**
-- *A host that was broken into* could sign a request with a workflow of its own. So the page does not use that text as it comes: it makes the workflow from its own copy of the gate, with the branches that it shows and the passkeys of the hub that it learned at the start, and stops if the result is not the same. **To build with the page.**
+- *A host that was broken into* could sign a request with a workflow of its own. So the page does not use that text as it comes: it makes the workflow from its own copy of the gate, with the branches that it shows and the passkeys of the hub that it learned at the start, and stops if the result is not the same. **Built** (`web/access/gate.js`): it takes from the host only the rules, and checks that their passkeys are the ones it knows. The rules that another host with the same hub put there stay.
 
 What is left for a host that was broken into is to ask for what the person sees: that repository, for that requester, with those branches.
 
@@ -494,6 +494,10 @@ If Nedry cannot prove that the push only advances the branch, it shows it as for
 
 Nobody creates keys by hand. The read key is made on the host, never leaves it, and is registered at GitHub as `nedry/<host>/<requester>/read` when [access is given](#writing-to-github-the-gate-of-each-repository). Two requesters that use the same repository have two keys, so GitHub shows who used each one, and one can be removed without the other.
 
+- What the page keeps is a vault (`web/access/vault.js`): the key of the app and what it learned of each host, with AES-256-GCM. The hub has the copy, so a phone that is lost or that cleans its storage loses nothing. A hub that was broken into can only give back an older copy, or none.
+- The page makes the app itself, from a manifest: the owner only says yes at GitHub, and the key goes from there to the vault. It asks for `administration`, `contents` and `workflows`, and each token is for one repository.
+- What it does for a repository (`web/access/github.js`): the gate, read-only as the default of the other workflows, the rule for the main branch if the repository is public, and last the key that reads. It stops, and asks again, if another workflow gives itself permission to write code: one that runs what is in a branch could change the main one.
+- **The page needs an address of its own.** Everything on the same origin can use its passkey. The Pages of all the projects of an owner share one (`OWNER.github.io`), so it cannot be there next to a project where agents push.
 - There is one encrypted copy of the strong credential for each enrolled passkey, so a backup passkey can use it too. If all are lost, the owner makes another credential at GitHub and revokes the old one.
 - `nedry key list` lists every key. Taking a repository or a requester out of the policy stops its use on the host at once.
 - The module is per platform: GitHub first; others (GitLab, Gitea) only need their own.
