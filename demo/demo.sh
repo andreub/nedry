@@ -33,6 +33,8 @@ run_host() {
   docker create --name "nedry-demo-$host" --hostname "$host" --network nedry-demo --memory 256m -v nedry-demo-view:/view -e NAME="$name" -e HOST="$host" nedry-demo sh -c '
     umask 077; mkdir -p /etc/nedry; cd /etc/nedry
     printf "host: %s\nrun_dir: /run/nedry\nhub_name: %s\nhub_address: nedry-demo-ts:443\norigin: https://%s\nhub_ca: /etc/ssl/certs/ca-certificates.crt\nnotify_socket: /run/nedry-notify/notify.sock\nrunner: direct\npolicy: signed\nview_dir: /view/%s\nview_url: https://%s:8443/%s\n" "$HOST" "$NAME" "$NAME" "$HOST" "$NAME" "$HOST" > nedryd.yaml
+    # What a tour adds for a while.
+    test ! -s more.yaml || cat more.yaml >> nedryd.yaml
     # The rest stays as it was when the demo is updated.
     test -s policy.yaml || printf "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
     test -s approvers.yaml || echo "{}" > approvers.yaml

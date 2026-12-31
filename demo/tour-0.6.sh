@@ -12,7 +12,7 @@ look() { updates nedry-updates || echo "(it stopped)"; }
 clean() {
   in_a pkill -u nedry-updates >/dev/null 2>&1 || true
   in_a sh -c 'cd /etc/nedry; [ ! -d /srv/before ] || { cp -p /srv/before/* .; rm -r /srv/before; }
-    rm -rf /srv/pretend /srv/config /var/lib/nedry-updates /etc/nedry-updates.conf /usr/local/bin/curl /usr/local/bin/nedry-updates /usr/local/sbin/nedry-update' >/dev/null 2>&1 || true
+    rm -rf /etc/nedry/more.yaml /srv/pretend /srv/config /var/lib/nedry-updates /etc/nedry-updates.conf /usr/local/bin/curl /usr/local/bin/nedry-updates /usr/local/sbin/nedry-update' >/dev/null 2>&1 || true
 }
 
 clean
@@ -74,7 +74,7 @@ enter
 
 step "5/5  A policy that is not the one of its folder"
 echo "In a real host that folder is your repository. Here the notification comes at once; the usual wait is an hour."
-in_a sh -c 'echo "policy_folder: {path: /srv/config, after_minutes: 0}" >> /etc/nedry/nedryd.yaml; echo "# a change that nobody installed" >> /srv/config/policy.yaml'
+in_a sh -c 'echo "policy_folder: {path: /srv/config, after_minutes: 0}" > /etc/nedry/more.yaml; echo "# a change that nobody installed" >> /srv/config/policy.yaml'
 docker restart nedry-demo-host-a >/dev/null
 ready host-a
 echo "Open the notification, and then the settings: https://$name/settings"

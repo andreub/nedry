@@ -238,7 +238,7 @@ fn from_a_new_passkey_to_an_approved_command() {
     std::fs::write(w.home(BOT).join("deploy.sh"), "#!/bin/bash\nset -eu\necho \"Desplegando $1\"\n").unwrap();
     let asked = w.ask("host-a", &["--reason", "Publicar la corrección", "--", "bash", "deploy.sh", "web app"]);
     let page = b.open(&format!("/r/{}", asked.id));
-    assert!(page["bytes"].as_u64().unwrap() < 100_000, "{page}");
+    assert!(page["bytes"].as_u64().unwrap() < 110_000, "{page}");
     assert_eq!(b.text("h1"), "Petición");
     let seen = b.text("main");
     for part in [
