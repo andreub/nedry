@@ -4,6 +4,8 @@ use nedry_approval::PinnedKey;
 use nedry_core::{Repo, hex, sha256};
 use nedry_policy::Policy;
 
+use crate::deliver::usual;
+
 const WORKFLOW: &str = include_str!("../gate/gate.yml");
 const GATE: &str = include_str!("../gate/gate.sh");
 /// Longer than any request waits, and enough for a slow start of the workflow.
@@ -34,13 +36,9 @@ pub fn workflow(policy: &Policy, pinned: &[PinnedKey], repo: &Repo, origin: &str
     Ok(WORKFLOW.replace("@@GATE@@", &gate.join("\n")).replace("@@SETTINGS@@", &settings))
 }
 
-/// The inside of a PEM file, with the usual alphabet.
+/// The inside of a PEM file.
 fn pem(point: &[u8]) -> String {
-    let mut text = nedry_core::b64(&[&SPKI[..], point].concat()).replace('-', "+").replace('_', "/");
-    while !text.len().is_multiple_of(4) {
-        text.push('=');
-    }
-    text
+    usual(&[&SPKI[..], point].concat())
 }
 
 #[cfg(test)]

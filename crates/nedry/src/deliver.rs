@@ -1,0 +1,206 @@
+//! Takes an approved push to the gate of its repository, and waits until the gate has done it. See `docs/design.md`.
+//!
+//! It runs in a unit of its own, with a token that lasts an hour and that cannot write code.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use nedry_core::{Assertion, Repo, unb64};
+use nedry_http::{Client, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+type Result<T> = std::result::Result<T, String>;
+
+/// One start of a workflow takes 65,535 characters in all.
+const ROOM: usize = 64_000;
+/// The request goes there, as base64, next to the answer of the passkey.
+const MAX_REQUEST: usize = 45_000;
+/// GitHub takes about 64 KB in each deployment, and these are 64,000 letters.
+const PART: usize = 48_000;
+/// As many as the gate accepts.
+const PARTS: usize = 100;
+pub const MAX_PACK: u64 = 4_800_000;
+const AT_ONCE: usize = 4;
+const MAX_ANSWER: usize = 4 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// GitHub gives a machine in seconds, except on a bad day.
+const PATIENCE: Duration = Duration::from_secs(240);
+const WORKFLOW: &str = "actions/workflows/nedry.yml";
+
+/// The first line of the input. The pack comes after it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    pub id: String,
+    pub repo: Repo,
+    /// What was signed, in the same base64 as the answer.
+    pub request: String,
+    pub answer: Assertion,
+}
+
+/// `nedry gate-push API CA`, only for `nedryd`. The token is a credential of the unit.
+pub fn main(args: &[String]) -> i32 {
+    match ordered(args) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn ordered(args: &[String]) -> Result<()> {
+    let [api, ca] = args else { return Err("only nedryd uses this".into()) };
+    let secrets = std::env::var_os("CREDENTIALS_DIRECTORY").ok_or("only nedryd uses this")?;
+    let token = std::fs::read_to_string(Path::new(&secrets).join("token")).map_err(|e| format!("token: {e}"))?;
+    let (mut input, mut line, mut pack) = (BufReader::new(std::io::stdin().lock()), String::new(), Vec::new());
+    input.by_ref().take(256 * 1024).read_line(&mut line).map_err(|e| e.to_string())?;
+    let order: Order = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    input.take(MAX_PACK.saturating_add(1)).read_to_end(&mut pack).map_err(|e| e.to_string())?;
+    if u64::try_from(pack.len()).unwrap_or(u64::MAX) > MAX_PACK {
+        return Err("the push is too big".into());
+    }
+    let ca = std::fs::read(ca).map_err(|e| format!("{ca}: {e}"))?;
+    GitHub::new(api, &ca, token.trim(), &order.repo)?.deliver(&order, &pack)
+}
+
+struct GitHub {
+    client: Client,
+    /// Before each path.
+    base: String,
+}
+
+impl GitHub {
+    fn new(api: &str, ca: &[u8], token: &str, repo: &Repo) -> Result<GitHub> {
+        let (name, address, path) = nedry_http::parse_url(api)?;
+        if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()) {
+            return Err("the token of GitHub is not valid".into());
+        }
+        let tls = nedry_http::github_config(ca).map_err(|e| e.to_string())?;
+        let client = Client { tls, name, address, token: Some(token.into()), says: Some(("User-Agent", "nedry".into())) };
+        Ok(GitHub { client, base: format!("{}/repos/{}/{}", path.trim_end_matches('/'), repo.owner(), repo.name()) })
+    }
+
+    fn call(&self, slot: &mut Option<Connection>, method: &str, path: &str, body: &Value) -> Result<Value> {
+        let path = format!("{}{path}", self.base);
+        let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
+        let extra = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
+        // Not again by itself: a second start of the gate would be another push of the same thing.
+        let mut open = match slot.take() {
+            Some(open) => open,
+            None => self.client.connect(TIMEOUT).map_err(|e| format!("GitHub cannot be reached: {e}"))?,
+        };
+        let answer = self.client.send_with(&mut open, method, &path, &extra, &body, MAX_ANSWER);
+        let answer = answer.map_err(|e| format!("GitHub did not answer: {e}"))?;
+        if answer.complete && answer.head.header("connection").is_none_or(|c| !c.eq_ignore_ascii_case("close")) {
+            *slot = Some(open);
+        }
+        let said: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+        match answer.status {
+            200..=299 => Ok(said),
+            404 if path.contains("/actions/") => Err("the repository has no gate, or Nedry has no access to it".into()),
+            status => Err(format!("GitHub answered {status}: {}", plain(text(&said, "message")))),
+        }
+    }
+
+    fn deliver(&self, order: &Order, pack: &[u8]) -> Result<()> {
+        let again = |text: &str| unb64(text).map(|b| usual(&b)).ok_or("the answer is not valid");
+        let request = again(&order.request)?;
+        let answer = json!({ "client": again(&order.answer.client_data)?, "auth": again(&order.answer.authenticator_data)?,
+            "sig": again(&order.answer.es256)? });
+        let (answer, data) = (answer.to_string(), usual(pack));
+        if request.len() > MAX_REQUEST.div_ceil(3).saturating_mul(4) {
+            return Err("the push has too many commits or files to send its request: do it in smaller ones".into());
+        }
+        let mut slot = None;
+        let about = self.call(&mut slot, "GET", "", &Value::Null)?;
+        let main = Some(text(&about, "default_branch")).filter(|m| !m.is_empty()).ok_or("GitHub answered something else")?;
+
+        let fits = [&request, &answer, &data].iter().fold(0usize, |sum, s| sum.saturating_add(s.len())) <= ROOM;
+        let (made, sent) = if fits { (Vec::new(), Ok(())) } else { self.upload(main, pack) };
+        let parts = made.iter().map(u64::to_string).collect::<Vec<_>>().join(" ");
+        let data = if fits { data } else { String::new() };
+        let inputs = json!({ "id": order.id, "data": data, "parts": parts, "request": request, "answer": answer });
+        let start = json!({ "ref": main, "inputs": inputs });
+        let done = sent
+            .and_then(|()| self.call(&mut slot, "POST", &format!("/{WORKFLOW}/dispatches"), &start))
+            .and_then(|_| self.wait(&mut slot, &order.id));
+        // They have what was pushed, so they do not stay. If it fails, there is nothing else to do about it.
+        for id in made {
+            let _ = self.call(&mut slot, "DELETE", &format!("/deployments/{id}"), &Value::Null);
+        }
+        done
+    }
+
+    /// The parts that were made, in order, and whether they are all of them.
+    fn upload(&self, main: &str, pack: &[u8]) -> (Vec<u64>, Result<()>) {
+        let parts: Vec<_> = pack.chunks(PART).collect();
+        if parts.len() > PARTS {
+            return (Vec::new(), Err("the push is too big".into()));
+        }
+        let (next, made) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let work = || {
+            let mut slot = None;
+            loop {
+                let number = next.fetch_add(1, Ordering::Relaxed);
+                let Some(part) = parts.get(number) else { return Ok(()) };
+                let body = json!({ "ref": main, "task": "nedry", "auto_merge": false, "required_contexts": [], "environment": "nedry",
+                    "transient_environment": true, "production_environment": false, "payload": { "data": usual(part) } });
+                let said = self.call(&mut slot, "POST", "/deployments", &body)?;
+                let id = said.get("id").and_then(Value::as_u64).ok_or("GitHub answered something else")?;
+                made.lock().map_err(|_| "a part failed")?.push((number, id));
+            }
+        };
+        let done: Vec<Result<()>> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..AT_ONCE).map(|_| s.spawn(work)).collect();
+            all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("a part failed".into()))).collect()
+        });
+        let mut made = made.into_inner().unwrap_or_default();
+        made.sort_unstable();
+        (made.into_iter().map(|(_, id)| id).collect(), done.into_iter().collect())
+    }
+
+    /// GitHub does not say which run it started: it is the one with the id of the push in its name.
+    fn wait(&self, slot: &mut Option<Connection>, id: &str) -> Result<()> {
+        let (start, title) = (Instant::now(), format!("nedry {id}"));
+        while start.elapsed() < PATIENCE {
+            std::thread::sleep(Duration::from_secs(2));
+            // One answer that is lost changes nothing.
+            let Ok(said) = self.call(slot, "GET", &format!("/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30"), &Value::Null)
+            else {
+                continue;
+            };
+            let run = said.get("workflow_runs").and_then(Value::as_array);
+            let run = run.and_then(|all| all.iter().find(|r| text(r, "display_title") == title));
+            let Some(run) = run.filter(|r| text(r, "status") == "completed") else { continue };
+            return match text(run, "conclusion") {
+                "success" => Ok(()),
+                _ => Err(format!("the gate of the repository did not do it: {}", plain(text(run, "html_url")))),
+            };
+        }
+        Err("the gate of the repository did not end in time: look at its Actions at GitHub".into())
+    }
+}
+
+/// A field, or nothing.
+fn text<'a>(from: &'a Value, field: &str) -> &'a str {
+    from.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Base64 with the usual alphabet and its end, which every program reads.
+pub fn usual(bytes: &[u8]) -> String {
+    let mut text = nedry_core::b64(bytes).replace('-', "+").replace('_', "/");
+    while !text.len().is_multiple_of(4) {
+        text.push('=');
+    }
+    text
+}
+
+/// The other side chose the words: they go to a terminal.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(300).collect()
+}

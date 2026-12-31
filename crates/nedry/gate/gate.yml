@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           input() { jq -j ".inputs.$1 // \"\"" "$GITHUB_EVENT_PATH"; }
-          input request | base64 -d | gzip -d | head -c 1000000 >request
+          input request | base64 -d >request
           for name in client auth sig; do input answer | jq -j ".$name" | base64 -d >"$name"; done
           # A pack that does not fit here comes as the data of some deployments, which are not code and start nothing. They need
           # no trust: what was signed says what the whole pack has to be.

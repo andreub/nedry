@@ -5,6 +5,7 @@ mod approver;
 mod cli;
 mod config;
 mod daemon;
+mod deliver;
 mod far;
 mod gate;
 mod git;
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         Some("git-look") => look::main(args.get(1..).unwrap_or_default()),
         Some("push") => git_push::main(args.get(1..).unwrap_or_default()),
         Some("git-push") => push::main(args.get(1..).unwrap_or_default()),
+        Some("gate-push") => deliver::main(args.get(1..).unwrap_or_default()),
         Some("git-ssh") => git::ssh(args.get(1..).unwrap_or_default()),
         Some("version" | "--version" | "-V") => {
             println!("{}", nedry_core::about("nedry"));

@@ -140,11 +140,17 @@ pub struct AuthorizedPush<P> {
     push: Push,
     pack: P,
     by: String,
+    signed: Vec<u8>,
+    answer: Assertion,
 }
 
 impl<P> AuthorizedPush<P> {
     pub fn push(&self) -> &Push {
         &self.push
+    }
+    /// What was signed, and the answer: the gate of the repository checks them again.
+    pub fn proof(&self) -> (&[u8], &Assertion) {
+        (&self.signed, &self.answer)
     }
     /// At its start.
     pub fn pack(&self) -> &P {
@@ -178,7 +184,8 @@ pub fn authorize_push<P: Read + Seek>(
     }
     verify(PUSH_CONTEXT, pending.bytes(), answer, site, key)?;
     let by = format!("signature:{}:{}", key.approver, key.credential_id);
-    Ok(AuthorizedPush { push: pending.into_push(), pack, by })
+    let signed = pending.bytes().to_vec();
+    Ok(AuthorizedPush { push: pending.into_push(), pack, by, signed, answer: answer.clone() })
 }
 
 /// Checks both signatures over `bytes`, made by the same passkey.

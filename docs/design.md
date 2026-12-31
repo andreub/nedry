@@ -431,7 +431,11 @@ A third round gave each approval an end. The signed text has the time until whic
 
 Tried on GitHub as it is written: a small push arrived in 22 seconds, and one of 760 KB, in 16 parts, in 22 too, each with one run. `main`, another signer and another pack were refused.
 
-Not built yet: how a push gets there, and the page that sets up a repository.
+**Who takes it there** (`crates/nedry/src/deliver.rs`): the host, in a unit of its own, so the code of a private repository does not go through the hub. The hub has the key of the weak app, and gives the host a token for that repository only, which lasts an hour. The unit makes the deployments, starts the gate, waits for its run, which has the id of the push in its name, and deletes the deployments. Tried on GitHub with the account of the owner in place of that token: 13 seconds for a small push, and 25 for 750 KB. `main` and another signer were refused, with a link to the run that says why.
+
+This is the only connection of Nedry that is not post-quantum: the API of GitHub does not offer it. X25519MLKEM768 is offered first, for the day that it does.
+
+Not built yet: the token that the hub gives, the change from the write key to this in `git push`, and the page that sets up a repository.
 
 ### How a push works
 
