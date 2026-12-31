@@ -37,9 +37,9 @@ Small things ([#45](https://github.com/andreub/nedry/pull/45)):
 
 On the servers of the owner since 2026-12-31, updated from the phone.
 
-## Next: 0.6.0, Updates
+## Done: 0.6.0, Updates
 
-New versions ask by themselves, optional, so that nobody has to look for them:
+New versions ask by themselves, optional, so that nobody has to look for them ([#51](https://github.com/andreub/nedry/pull/51)):
 
 1. Once a day, one host looks if there is a new version of Nedry. It asks for the hub first, then for each host, and stops if one does not work. The phone shows the version and its digest, and nothing is installed without an approval.
 2. **A rule only for updates**: whoever asks can ask for nothing else. Today a rule for commands is for any command.
@@ -50,9 +50,9 @@ New versions ask by themselves, optional, so that nobody has to look for them:
 
 GitHub and its registry do not accept post-quantum TLS. What goes over it is public, and the digest that was approved is the one that is installed.
 
-**Done when** a new version arrives on the servers of the owner without anybody asking for it: only by approving on the phone.
+On the servers of the owner since 2026-12-31. What is still to be seen there: the next version arriving without anybody asking for it.
 
-## Then: 0.7.0, Git
+## Next: 0.7.0, Git
 
 All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
 
