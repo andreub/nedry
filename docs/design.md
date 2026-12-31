@@ -421,6 +421,8 @@ A third round gave each approval an end. The signed text has the time until whic
 
 **Not tried yet**, and to do before building it: the answer of a real phone, the two real apps, that the weak one cannot write, and a new repository that is born with its gate.
 
+**Built so far:** the checks of the gate (`crates/nedry/gate/gate.sh`), with a test against a real Git server (`crates/nedry-e2e/tests/gate.rs`). It checks the same request that the phone already shows and signs for a push, so there is no second approval. Its settings have the allowed branches and tags, and the passkeys that approve each one. Not built yet: the workflow around it, how the request gets there, and the page that sets up a repository.
+
 ### How a push works
 
 **To be replaced by [the gate](#writing-to-github-the-gate-of-each-repository):** what the approver sees stays, the write key on the host goes.
