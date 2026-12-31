@@ -16,11 +16,12 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use nedry_approval::{AuthorizedPush, AuthorizedRequest};
-use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, Look, PATH_DIRS, Request, Step, unb64};
+use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, Look, PATH_DIRS, Request, Step, b64, unb64};
 use nedry_policy::{Account, AllowedRead};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::config::{self, GitHub, Runner};
+use crate::deliver::Order;
 use crate::git;
 use crate::look::{self, Tag, Theirs};
 
@@ -167,12 +168,18 @@ fn key_exchange() -> Result<String, String> {
 
 /// A unit that talks to GitHub as `nedry-ext`, with one key. The caller adds the program.
 fn with_key(unit: &str, what: &str, key: &Path, github: &GitHub, limit: Duration) -> Command {
+    let mut command = external(unit, what, limit);
+    command.arg(format!("--property=LoadCredential=key:{}", key.display()));
+    command.arg(format!("--property=SetCredential=known:github {}", github.host_key));
+    command
+}
+
+/// A unit of `nedry-ext` with the network.
+fn external(unit: &str, what: &str, limit: Duration) -> Command {
     let mut command = Command::new(SYSTEMD_RUN);
     command.env_clear().args(["--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--expand-environment=no"]);
     command.arg(format!("--unit={unit}")).arg(format!("--description=Nedry: {what}"));
     command.arg(format!("--uid={EXTERNAL_USER}")).arg("--working-directory=/");
-    command.arg(format!("--property=LoadCredential=key:{}", key.display()));
-    command.arg(format!("--property=SetCredential=known:github {}", github.host_key));
     command.arg("--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6");
     command.arg(format!("--property=RuntimeMaxSec={}", limit.as_secs()));
     command.args(SANDBOX.map(|p| format!("--property={p}")));
@@ -246,7 +253,7 @@ pub fn theirs(
     command.arg("--").arg(nedry).args(["git-look", "theirs"]);
     command.arg(format!("git@{}:{}/{}.git", how.github.host, job.repo().owner(), job.repo().name())).arg(branch.as_str());
     command.args(target.map(Commit::as_str));
-    collect(command, std::io::empty(), &mut file, look::MAX_PACK_BYTES.saturating_add(1024))?;
+    collect(command, std::io::empty(), &mut file, look::MAX_PACK_BYTES.saturating_add(1024), LOOK_TIME)?;
     Theirs::read(file)
 }
 
@@ -283,24 +290,26 @@ fn apart<T: serde::de::DeserializeOwned>(nedry: &Path, id: &str, args: &[&str], 
     command.args(["--property=SystemCallFilter=~@network-io", "--property=SystemCallErrorNumber=EPERM"]);
     command.arg("--").arg(nedry).arg("git-look").args(args);
     let mut said = Vec::new();
-    collect(command, input, &mut said, 4 * 1024 * 1024)?;
+    collect(command, input, &mut said, 4 * 1024 * 1024, LOOK_TIME)?;
     serde_json::from_slice(&said).map_err(|_| "what is pushed could not be read".to_owned())
 }
 
-/// Sends an approved push: the only unit that ever has the key that can write. `push::main` runs inside of it, and gets the
-/// same bytes that were signed.
-pub fn push(nedry: &Path, job: &AuthorizedPush<File>, key: &Path, github: &GitHub) -> Result<(), String> {
-    let exchange = key_exchange()?;
-    let push = job.push();
+/// Gives an approved push to the gate of its repository, with a token that lasts an hour and that cannot write code.
+/// `deliver::main` runs inside of the unit, and gets the same bytes that were signed.
+pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &GitHub) -> Result<(), String> {
+    let (push, (request, answer)) = (job.push(), job.proof());
+    let order = Order { id: push.id.clone(), repo: push.repo.clone(), token, request: b64(request), answer: answer.clone() };
+    let mut line = serde_json::to_vec(&order).map_err(|e| e.to_string())?;
+    line.push(b'\n');
     let unit = format!("nedry-push-{}.service", push.id);
-    let mut command = with_key(&unit, &format!("pushes to {}", push.repo), key, github, LOOK_TIME);
-    command.arg("--").arg(nedry).args(["git-push", push.branch.as_str()]);
-    command.args([push.old.as_ref().map_or("none", Commit::as_str), push.new.as_ref().map_or("none", Commit::as_str), SSH]);
-    command.args(ssh_options(&unit, github, &exchange)).arg(format!("git@{}", github.host));
-    command.arg(format!("git-receive-pack '{}/{}.git'", push.repo.owner(), push.repo.name()));
-    collect(command, job.pack(), &mut Vec::new(), 1024)
+    let mut command = external(&unit, &format!("pushes to {}", push.repo), GATE_TIME);
+    command.arg(format!("--property=LoadCredential=ca:{}", github.ca));
+    command.arg("--").arg(nedry).args(["gate-push", &github.api]);
+    collect(command, line.as_slice().chain(job.pack()), &mut Vec::new(), 1024, GATE_TIME)
 }
 
+/// The gate has its own time to wait, which is shorter.
+const GATE_TIME: Duration = Duration::from_secs(420);
 /// For each of the steps of a push.
 const LOOK_TIME: Duration = Duration::from_secs(60);
 
@@ -314,7 +323,13 @@ fn copy_up_to(from: Option<impl Read>, to: &mut impl Write, max: u64) -> std::io
 }
 
 /// Runs a unit until its end, and keeps what it wrote. Its errors only have one line.
-fn collect(mut command: Command, mut input: impl Read + Send, to: &mut (impl Write + Send), max: u64) -> Result<(), String> {
+fn collect(
+    mut command: Command,
+    mut input: impl Read + Send,
+    to: &mut (impl Write + Send),
+    max: u64,
+    limit: Duration,
+) -> Result<(), String> {
     let error = |e: std::io::Error| format!("cannot start {SYSTEMD_RUN}: {e}");
     let mut child =
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().map_err(error)?;
@@ -328,7 +343,7 @@ fn collect(mut command: Command, mut input: impl Read + Send, to: &mut (impl Wri
             // It may end before it reads everything, and then its own words say why.
             let _ = stdin.map(|mut to| std::io::copy(&mut input, &mut to));
         });
-        let code = wait(child, group, LOOK_TIME.saturating_add(Duration::from_secs(10)));
+        let code = wait(child, group, limit.saturating_add(Duration::from_secs(10)));
         (code, out.join())
     });
     if code != 0 {

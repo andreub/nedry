@@ -22,7 +22,8 @@ done
 
 now=$(date +%s) ends=$(of '.expires_at')
 [[ "$ends" =~ ^[1-9][0-9]{9}$ ]] || no "the request has no end"
-((ends > now)) || no "the approval is too old"
+# The host checked the time when the answer came. GitHub may need some minutes to start this.
+((ends + 300 > now)) || no "the approval is too old"
 ((ends <= now + $(setting '.seconds'))) || no "the approval lasts too long"
 
 branch=$(of '.branch') old=$(of '.old // "none"') new=$(of '.new // "none"')

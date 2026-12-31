@@ -435,22 +435,32 @@ Tried on GitHub as it is written: a small push arrived in 22 seconds, and one of
 
 This is the only connection of Nedry that is not post-quantum: the API of GitHub does not offer it. X25519MLKEM768 is offered first, for the day that it does.
 
-Not built yet: the token that the hub gives, the change from the write key to this in `git push`, and the page that sets up a repository.
+**The token of the hub** (`crates/nedry-hub/src/github.rs`). A host gets one only for a push of its own that was approved on the hub, only for the repository of that push, and only once. The hub cannot check the passkey, so this is not what protects the repository: it is there so that a host that was broken into cannot start the workflows of the other repositories. A hub that was broken into can: it has the key of the weak app. It still cannot push.
+
+`hub.yaml` says which app it is, and without this nobody is asked to approve a push:
+
+```yaml
+github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}
+```
+
+The gate takes an approval up to 5 minutes after its end: the host checked the time when the answer came, and GitHub may be slow to start.
+
+The tests run the real workflow behind a pretend API of GitHub (`crates/nedry-e2e/tests/git.rs`).
+
+Not built yet: the page that sets up a repository, and opening the pull request. Not tried yet: the weak app at GitHub, and a real passkey.
 
 ### How a push works
 
-**To be replaced by [the gate](#writing-to-github-the-gate-of-each-repository):** what the approver sees stays, the write key on the host goes.
-
 Built (`crates/nedry/src/pushes.rs` joins the pieces, and `web/src/push.js` is the page). The page shows the repository, the branch, the commits and the files as the host saw them. A push that does not only add commits, or that changes the workflows, is red and has to be held. What is decided, so that what is approved is exactly what reaches GitHub:
 
-1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. The helper of `git push` makes it (`crates/nedry/src/git_push.rs`): Git believes that it talks to GitHub, and the branches that it sees come from a read. `nedry push` is `git push` with a reason. The pack waits on the disk of the host, in a file without a name, because `nedryd` has 64 MB of memory: up to 100 MB each, and two for each requester.
+1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. The helper of `git push` makes it (`crates/nedry/src/git_push.rs`): Git believes that it talks to GitHub, and the branches that it sees come from a read. `nedry push` is `git push` with a reason. The pack waits on the disk of the host, in a file without a name, because `nedryd` has 64 MB of memory: up to 4.8 MB each, which is what the gate takes, and two for each requester.
 2. **The policy first.** The repository and the branch have to match a `git-push` rule, and the requester needs a `git-read` rule for the same repository. A pattern is a whole name, or a start followed by `*`. `branches` is for making, moving and deleting them, and `tags` only for new ones: a rule for every branch gives no tag. Several at once, and a new branch at a commit that GitHub already has in another one (unless it is the main one), are refused.
 3. **Nedry looks by itself, with the key that only reads.** A unit as `nedry-ext` asks GitHub for the branch and gets its last commit, without the content of the files: about 100 KB for a repository of 20 MB. Another one, without network and without any key, opens the pack next to that and lists the commits and the changed files. It cannot count the changed lines, because the old files are not there. That one also has a user that nothing else has, and cannot open any socket: as `nedry-ext` it could reach a program that has a key at that moment. A new branch is compared with the main one of the repository. The pack comes from the requester, so opening it is the dangerous part: it has limits of size, memory and time, checks every object (`fsck`), and never makes a working copy or runs a hook.
 4. **The person sees** the repository, the branch, both commits, and the commits and files that Nedry computed, never a summary of the requester. In red: a push that is not a plain advance of the branch, and one that changes `.github/workflows`, because it runs with the secrets of the repository. If the lists do not fit whole, the page says how much is missing.
 5. **What is signed** is the repository, the branch, the old and the new commit and the SHA-256 of the pack, with a context of its own (`nedry/v1/push`): a signature for a push is worthless for a command, and the other way round.
-6. **The write key appears only now** (another one, made with `sudo nedry key add REQUESTER REPO --write` and never used to read), in a unit that starts after the approval and moves that one branch to that one commit. It speaks Git's protocol by itself (`crates/nedry/src/push.rs`, tested against a real `git receive-pack`), so no other program opens the pack while that key is there, and GitHub gets the same bytes that were signed. It tells GitHub which commit it expects there, the old one. If somebody moved the branch in between, nothing is pushed and the requester has to ask again.
+6. **Then the gate of the repository does it.** The host asks the hub for a token of the weak app, and a unit as `nedry-ext` takes the push and the answer of the passkey to the gate, which checks everything again and pushes to that one branch. Git gets the old commit too: if somebody moved the branch in between, nothing is pushed and the requester has to ask again. No host has a key that can write.
 
-If Nedry cannot prove that the push only advances the branch, it shows it as forced. After a merge, the pack has commits whose parents are not in it: Nedry ends the history there, which can hide that one commit comes after another but never invent it, and says that older commits are missing. The key can write in the whole repository, because a deploy key cannot be limited to a branch: the branch is a limit that Nedry keeps, and GitHub's own branch rules should protect `main` as well.
+If Nedry cannot prove that the push only advances the branch, it shows it as forced. After a merge, the pack has commits whose parents are not in it: Nedry ends the history there, which can hide that one commit comes after another but never invent it, and says that older commits are missing. The branches are a limit of the policy of the host, and of the gate again. In a public repository, GitHub's own rules should protect `main` as well.
 
 **Deleting a branch.** The signed request has no new commit (`"new": null`, which has to be written: a request without it is not valid), and there is no pack. The page is always red, shows the last commit of the branch, and says that what is only there is lost. GitHub deletes it only if it is still at that commit.
 
@@ -877,7 +887,8 @@ Traefik router of every second view uses a `pq-only` TLS option.
 | Hub → push service → phone | X25519MLKEM768 up to the service; from there it is Apple's, Google's or Mozilla's | The message is empty |
 | Traefik → `nedry-view` | Plain HTTP inside one host's Docker network | Not TLS, never leaves the host |
 | Request hash, tokens, ids | SHA-256 and 256-bit random values | Enough against known quantum attacks |
-| `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them, and the API only with the `allow_classical` exception |
+| `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them |
+| Host and hub → GitHub's API, to give a push to the gate | **Classical**: X25519MLKEM768 is offered, and GitHub does not take it | The content of a push goes there, so whoever records it could read it one day. The hub only sends and gets tokens, which last an hour |
 | Phone → GitHub's API, to set up a repository | **Classical**: GitHub does not accept X25519MLKEM768 there (checked 2026-12-28) | It carries public keys and tokens that expire in an hour or less, so recording it is of no use later |
 | Identity with OIDC (only if enabled) | Its tokens are usually signed with RSA or ECDSA | **Not post-quantum**, but it only controls who can see requests |
 | TLS certificates | RSA or ECDSA | **Not post-quantum**: public CAs do not issue such certificates yet |

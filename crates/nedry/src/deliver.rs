@@ -18,7 +18,7 @@ type Result<T> = std::result::Result<T, String>;
 /// One start of a workflow takes 65,535 characters in all.
 const ROOM: usize = 64_000;
 /// The request goes there, as base64, next to the answer of the passkey.
-const MAX_REQUEST: usize = 45_000;
+pub const MAX_REQUEST: usize = 45_000;
 /// GitHub takes about 64 KB in each deployment, and these are 64,000 letters.
 const PART: usize = 48_000;
 /// As many as the gate accepts.
@@ -37,12 +37,14 @@ const WORKFLOW: &str = "actions/workflows/nedry.yml";
 pub struct Order {
     pub id: String,
     pub repo: Repo,
+    /// Here and not in the command, which every user of the host can see.
+    pub token: String,
     /// What was signed, in the same base64 as the answer.
     pub request: String,
     pub answer: Assertion,
 }
 
-/// `nedry gate-push API CA`, only for `nedryd`. The token is a credential of the unit.
+/// `nedry gate-push API`, only for `nedryd`, which gives the certificates as a credential of the unit.
 pub fn main(args: &[String]) -> i32 {
     match ordered(args) {
         Ok(()) => 0,
@@ -54,9 +56,9 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 fn ordered(args: &[String]) -> Result<()> {
-    let [api, ca] = args else { return Err("only nedryd uses this".into()) };
+    let [api] = args else { return Err("only nedryd uses this".into()) };
     let secrets = std::env::var_os("CREDENTIALS_DIRECTORY").ok_or("only nedryd uses this")?;
-    let token = std::fs::read_to_string(Path::new(&secrets).join("token")).map_err(|e| format!("token: {e}"))?;
+    let ca = std::fs::read(Path::new(&secrets).join("ca")).map_err(|e| format!("the certificates: {e}"))?;
     let (mut input, mut line, mut pack) = (BufReader::new(std::io::stdin().lock()), String::new(), Vec::new());
     input.by_ref().take(256 * 1024).read_line(&mut line).map_err(|e| e.to_string())?;
     let order: Order = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -64,8 +66,7 @@ fn ordered(args: &[String]) -> Result<()> {
     if u64::try_from(pack.len()).unwrap_or(u64::MAX) > MAX_PACK {
         return Err("the push is too big".into());
     }
-    let ca = std::fs::read(ca).map_err(|e| format!("{ca}: {e}"))?;
-    GitHub::new(api, &ca, token.trim(), &order.repo)?.deliver(&order, &pack)
+    GitHub::new(api, &ca, &order.token, &order.repo)?.deliver(&order, &pack)
 }
 
 struct GitHub {
@@ -168,7 +169,7 @@ impl GitHub {
     fn wait(&self, slot: &mut Option<Connection>, id: &str) -> Result<()> {
         let (start, title) = (Instant::now(), format!("nedry {id}"));
         while start.elapsed() < PATIENCE {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(1));
             // One answer that is lost changes nothing.
             let Ok(said) = self.call(slot, "GET", &format!("/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30"), &Value::Null)
             else {

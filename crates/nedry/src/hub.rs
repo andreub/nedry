@@ -263,6 +263,29 @@ impl Hub {
         self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
     }
 
+    /// Whether the hub can give a token for a push. An older one cannot.
+    pub fn has_github(&self) -> Result<bool> {
+        self.get_now("/api/v1/github").map(|(status, _)| status == 204)
+    }
+
+    /// The token of GitHub for a push that was approved. There is only one, so it is not asked again.
+    pub fn github_token(&self, id: &str) -> std::result::Result<String, String> {
+        let path = format!("/api/v1/requests/{id}/github");
+        // The hub asks GitHub twice.
+        let answer = self
+            .client
+            .connect(Duration::from_secs(30))
+            .and_then(|mut c| self.client.send(&mut c, "POST", &path, b"", MAX_ANSWER));
+        let answer = answer.map_err(|e| format!("the hub did not give the token of GitHub: {e}"))?;
+        let said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+        let text = |field: &str| said.get(field).and_then(|v| v.as_str()).map(str::to_owned);
+        match (answer.status, text("token")) {
+            (200, Some(token)) => Ok(token),
+            (403, _) => Err("the hub does not know that approval: push again".into()),
+            (status, _) => Err(text("why").unwrap_or_else(|| format!("the hub gave no token of GitHub ({status})"))),
+        }
+    }
+
     /// The hosts that the hub has. Nothing if it does not say it, as an older one.
     pub fn hosts(&self) -> Option<Vec<HostReport>> {
         let (status, body) = self.get_now("/api/v1/hosts").ok()?;

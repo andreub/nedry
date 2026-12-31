@@ -54,6 +54,10 @@ pub struct GitHub {
     pub port: u16,
     /// Its public key. A server with another one gets no connection.
     pub host_key: String,
+    /// Where an approved push is given to the gate of its repository.
+    pub api: String,
+    /// The certificates that are good for that address.
+    pub ca: String,
 }
 
 impl Default for GitHub {
@@ -63,6 +67,8 @@ impl Default for GitHub {
             port: 22,
             // From https://api.github.com/meta, 2026-12-29.
             host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
+            api: "https://api.github.com".into(),
+            ca: "/etc/ssl/certs/ca-certificates.crt".into(),
         }
     }
 }

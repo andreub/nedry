@@ -3,15 +3,17 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
+use serde_json::{Value, json};
 
 const READS: &str = "  - id: bot-read
     who: bot
@@ -74,16 +76,10 @@ fn world(options: &str) -> (World, Server) {
     (w, server)
 }
 
-/// Makes the key and registers it at the server, for that repository.
+/// Makes the key and registers it at the server, for that repository. It can only read.
 fn key(w: &World, repo: &str) {
-    make_key(w, repo, &[], "git-upload-pack");
-}
-
-/// Each key only opens one command at the server, so a key that is used for the other thing fails.
-fn make_key(w: &World, repo: &str, options: &[&str], program: &str) {
     let out = Command::new(binary("nedry"))
         .args(["key", "add", "bot", repo])
-        .args(options)
         .arg("--config")
         .arg(w.dir.join("host-a"))
         .output()
@@ -93,7 +89,7 @@ fn make_key(w: &World, repo: &str, options: &[&str], program: &str) {
     let public = said.lines().find_map(|l| l.trim().strip_prefix("Key:")).unwrap().trim().to_owned();
     let at = w.dir.join("github");
     let line = format!(
-        "command=\"case $SSH_ORIGINAL_COMMAND in {program}*) cd {} && exec git-shell -c \\\"$SSH_ORIGINAL_COMMAND\\\";; esac; exit 9\",restrict {public}\n",
+        "command=\"case $SSH_ORIGINAL_COMMAND in git-upload-pack*) cd {} && exec git-shell -c \\\"$SSH_ORIGINAL_COMMAND\\\";; esac; exit 9\",restrict {public}\n",
         at.display()
     );
     let file = at.join("keys");
@@ -263,7 +259,7 @@ fn a_reader_that_stays_open_does_not_stop_the_others() {
 
 #[test]
 #[ignore = "needs systemd"]
-fn the_key_that_can_write_is_another_one_and_is_never_used_to_read() {
+fn the_keys_only_read_and_the_gate_comes_from_the_policy() {
     let (mut w, _server) = world("");
     let dir = w.dir.join("host-a");
     let run = |args: &[&str]| {
@@ -272,29 +268,23 @@ fn the_key_that_can_write_is_another_one_and_is_never_used_to_read() {
         (out.status.success(), String::from_utf8(said).unwrap())
     };
     let (repo, folder) = ("github:example/web", w.dir.join("host-a/keys/bot/github/example"));
-    let (made, said) = run(&["add", "bot", repo, "--write"]);
-    assert!(made && said.contains("nedry/host-a/bot/write") && said.contains("Allow write access"), "{said}");
-    assert!(said.contains("it needs a rule with can: git-push"), "{said}");
-    assert_eq!(std::fs::metadata(folder.join("web.write")).unwrap().permissions().mode() & 0o777, 0o600);
-    fails(&git(&w, "bot", BOT, &["ls-remote", "git@github.com:example/web.git"]), "sudo nedry key add bot github:example/web");
-
+    assert!(!run(&["add", "bot", repo, "--write"]).0);
     let (made, said) = run(&["add", "bot", repo]);
-    assert!(made && said.contains("without write access") && !said.contains("it needs a rule"), "{said}");
-    let public = |what: &str| std::fs::read_to_string(folder.join(format!("web.{what}.pub"))).unwrap();
-    assert_ne!(public("read").split(' ').nth(1), public("write").split(' ').nth(1));
-    assert_eq!(run(&["list"]).1, "bot\tgithub:example/web\tread\nbot\tgithub:example/web\twrite\n");
+    assert!(made && said.contains("nedry/host-a/bot/read") && said.contains("without write access"), "{said}");
+    assert!(!said.contains("it needs a rule"), "{said}");
+    assert!(run(&["add", "bot", "github:example/other"]).1.contains("it needs a rule with can: git-read"));
+    assert_eq!(std::fs::metadata(folder.join("web.read")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(run(&["list"]).1, "bot\tgithub:example/other\tread\nbot\tgithub:example/web\tread\n");
 
-    w.restart_with("host-a", "policy.yaml", |t| {
-        t + "  - id: bot-push\n    who: bot\n    can: git-push\n    repos: [\"github:example/web\"]\n    branches: [\"bot/*\"]\n    approval: required\n    approvers: [admin]\n"
-    });
-    assert!(!run(&["add", "bot", repo, "--write"]).1.contains("it needs a rule"));
+    assert!(!run(&["gate", repo]).0);
+    w.restart_with("host-a", "policy.yaml", |t| t + PUSHES);
     let (made, gate) = run(&["gate", repo]);
     assert!(made && gate.contains("name: nedry") && gate.contains("bot/*") && !gate.contains(NAME), "{gate}");
     assert!(!run(&["gate", "github:example/other"]).0);
 
-    assert!(run(&["remove", "bot", repo, "--write"]).0);
-    assert_eq!(run(&["list"]).1, "bot\tgithub:example/web\tread\n");
-    assert!(!folder.join("web.write.pub").exists() && !run(&["remove", "bot", repo, "--write"]).0);
+    assert!(run(&["remove", "bot", repo]).0);
+    assert_eq!(run(&["list"]).1, "bot\tgithub:example/other\tread\n");
+    assert!(!folder.join("web.read.pub").exists() && !run(&["remove", "bot", repo]).0);
 }
 
 const PUSHES: &str = "  - id: bot-push
@@ -307,16 +297,162 @@ const PUSHES: &str = "  - id: bot-push
     approvers: [admin]
 ";
 
-/// A copy of the repository with one commit more, and both keys.
+/// The API of GitHub, as much as a push needs. It runs the real workflow of the repository, and only that one pushes.
+struct Api {
+    port: u16,
+    ca: String,
+    seen: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+/// The two commands of the workflow, as GitHub would run them.
+fn run_gate(dir: &Path, dispatch: &Value, number: usize) -> bool {
+    let gate =
+        Command::new(binary("nedry")).args(["key", "gate", "github:example/web", "--config"]).arg(dir.join("host-a")).output();
+    let gate = String::from_utf8(gate.unwrap().stdout).unwrap();
+    let steps: Vec<String> = gate
+        .split("run: |\n")
+        .skip(1)
+        .map(|s| {
+            s.lines()
+                .take_while(|l| l.is_empty() || l.starts_with("          "))
+                .map(|l| l.trim_start_matches("          ").to_owned() + "\n")
+                .collect()
+        })
+        .collect();
+    assert_eq!(steps.len(), 2);
+    let settings =
+        gate.lines().find_map(|l| l.trim().strip_prefix("SETTINGS: '")?.strip_suffix('\'')).unwrap().replace("''", "'");
+    let run = dir.join(format!("api/run-{number}"));
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(run.join("event.json"), dispatch.to_string()).unwrap();
+    let remote = format!("export REMOTE={}", dir.join("github/example/web.git").display());
+    let push = steps[1].lines().map(|l| if l.starts_with("export REMOTE=") { &remote } else { l }).collect::<Vec<_>>().join("\n");
+    assert!(push.contains(&remote));
+    let done = [steps[0].as_str(), &push].iter().all(|step| {
+        let out = Command::new("bash")
+            .args(["-e", "-c", step])
+            .env_clear()
+            .env("PATH", format!("{}:{}", dir.join("api/bin").display(), std::env::var("PATH").unwrap()))
+            .envs([("HOME", dir.join("api")), ("GITHUB_EVENT_PATH", run.join("event.json")), ("PARTS", dir.join("api/parts"))])
+            .envs([("REPO", "example/web"), ("MAIN", "main"), ("REF", "refs/heads/main"), ("SETTINGS", &settings)])
+            .current_dir(&run)
+            .output()
+            .unwrap();
+        std::fs::write(run.join("log"), [out.stdout, out.stderr].concat()).unwrap();
+        out.status.success()
+    });
+    sh(&format!("chown -R git {}", dir.join("github/example").display()));
+    done
+}
+
+fn api(dir: &Path) -> Api {
+    let at = dir.join("api");
+    let d = at.display();
+    sh(&format!(
+        "mkdir -p {d}/bin {d}/parts; openssl genrsa -traditional -out {d}/app.pem 2048 2>/dev/null
+         printf '[safe]\\n\\tdirectory = *\\n' > {d}/.gitconfig
+         printf '#!/bin/sh\\nexec cat \"$PARTS/${{2##*/}}\"\\n' > {d}/bin/gh; chmod +x {d}/bin/gh"
+    ));
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let (ca, key) = (cert.cert.pem(), cert.signing_key.serialize_pem());
+    std::fs::write(at.join("ca.pem"), &ca).unwrap();
+    let tls = nedry_http::server_config(ca.as_bytes(), key.as_bytes()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api =
+        Api { port: listener.local_addr().unwrap().port(), ca: at.join("ca.pem").display().to_string(), seen: Arc::default() };
+    let (seen, runs, dir) = (api.seen.clone(), Arc::new(Mutex::new(Vec::<Value>::new())), dir.to_owned());
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            let (tls, seen, runs, dir) = (tls.clone(), seen.clone(), runs.clone(), dir.clone());
+            std::thread::spawn(move || {
+                let mut io = BufReader::new(rustls::StreamOwned::new(rustls::ServerConnection::new(tls).unwrap(), tcp));
+                loop {
+                    let mut head = String::new();
+                    while !head.ends_with("\r\n\r\n") {
+                        if !matches!(io.read_line(&mut head), Ok(1..)) {
+                            return;
+                        }
+                    }
+                    let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).map_or(0, |l| l.parse().unwrap());
+                    let mut body = vec![0; length];
+                    io.read_exact(&mut body).unwrap();
+                    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                    let what = head.lines().next().unwrap().trim_end_matches(" HTTP/1.1").to_owned();
+                    let number = {
+                        let mut seen = seen.lock().unwrap();
+                        seen.push((what.clone(), body.clone()));
+                        seen.len()
+                    };
+                    // The app proves who it is, and everything else goes with the token that it got.
+                    let app = what.starts_with("POST /app/") || what.ends_with("/installation");
+                    let allowed = if app { head.contains("Bearer eyJ") } else { head.contains("Bearer ghs_pretend\r\n") };
+                    let repo = "/repos/example/web";
+                    let parts = dir.join("api/parts");
+                    let (status, said) = match what.split_once(' ').unwrap() {
+                        _ if !allowed || !head.contains("User-Agent: nedry") => (401, json!({ "message": "Bad credentials" })),
+                        ("GET", p) if p == format!("{repo}/installation") => (200, json!({ "id": 5 })),
+                        ("POST", "/app/installations/5/access_tokens") => (201, json!({ "token": "ghs_pretend" })),
+                        ("GET", p) if p == repo => (200, json!({ "default_branch": "main" })),
+                        ("POST", p) if p == format!("{repo}/deployments") => {
+                            std::fs::write(parts.join(number.to_string()), body["payload"]["data"].as_str().unwrap()).unwrap();
+                            (201, json!({ "id": number }))
+                        }
+                        ("DELETE", p) if p.starts_with(&format!("{repo}/deployments/")) => {
+                            std::fs::remove_file(parts.join(p.rsplit('/').next().unwrap())).unwrap();
+                            (204, Value::Null)
+                        }
+                        ("POST", p) if p == format!("{repo}/actions/workflows/nedry.yml/dispatches") => {
+                            let good = run_gate(&dir, &body, number);
+                            runs.lock().unwrap().push(json!({ "display_title": format!("nedry {}", body["inputs"]["id"].as_str().unwrap()),
+                                "status": "completed", "conclusion": if good { "success" } else { "failure" }, "html_url": "https://github.example/run" }));
+                            (204, Value::Null)
+                        }
+                        ("GET", p) if p.starts_with(&format!("{repo}/actions/workflows/nedry.yml/runs?")) => {
+                            (200, json!({ "workflow_runs": *runs.lock().unwrap() }))
+                        }
+                        _ => (404, json!({ "message": "Not Found" })),
+                    };
+                    let text = if said.is_null() { String::new() } else { said.to_string() };
+                    // In pieces, as GitHub sends the long ones.
+                    let answer = if status == 200 {
+                        format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{text}\r\n0\r\n\r\n", text.len())
+                    } else {
+                        format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{text}", text.len())
+                    };
+                    if io.get_mut().write_all(answer.as_bytes()).and_then(|()| io.get_mut().flush()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    api
+}
+
+/// A copy of the repository with one commit more, the key that reads, and a hub with the app.
 fn pushing() -> (World, Server) {
+    let (w, server, _api) = pushing_with_api();
+    (w, server)
+}
+fn pushing_with_api() -> (World, Server, Api) {
     let (mut w, server) = world("");
+    let api = api(&w.dir);
+    let (address, dir) = (format!("https://localhost:{}", api.port), w.dir.display().to_string());
+    let hub = w.dir.join("hub.yaml");
+    let text = std::fs::read_to_string(&hub).unwrap();
+    w.stop_hub();
+    std::fs::write(&hub, format!("{text}github: {{app_id: 7, key: {dir}/api/app.pem, api: \"{address}\", ca: {}}}\n", api.ca))
+        .unwrap();
+    w.start_hub();
+    w.restart_with("host-a", "nedryd.yaml", |t| {
+        t.replace("github: {", &format!("github: {{api: \"{address}\", ca: {}, ", api.ca))
+    });
     w.restart_with("host-a", "policy.yaml", |t| t + PUSHES);
     w.connected();
     key(&w, "github:example/web");
-    make_key(&w, "github:example/web", &["--write"], "git-receive-pack");
     assert!(git(&w, "bot", BOT, &["clone", "-q", "git@github.com:example/web.git"]).status.success());
     commit(&w, "Adds a file", "new");
-    (w, server)
+    (w, server, api)
 }
 fn commit(w: &World, subject: &str, file: &str) -> String {
     std::fs::write(w.home(BOT).join("web").join(file), file).unwrap();
@@ -367,7 +503,7 @@ fn a_push_reaches_the_repository_once_it_is_approved() {
     is("/look/commits/0/subject", "And <b>another</b>".into());
     is("/look/files_total", 2.into());
     is("/look/advances", true.into());
-    // Nothing is there before the answer, not even the key in a unit.
+    // Nothing is there before the answer.
     let units = sh(&format!("systemctl list-units --all --no-legend 'nedry-push-{}*'", asked.id));
     assert_eq!((at(&w, "bot/x"), units), (String::new(), String::new()));
     let page = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
@@ -420,7 +556,7 @@ fn a_push_reaches_the_repository_once_it_is_approved() {
 #[test]
 #[ignore = "needs systemd"]
 fn nothing_is_pushed_without_the_right_approval() {
-    let (w, _server) = pushing();
+    let (mut w, _server) = pushing();
     let refused = |args: &[&str], why: &str| fails(&push(&w, args).output().unwrap(), why);
     refused(&["origin", "HEAD:main"], "the policy does not let bot push to main of github:example/web");
     refused(&["origin", "HEAD:refs/tags/x1"], "the policy does not let bot push to refs/tags/x1 of github:example/web");
@@ -473,7 +609,11 @@ fn nothing_is_pushed_without_the_right_approval() {
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
     let id = asked.id.clone();
     let ended = asked.end();
-    assert!(ended.code != 0 && ended.stderr.contains("the server refused it"), "{}", ended.stderr);
+    assert!(
+        ended.code != 0 && ended.stderr.contains("the gate of the repository did not do it: https://github.example/run"),
+        "{}",
+        ended.stderr
+    );
     w.reaches(&id, "failed");
     assert_eq!(at(&w, "bot/x"), at_main);
 
@@ -500,17 +640,55 @@ fn nothing_is_pushed_without_the_right_approval() {
         assert!(said.contains(why), "{why}: {said}");
     }
 
-    // Without the key that can write, nobody is even asked.
-    std::fs::remove_file(w.dir.join("host-a/keys/bot/github/example/web.write")).unwrap();
-    refused(&["origin", "HEAD:bot/new"], "sudo nedry key add bot github:example/web --write");
-    // And with the key that only reads in its place, the server does not take it.
-    let folder = w.dir.join("host-a/keys/bot/github/example");
-    std::fs::copy(folder.join("web.read"), folder.join("web.write")).unwrap();
-    let asked = self::asked(&w, &["origin", "HEAD:bot/new"]);
+    // Without the app, nobody is even asked.
+    let hub = w.dir.join("hub.yaml");
+    let text = std::fs::read_to_string(&hub).unwrap();
+    w.stop_hub();
+    std::fs::write(&hub, text.lines().filter(|l| !l.starts_with("github:")).collect::<Vec<_>>().join("\n")).unwrap();
+    w.start_hub();
+    w.connected();
+    fails(&push(&w, &["origin", "HEAD:bot/new"]).output().unwrap(), "the hub has no GitHub App");
+}
+
+#[test]
+#[ignore = "needs systemd"]
+fn the_token_is_for_one_approved_push_and_a_big_one_leaves_nothing_behind() {
+    let (w, _server, api) = pushing_with_api();
+    let token = |host: &str, id: &str| w.call(Some(w.token(host)), "POST", &format!("/api/v1/requests/{id}/github"), b"").0;
+    let asks = || api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with("POST /app/")).count();
+
+    // Before the answer, after a no, for a command, for another host, and without being a host.
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    assert_eq!((token("host-a", &asked.id), token("host-b", &asked.id)), (403, 403));
+    assert_eq!(w.call(None, "POST", &format!("/api/v1/requests/{}/github", asked.id), b"").0, 401);
+    w.deny(&asked.id);
+    assert_eq!(token("host-a", &asked.id), 403);
+    assert_ne!(asked.end().code, 0);
+    let command = w.ask("host-a", &["--", "/bin/sleep", "3"]);
+    w.approve(&command.id);
+    assert_eq!(token("host-a", &command.id), 403);
+    assert_eq!((command.end().code, asks()), (0, 0));
+
+    // Too big for the start of the workflow, and it does not compress.
+    let copy = w.home(BOT).join("web/random");
+    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));
+    let new = commit(&w, "Something big", "small");
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let id = asked.id.clone();
     let ended = asked.end();
-    assert!(ended.code != 0 && ended.stderr.contains("rejected"), "{}", ended.stderr);
-    assert_eq!(at(&w, "bot/new"), "");
+    assert_eq!(ended.code, 0, "{}", ended.stderr);
+    assert_eq!(at(&w, "bot/x"), new);
+    assert_eq!((token("host-a", &id), asks()), (403, 1));
+    let seen = api.seen.lock().unwrap().clone();
+    let asked_for =
+        |start: &str| seen.iter().filter(|(what, _)| what.starts_with(start)).map(|(_, body)| body.clone()).collect::<Vec<_>>();
+    let wanted = json!({ "repositories": ["web"], "permissions": { "actions": "write", "deployments": "write" } });
+    assert_eq!(asked_for("POST /app/"), [wanted]);
+    let parts = asked_for("POST /repos/example/web/deployments");
+    assert!(parts.len() > 7 && parts.len() == asked_for("DELETE ").len(), "{}", parts.len());
+    assert_eq!(std::fs::read_dir(w.dir.join("api/parts")).unwrap().count(), 0);
+    assert!(!w.log("host-a").contains("ghs_") && !w.hub_log().contains("ghs_"));
 }
 
 #[test]
@@ -589,7 +767,11 @@ fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
     sh(&format!("git -c safe.directory='*' -C {0} update-ref refs/heads/bot/x main && chown -R git {0}", web.display()));
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
     let ended = asked.end();
-    assert!(ended.code != 0 && ended.stderr.contains("the server refused it"), "{}", ended.stderr);
+    assert!(
+        ended.code != 0 && ended.stderr.contains("the gate of the repository did not do it: https://github.example/run"),
+        "{}",
+        ended.stderr
+    );
     assert_eq!(at(&w, "bot/x"), at(&w, "main"));
 
     assert!(git(&w, "bot", BOT, &["-C", "web", "fetch", "-q"]).status.success());

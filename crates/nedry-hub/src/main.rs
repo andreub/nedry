@@ -3,6 +3,7 @@
 mod archive;
 mod asks;
 mod certificate;
+mod github;
 mod held;
 mod history;
 mod hosts;
@@ -63,6 +64,9 @@ struct Config {
     viewers: Vec<String>,
     #[serde(default)]
     push: Option<push::Config>,
+    /// For pushes to GitHub.
+    #[serde(default)]
+    github: Option<github::Config>,
 }
 
 fn an_hour() -> u64 {
@@ -105,6 +109,8 @@ struct Entry {
     expires_at: u64,
     /// Ids of the passkeys that may answer. Public, and only to offer the right one.
     credentials: Vec<String>,
+    /// Somebody approved it here, and no token of GitHub was given for it. The host checks the approval, not the hub.
+    approved: bool,
     /// For the list.
     summary: list::Summary,
     /// Pages follow it, so they see each change at once.
@@ -114,7 +120,7 @@ struct Entry {
 impl Entry {
     fn new(host: String, bytes: Bytes, expires_at: u64, credentials: Vec<String>, summary: list::Summary) -> Self {
         let status = watch::Sender::new(Status { phase: Phase::Pending, exit: None });
-        Entry { host, bytes, expires_at, credentials, summary, status }
+        Entry { host, bytes, expires_at, credentials, approved: false, summary, status }
     }
     fn phase(&self) -> Phase {
         self.status.borrow().phase
@@ -139,6 +145,7 @@ struct Hub {
     identity: identity::Provider,
     viewers: Vec<String>,
     push: Option<push::Push>,
+    github: Option<Arc<github::App>>,
 }
 
 type From = ConnectInfo<identity::Peer>;
@@ -191,6 +198,7 @@ impl Hub {
         if !sent {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
+        entry.approved = matches!(message, HubMessage::Assertion { .. });
         self.set_from(id, entry, Phase::Answered, None, from);
         StatusCode::OK
     }
@@ -314,6 +322,7 @@ impl Hub {
             }
             // One that comes from the disk does not have them.
             old.credentials = new.credentials;
+            old.approved = false;
             // Keeps the pages that are following it.
             self.set(&id, old, Phase::Pending, None);
             return StatusCode::OK;
@@ -550,6 +559,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         identity: config.identity,
         viewers: config.viewers,
         push,
+        github: config.github.map(github::App::load).transpose()?.map(Arc::new),
     });
     hub.close_old();
     if let Some(data) = &config.data {
@@ -564,6 +574,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/requests/{id}/result", post(result))
         .route("/api/v1/requests/{id}/assertion", post(assertion))
         .route("/api/v1/requests/{id}/deny", post(deny))
+        .route("/api/v1/requests/{id}/github", post(github::token))
+        .route("/api/v1/github", get(github::ready))
         .route("/api/v1/stream", get(stream))
         .route("/api/v1/asks", post(asks::ask))
         .route("/api/v1/asks/{id}", get(asks::asked))

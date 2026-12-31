@@ -12,8 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nedry_core::{AskPush, AskRead, Branch, CliEvent, Commit, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Repo, unb64};
 
-use crate::look::MAX_PACK_BYTES;
-use crate::push::line;
+use crate::deliver::MAX_PACK;
 use crate::{cli, pushes};
 
 pub const USAGE: &str = "\
@@ -25,6 +24,29 @@ Push, make or delete one branch at GitHub, or make one tag, once a person has se
 After nedry git setup, a plain git push does the same, with the reason in $NEDRY_REASON.
 A tag is only for a commit that GitHub has, and nobody moves or deletes one.";
 const REASON: &str = "NEDRY_REASON";
+
+/// What Git allows for one line.
+const MAX_LINE: usize = 65520;
+
+/// One line of the protocol: four hexadecimal digits with its length, and the text. `None` is the end of a list.
+fn line(from: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
+    let bad = || Error::other("the other side does not speak like Git");
+    let mut size = [0u8; 4];
+    from.read_exact(&mut size)?;
+    if !size.iter().all(u8::is_ascii_hexdigit) {
+        return Err(bad());
+    }
+    let size = std::str::from_utf8(&size).ok().and_then(|s| usize::from_str_radix(s, 16).ok()).ok_or_else(bad)?;
+    match size.checked_sub(4) {
+        None if size == 0 => Ok(None),
+        Some(length) if size <= MAX_LINE => {
+            let mut text = vec![0; length];
+            from.read_exact(&mut text)?;
+            Ok(Some(text))
+        }
+        _ => Err(bad()),
+    }
+}
 
 /// `nedry push`: Git with the helper, even if it is not set up.
 pub fn main(args: &[String]) -> i32 {
@@ -155,7 +177,7 @@ pub fn serve(repo: Repo) -> i32 {
         }
         let mut pack = pushes::unnamed(&std::env::temp_dir())?;
         // Git sends no pack if it only deletes, and waits for the answer.
-        let max = if orders.iter().all(|o| o.new.is_none()) { 0 } else { MAX_PACK_BYTES.saturating_add(1) };
+        let max = if orders.iter().all(|o| o.new.is_none()) { 0 } else { MAX_PACK.saturating_add(1) };
         let bytes = std::io::copy(&mut input.by_ref().take(max), &mut pack)?;
         if max > 0 {
             std::io::copy(&mut input, &mut std::io::sink())?;
@@ -225,6 +247,15 @@ fn talk(push: &AskPush, pack: &mut File) -> Result<std::result::Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_is_not_right_is_an_error() {
+        assert_eq!(line(&mut &b"0007abc"[..]).unwrap(), Some(b"abc".to_vec()));
+        assert_eq!((line(&mut &b"0000"[..]).unwrap(), line(&mut &b"0004"[..]).unwrap()), (None, Some(Vec::new())));
+        for bad in ["", "zzzz", "0001", "0003", "+004", "fff5", "ffff", "0009ab"] {
+            assert!(line(&mut bad.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn the_orders_of_git() {

@@ -213,15 +213,15 @@ sudo nedry policy set my-host    # the same, asks, and changes it without a rest
 ```
 
 ```bash
-sudo nedry key add bot github:example/web           # says where to register the key, without write access
-sudo nedry key add bot github:example/web --write   # another key, with write access: only for approved pushes
-nedry git setup                                     # as the user of the requester: git pull and git push work as always
+sudo nedry key add bot github:example/web   # says where to register the key, without write access
+sudo nedry key gate github:example/web      # the workflow for .github/workflows/nedry.yml in the main branch of that repository
+nedry git setup                             # as the user of the requester: git pull and git push work as always
 nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
 nedry push --reason "It is merged" origin --delete bot/login
 nedry push --reason "New version" origin v1.2.0           # a tag, of a commit that GitHub already has
 ```
 
-Protect the main branch at GitHub too. The key that writes can push to any branch that GitHub lets it: which ones is decided by Nedry.
+No host has a key that can write. That workflow does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request. The hub starts it as a GitHub App, which needs `github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}` in `hub.yaml`, and the permissions to write actions and deployments, not contents.
 
 **To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
 

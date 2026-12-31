@@ -209,7 +209,7 @@ fn it_refuses_everything_else_and_says_why() {
     refused("a branch that is not there", p.push("bot/fix", Some(main), Some(new)), Bad::default(), "GitHub refused it");
 
     // The time.
-    refused("old", change(&ok, "expires_at", json!(now() - 1)), Bad::default(), "too old");
+    refused("old", change(&ok, "expires_at", json!(now() - 301)), Bad::default(), "too old");
     refused("for a day", change(&ok, "expires_at", json!(now() + 86_400)), Bad::default(), "lasts too long");
     refused("no end", change(&ok, "expires_at", json!("never")), Bad::default(), "has no end");
 

@@ -19,7 +19,7 @@ use crate::config::{self, Runner};
 use crate::daemon::{Daemon, Out, Question, Reading, Stop, audit, now, state_of};
 use crate::hub::{Answer, Kind};
 use crate::look::{MAX_PACK_BYTES, Tag};
-use crate::{keys, runner};
+use crate::{deliver, keys, runner};
 
 /// Of one requester, waiting or on its way. Each one takes room on the disk.
 const MAX_PUSHES: usize = 2;
@@ -66,14 +66,18 @@ impl Daemon {
         if self.config.runner != Runner::Systemd {
             return Err(missing("pushing needs a host with systemd".into()));
         }
-        let (read_key, write_key) = (keys::read_key(&self.dir, &who.name, &repo), keys::write_key(&self.dir, &who.name, &repo));
-        for (key, option) in [(&read_key, ""), (&write_key, " --write")] {
-            if !key.is_file() {
-                return Err(missing(format!("there is no key for it yet: sudo nedry key add {} {repo}{option}", who.name)));
-            }
+        let read_key = keys::read_key(&self.dir, &who.name, &repo);
+        if !read_key.is_file() {
+            return Err(missing(format!("there is no key for it yet: sudo nedry key add {} {repo}", who.name)));
+        }
+        match self.hub.has_github() {
+            Ok(true) => {}
+            Ok(false) => return Err(missing("the hub has no GitHub App, and a push needs it".into())),
+            Err(e) => return Err(missing(format!("the hub cannot be reached: {e}"))),
         }
         let credentials = self.credentials(&rule.approvers).map_err(refuse)?;
         let (folder, max) = self.packs();
+        let max = max.min(deliver::MAX_PACK);
         if pack_bytes > max {
             return Err(refuse(format!("the push is too big: {} MB at most", max / (1024 * 1024))));
         }
@@ -158,6 +162,9 @@ impl Daemon {
         };
         drop(theirs);
         let pending = PendingPush::new(facts).map_err(refuse)?;
+        if pending.bytes().len() > deliver::MAX_REQUEST {
+            return Err(refuse("the push has too many commits or files to show: do it in smaller ones".into()));
+        }
         let id = pending.push().id.clone();
         let code = push_code(pending.bytes());
         let event = self.event(&id, &code, pending.push().expires_at);
@@ -184,12 +191,12 @@ impl Daemon {
             serde_json::json!({ "id": id, "by": job.by(), "repo": push.repo, "branch": push.branch, "old": push.old, "new": push.new,
                 "pack": push.pack_sha256, "exit": exit, "why": why })
         };
-        // Written before the key that can write is used.
+        // Written before anything goes to GitHub.
         audit("push", &self.config.host, who, detail(None, None));
         cli.send(&CliEvent::Started);
         self.hub.report(&id, "running", None);
         self.tell(&event, EventKind::Running);
-        let sent = runner::push(&nedry, &job, &write_key, &self.config.github);
+        let sent = self.hub.github_token(&id).and_then(|token| runner::push(&nedry, &job, token, &self.config.github));
         let exit = i32::from(sent.is_err());
         audit("push done", &self.config.host, who, detail(Some(exit), sent.as_ref().err().map(String::as_str)));
         self.tell(&event, if exit == 0 { EventKind::Done } else { EventKind::Failed });
