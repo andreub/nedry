@@ -75,7 +75,7 @@ docker build -t nedry-browser -f browser.Dockerfile .
 
 # Real systemd units, with the service files installed. This container is privileged
 docker build -t nedry-systemd -f systemd.Dockerfile .
-./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test update --test git -- --ignored --test-threads 1'
+./dev.sh --systemd sh -c 'cargo build && cargo test -p nedry-e2e --test systemd --test install --test update --test git -- --ignored --test-threads 1 && cargo test -p nedry-keeper -- --ignored'
 
 # The two images of a release, and updating a hub. They use the Docker of this machine, with names of their own
 ./images-test.sh
@@ -284,7 +284,7 @@ The phone shows the repository, the branch, the commits and the files before you
 
 ```
 $ nedry push --reason "Quick fix" origin main
-nedry: main changes only through a pull request: push another branch, with --pr
+ ! [remote rejected] main -> main (main changes only through a pull request: push another branch, with --pr)
 ```
 
 ### Choose the level

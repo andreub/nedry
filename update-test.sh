@@ -22,6 +22,11 @@ printf 'FROM docker:29-cli\nRUN apk add -q --no-cache coreutils flock findutils 
 cat > "$dir/build/nedry-hub" <<'H'
 #!/bin/sh
 v=$(cat /version)
+# The keeper: the same image, started in another way. The one of 1.6.0 falls over.
+if [ "${1:-}" = keeper ]; then
+  echo "$v" > /keeper/runs; [ "$v" != 1.6.0 ] || exit 1
+  trap 'exit 0' TERM; while :; do sleep 0.2; done
+fi
 if [ "${1:-}" = version ]; then [ "$v" = 1.5.0 ] && v=9.9.9; echo "nedry-hub $v"; exit; fi
 echo "$v" >> /data/log
 case $v in
@@ -33,7 +38,7 @@ esac
 trap 'rm -f /data/answers; exit 0' TERM
 while :; do sleep 0.2; done
 H
-for v in 1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0; do
+for v in 1.0.0 1.1.0 1.2.0 1.3.0 1.4.0 1.5.0 1.6.0; do
   printf 'FROM busybox:1.38\nCOPY --chmod=755 nedry-hub /bin/nedry-hub\nRUN echo %s > /version\nENTRYPOINT ["nedry-hub"]\n' "$v" > "$dir/build/Dockerfile"
   docker build -q -t "$name/hub:$v" "$dir/build" > /dev/null
 done
@@ -96,6 +101,23 @@ tool "rm -rf $dir/hub/data.before; /update 1.3.0 & p=\$!; i=0; until [ -d $dir/h
 grep -q 'it was interrupted' "$dir/said" && grep -q '1.1.0 works again' "$dir/said" || bad "it does not say that it was stopped and went back"
 [ "$(cat "$dir/hub/data/answers" 2> /dev/null)" = 1.1.0 ] || bad "stopped in the middle, it did not go back"
 echo "ok stopped in the middle"
+# With the keeper apart, both change together, and both go back. What the keeper has is not touched.
+cat > "$dir/hub/keeper.yaml" <<C
+services:
+  keeper:
+    image: \${NEDRY_HUB_IMAGE:-$name/hub:latest}
+    command: [keeper]
+    restart: unless-stopped
+    network_mode: none
+    volumes: ["$dir/hub/keeper:/keeper"]
+C
+fresh
+tool "cd $dir/hub && mkdir keeper && echo used > keeper/used && echo COMPOSE_FILE=compose.yaml:keeper.yaml >> .env && OTHER=x docker compose up -d 2> /dev/null; sleep 1" > /dev/null
+keeper_is() { [ "$(cat "$dir/hub/keeper/runs")" = "$1" ] && grep -q used "$dir/hub/keeper/used" || bad "the keeper is not $1"; }
+keeper_is 1.0.0
+update 1.6.0 1 1.0.0 '1.0.0 works again'; keeper_is 1.0.0
+update 1.1.0 0 1.1.0 'the hub has Nedry 1.1.0'; keeper_is 1.1.0
+tool "cd $dir/hub && OTHER=x docker compose rm -sf keeper 2> /dev/null; sed -i /COMPOSE_FILE/d .env; rm -r keeper keeper.yaml" > /dev/null
 # A program that fails once, in front of the real one.
 broken() { tool "mkdir -p /usr/local/sbin; printf '#!/bin/sh\n[ \"\$1\" = $2 ] && exit 1\nexec $3 \"\$@\"\n' > /usr/local/sbin/$1; chmod 755 /usr/local/sbin/$1; /update 1.0.0" > "$dir/said" 2>&1; }
 before=$(wc -l < "$dir/hub/data/log")

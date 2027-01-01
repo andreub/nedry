@@ -23,7 +23,7 @@ busy() { say "another update is running. Nothing was changed" >&2; exit 75; }
 echo "$1" | grep -qxE '[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(@sha256:[0-9a-f]{64})?' || no "that is not a version: 1.2.3 or 1.2.3@sha256:..."
 version=${1%%@*}
 
-DIR='' SERVICE=hub DATA=data ENV='' IMAGE=ghcr.io/andreub/nedry-hub SECONDS_TO_WORK=120
+DIR='' SERVICE=hub KEEPER='' DATA=data ENV='' IMAGE=ghcr.io/andreub/nedry-hub SECONDS_TO_WORK=120
 [ -f "$CONF" ] || no "$CONF is missing"
 [ -z "$(find "$CONF" \( ! -user 0 -o -perm -020 -o -perm -002 \))" ] || no "only root may change $CONF"
 . "$CONF"
@@ -59,6 +59,8 @@ case $old in
     ;;
 esac
 env NEDRY_HUB_IMAGE="$new" docker compose config --images | grep -qxF "$new" || no "the image of $SERVICE has to be \${$KEY:-...} in the compose file"
+# Found by itself, so that nobody has to remember it in the settings.
+if [ -z "$KEEPER" ] && docker compose config --services | grep -qx keeper; then KEEPER=keeper; fi
 say "from $old_version to $version"
 # Before anything stops: a hub that cannot be downloaded, or is another version, changes nothing.
 timeout 300 docker pull -q "$new" > /dev/null || docker image inspect "$new" > /dev/null 2>&1 || no "$new cannot be downloaded"
@@ -72,18 +74,21 @@ set_image() {
   { grep -v "^$KEY=" .env || true; echo "$KEY=$1"; } > .env.new
   mv .env.new .env
 }
-start() { docker compose up -d --no-deps --pull never "$SERVICE" 2>&1 | tail -3; }
+# The keeper, if it is apart, has the same image and changes with the hub. Nothing of it is copied nor put back: an older list
+# of the orders that it took would let one of them be used again.
+# shellcheck disable=SC2086 # without a keeper it is no word at all
+start() { docker compose up -d --no-deps --pull never "$SERVICE" $KEEPER 2>&1 | tail -3; }
 stop() { docker compose stop -t 10 "$SERVICE" > /dev/null 2>&1; }
 
 # The whole way, as an approval needs it: this host reaches that hub, by its name, and they understand each other. Several
 # times, and without a restart in between: one that falls over again and again answers now and then.
-steady() { [ "$(docker inspect --format '{{.State.Running}} {{.RestartCount}}' "$(docker compose ps -q "$SERVICE")" 2> /dev/null)" = 'true 0' ]; }
+steady() { [ "$(docker inspect --format '{{.State.Running}} {{.RestartCount}}' "$(docker compose ps -q "$1")" 2> /dev/null)" = 'true 0' ]; }
 works() {
   good=0 left=$SECONDS_TO_WORK
   while [ "$left" -gt 0 ]; do
     sleep 3
     left=$((left - 3))
-    if steady && nedry status 2> /dev/null | grep -qxF "hub: connected, Nedry $1"; then good=$((good + 1)); else good=0; fi
+    if steady "$SERVICE" && { [ -z "$KEEPER" ] || steady "$KEEPER"; } && nedry status 2> /dev/null | grep -qxF "hub: connected, Nedry $1"; then good=$((good + 1)); else good=0; fi
     [ "$good" -lt 3 ] || return 0
   done
   return 1

@@ -30,7 +30,7 @@ jobs:
               ./dev.sh --browser node web/test/site.mjs
           - name: systemd
             image: systemd
-            run: ./dev.sh --systemd sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test systemd --test install --test update --test git --test gate -- --ignored --test-threads 1'
+            run: ./dev.sh --systemd sh -c 'cargo build --locked && cargo test --locked -p nedry-e2e --test systemd --test install --test update --test git -- --ignored --test-threads 1 && cargo test --locked -p nedry-keeper -- --ignored'
           # The images that a release publishes, used as the README says.
           - name: images
             run: ./images-test.sh

@@ -6,7 +6,7 @@ COPY crates crates
 COPY web/dist web/dist
 COPY systemd systemd
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p nedry -p nedry-hub -p nedry-notify -p nedry-testkey && cd target/release && cp nedry nedry-hub nedry-notify pretend-github /usr/local/bin/
+    cargo build --release --locked -p nedry -p nedry-hub -p nedry-keeper -p nedry-notify -p nedry-testkey && cd target/release && cp nedry nedry-hub nedry-keeper nedry-notify pretend-github /usr/local/bin/
 
 FROM debian:trixie-slim AS demo
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates procps busybox >/dev/null && rm -rf /var/lib/apt/lists/* \
@@ -19,7 +19,9 @@ ENV USER=bot
 FROM demo AS git
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd dbus git openssh-client openssh-server jq openssl >/dev/null && rm -rf /var/lib/apt/lists/*
 COPY demo/github.sh /usr/local/bin/
-COPY --from=build /usr/local/bin/pretend-github /usr/local/bin/
+COPY --from=build /usr/local/bin/pretend-github /usr/local/bin/nedry-keeper /usr/local/bin/
+# The user of the keeper: `ssh` needs its name.
+RUN useradd --system --uid 65533 --no-create-home --shell /usr/sbin/nologin keeper
 CMD ["/lib/systemd/systemd"]
 
 FROM demo

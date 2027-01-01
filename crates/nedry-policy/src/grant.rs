@@ -47,6 +47,13 @@ pub fn with_access(text: &str, who: &str, repo: &Repo, approvers: &[&str]) -> Re
 /// The rules after the last one of the list, each in one line: JSON is YAML too.
 fn inserted(text: &str, rules: &[serde_json::Value]) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
+    // A policy that has no rule yet, such as the one of a host that refuses everything.
+    if let Some((at, rest)) = lines.iter().enumerate().find_map(|(at, l)| Some((at, without_rules(l)?))) {
+        let mut out: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        let added = [format!("rules:{rest}")].into_iter().chain(rules.iter().map(|rule| format!("  - {rule}")));
+        out.splice(at..=at, added);
+        return Some(out.join("\n") + "\n");
+    }
     let start = lines.iter().position(|l| l.strip_prefix("rules:").is_some_and(blank))?.checked_add(1)?;
     let inside = |line: &&&str| blank(line) || line.starts_with([' ', '-']);
     let length = lines.iter().skip(start).take_while(inside).count();
@@ -58,6 +65,11 @@ fn inserted(text: &str, rules: &[serde_json::Value]) -> Option<String> {
     out.extend(rules.iter().map(|rule| format!("{indent}- {rule}")));
     out.extend(lines.get(end..)?.iter().map(|l| (*l).to_owned()));
     Some(out.join("\n") + "\n")
+}
+
+/// What comes after `rules: []`, if that is the line.
+fn without_rules(line: &str) -> Option<&str> {
+    line.strip_prefix("rules:")?.trim_start().strip_prefix("[]").filter(|rest| blank(rest))
 }
 
 /// Nothing, or only a comment.
@@ -103,6 +115,17 @@ mod tests {
             for (branch, may) in [("bot/fix", true), ("main", false), ("other/fix", false)] {
                 assert_eq!(new.push("bot", &web(), &branch.to_owned().try_into().unwrap()).is_some(), may, "{branch}");
             }
+        }
+    }
+
+    #[test]
+    fn a_policy_without_any_rule_gets_its_first_ones() {
+        for rules in ["rules: []", "rules:  [] # nothing yet"] {
+            let text = format!("version: 1\n{rules}\nrequesters:\n  bot:\n    user: bot\n");
+            let new = with_access(&text, "bot", &web(), &["admin"]).unwrap();
+            let policy = Policy::parse(&new).unwrap();
+            assert_eq!((policy.rules.len(), policy.pushes_to("bot", &web())), (2, true), "{new}");
+            assert_eq!(new.contains("# nothing yet"), rules.contains('#'));
         }
     }
 

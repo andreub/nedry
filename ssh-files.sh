@@ -9,8 +9,11 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends binutils-multiarch > /dev/null
 mkdir -p "$all" "$out/usr/bin" "$out/usr/lib/$lib" "$out/usr/share/doc" "$out/etc" "$out/run/nedry-keeper"
 cd /tmp
-# Every package that it needs, and not only the ones that this image does not have.
-apt-get download -qq $(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "openssh-client:$arch" | grep "^[a-z].*:$arch$" | sort -u)
+# It and every library that it may need, for that architecture. Which ones it does need is below.
+packages=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "openssh-client:$arch" \
+  | sed -n 's/^\(z\{0,1\}lib[^ :]*\)\(:.*\)\{0,1\}$/\1/p' | grep -v -e '-common$' | sort -u | sed "s/$/:$arch/")
+# shellcheck disable=SC2086 # one word for each package
+apt-get download -qq "openssh-client:$arch" $packages
 for deb in ./*.deb; do dpkg-deb -x "$deb" "$all"; done
 # The libraries of the base image: they have to be its own.
 base='libc.so.6 libm.so.6 libresolv.so.2 ld-linux-aarch64.so.1 ld-linux-x86-64.so.2'

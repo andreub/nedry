@@ -1,7 +1,7 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
-#   demo/demo.sh tour 0.7       what is new in 0.7: git pull without asking, git push with your approval
+#   demo/demo.sh tour 0.7       what is new in 0.7: agents use GitHub, and each push waits for you
 #   demo/demo.sh tour 0.6       what is new in 0.6: Nedry asks for its own updates
 #   demo/demo.sh tour 0.5       what is new in 0.5: the new pages, and a history that stays
 #   demo/demo.sh tour 0.4       what is new in 0.4: ask on one host for another, updates that go back
@@ -64,6 +64,18 @@ ready() {
   done
 }
 
+# With more options of docker, if something else has to be in it.
+run_hub() {
+  docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --memory 64m -v nedry-demo-config:/config:ro \
+    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/config/hub.yaml "$@" nedry-demo nedry-hub >/dev/null
+  tries=0
+  until docker logs nedry-demo-hub 2>&1 | grep -q ready; do
+    tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
+    sleep 0.5
+  done
+}
+
 start() {
   say "1/4  Building and starting"
   docker build -q -t nedry-demo -f demo/Dockerfile . >/dev/null
@@ -98,14 +110,7 @@ start() {
   }')
   printf 'listen: 0.0.0.0:443\ncertificate: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\ndata: /data\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {}\n' "$viewers" |
     docker run --rm -i -v nedry-demo-config:/config -v nedry-demo-data:/data nedry-demo sh -c 'cat > /config/hub.yaml && chmod 444 /config/hub.yaml && chown 65532 /data'
-  docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
-    --security-opt no-new-privileges --memory 64m -v nedry-demo-config:/config:ro \
-    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/config/hub.yaml nedry-demo nedry-hub >/dev/null
-  tries=0
-  until docker logs nedry-demo-hub 2>&1 | grep -q ready; do
-    tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
-    sleep 0.5
-  done
+  run_hub
   # The page that each host writes for itself, on another port. Nobody can list the folder.
   docker run -d --name nedry-demo-view --network container:nedry-demo-ts --user 65534 --read-only --cap-drop ALL \
     --security-opt no-new-privileges --memory 32m -v nedry-demo-view:/view:ro nedry-demo busybox httpd -f -p 127.0.0.1:8081 -h /view >/dev/null
@@ -207,7 +212,7 @@ case "${1:-}" in
   down)
     docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock logout 2>/dev/null || true
     docker ps -aq --filter name=^nedry-demo- | xargs docker rm -f >/dev/null 2>&1 || true
-    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data nedry-demo-view >/dev/null 2>&1 || true
+    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data nedry-demo-view nedry-demo-keeper nedry-demo-keeper-sock >/dev/null 2>&1 || true
     docker network rm nedry-demo >/dev/null 2>&1 || true
     docker image rm nedry-demo nedry-demo-git >/dev/null 2>&1 || true
     echo "Removed from this machine. Two things are left for you:"
