@@ -31,7 +31,8 @@ docker run --rm -v "$out:/x:ro" debian:trixie-slim sh -c '/x/nedry version && ls
 for said in "$version" policy.yaml; do grep -qF "$said" "$out/said" || bad "$said is not in the image of the host"; done
 # The keeper of the example, apart: it starts with those limits, and the hub, another user, can reach it and not its files.
 keeper=nedry-keeper-test-$$
-trap 'docker rm -f "$keeper" > /dev/null 2>&1; docker volume rm "$keeper" > /dev/null 2>&1; true' EXIT
+gone() { docker rm -f "$keeper" > /dev/null 2>&1 || true; docker volume rm "$keeper" > /dev/null 2>&1 || true; }
+trap gone EXIT
 docker run -d --name "$keeper" --read-only --cap-drop ALL --security-opt no-new-privileges --memory 64m --user 65533:65533 \
   --tmpfs /data:uid=65533,mode=700 -v "$keeper:/run/nedry-keeper" --entrypoint /usr/local/bin/nedry-keeper nedry-hub-test > /dev/null
 reach="docker run --rm --user 65532 -v $keeper:/k:ro debian:trixie-slim test -w /k/socket"
@@ -52,6 +53,7 @@ grep -qx 'keeper: {level: apart}' hub.yaml; grep -qx 'COMPOSE_FILE=compose.yaml:
 if printf '2\n' | ./github-setup; then exit 1; fi # twice
 T
 docker compose --project-directory examples/hub -f examples/hub/compose.yaml -f examples/hub/compose.keeper.yaml config -q || bad "the compose files together"
+gone # it uses the image
 docker rmi "nedry-host-test" "nedry-hub-test" > /dev/null
 rm -rf "$out"
 echo "images: all good"
