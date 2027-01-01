@@ -33,7 +33,7 @@ function ended(item) {
   const kind = kindOf(item), to = kind === 'update' && update(item.command, item.more_steps);
   const words = item.policy ? [T.newPolicy] : to ? [`${heading(item)}: ${to.to}`] : item.push?.[2] ? [T.deletes] : item.reason ? safe(item.reason) : item.push ? [pushes(item.push)] : item.access ? [heading(item)] : [command(item.command)];
   return el('a', { class: `item old k-${kind} ${TONE[item.phase] ?? 'off'}`, href: `/r/${item.id}` }, dot(item.phase, T.short[item.phase]), tag(kind), when(item.created_at),
-    el('div', { class: 'clamp' }, ...words), small(...(item.policy ? safe(item.host) : [...asker(item.requester, item.host), ' → ', ...(item.access ? safe(item.access[0].replace(/^github:/, '')) : item.push ? repository(...item.push) : target(item.run_as, item.host))])));
+    el('div', { class: 'clamp' }, ...words), small(...(item.policy ? safe(item.host) : [...asker(item.requester, item.host), ' → ', ...(item.access ? safe(item.access.replace(/^github:/, '')) : item.push ? repository(...item.push) : target(item.run_as, item.host))])));
 }
 
 /** A host or a passkey that came in or left. */

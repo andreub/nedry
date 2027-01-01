@@ -28,7 +28,7 @@ const MARK: &str = "\n  managed-by: nedry\n";
 const STUB: &str = "\
 ---
 name: nedry
-description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files. Use it also before any git clone, pull or push to GitHub, and to open a pull request or create a repository, because Nedry may have the only keys.
+description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files. Use it also before any git clone, pull or push to GitHub, and to open a pull request or get access to a repository, because Nedry may have the only keys.
 metadata:
   managed-by: nedry
   version: \"2\"
@@ -366,9 +366,13 @@ mod tests {
         let value = description.trim_start_matches("description: ");
         assert!(value.len() < 1024 && !value.contains(": ") && !value.contains(" #"));
         let text = guide(true);
-        for what in
-            ["nedry git setup", "nedry push --reason", "nedry access --reason", "nedry access --new", "Never the main branch"]
-        {
+        for what in [
+            "nedry git setup",
+            "nedry push --reason",
+            "nedry access --reason",
+            "Nedry cannot create one",
+            "Never the main branch",
+        ] {
             assert!(text.contains(what), "{what}");
         }
     }

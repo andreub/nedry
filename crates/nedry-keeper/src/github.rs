@@ -110,19 +110,13 @@ pub fn pull_request(api: &impl Calls, push: &Push, main: &str) -> Result<String>
     Ok(plain(text(&made, "html_url")))
 }
 
-/// Sets a repository up for what was approved: it creates it if that was asked, and adds the keeper's key and, the last one, the
-/// key that reads. `late` says if the host stopped waiting: then nothing new is added. If something fails, the keys that were
+/// Sets a repository up for what was approved: it adds the keeper's key and, the last one, the key that reads. `late` says if the host stopped waiting: then nothing new is added. If something fails, the keys that were
 /// added are removed.
 pub fn give(api: &impl Calls, access: &Access, write_key: &str, late: &dyn Fn() -> bool) -> Result<()> {
     let repo = &access.repo;
     let still = || if late() { Err("GitHub was too slow, and the host does not wait any more".to_owned()) } else { Ok(()) };
-    if access.create {
-        still()?;
-        create(api, repo)?;
-    }
-    let made = if access.create { "the repository was created, but " } else { "" };
     let permissions = json!({ "administration": "write", "metadata": "read" });
-    let key = token_for(api, repo, &permissions).map_err(|e| format!("{made}{e}"))?;
+    let key = token_for(api, repo, &permissions)?;
     let mut added = Vec::new();
     let done = set_up(api, &key, access, write_key, &still, &mut added);
     done.map_err(|e| {
@@ -141,24 +135,8 @@ pub fn give(api: &impl Calls, access: &Access, write_key: &str, late: &dyn Fn() 
         } else {
             format!("; remove these keys at GitHub, if they are there: {}", stay.join(", "))
         };
-        format!("{made}{e}{stay}")
+        format!("{e}{stay}")
     })
-}
-
-fn create(api: &impl Calls, repo: &Repo) -> Result<()> {
-    let found = installation(api, &format!("/users/{}/installation", repo.owner()))?;
-    let maker = token(api, &found, &json!({ "permissions": { "administration": "write" } }))?;
-    let organization = found.get("account").is_some_and(|a| text(a, "type") == "Organization");
-    let path = if organization { format!("/orgs/{}/repos", repo.owner()) } else { "/user/repos".into() };
-    // With a first commit, so that it has a main branch and the first push is not to it.
-    let body = json!({ "name": repo.name(), "private": true, "auto_init": true });
-    let answer = api
-        .call(As::Token(&maker), "POST", &path, &body)
-        .map_err(|e| format!("it is not known if the repository was created ({e}): look at GitHub before you ask again"))?;
-    if answer.0 == 422 && why(&answer.1).contains("already exists") {
-        return Err("there is a repository with that name already: ask for it without --new".into());
-    }
-    good(answer, "the new repository").map(|_| ())
 }
 
 fn set_up<'a>(
@@ -176,9 +154,6 @@ fn set_up<'a>(
         return Err("that repository is archived".into());
     }
     let private = said.get("private").and_then(Value::as_bool).ok_or("GitHub answered something else")?;
-    if access.create && !private {
-        return Err("the new repository is not private".into());
-    }
     still()?;
     // A workflow that does not say what it needs can only read: one that runs the code of a branch cannot change the main one.
     let only_read = json!({ "default_workflow_permissions": "read", "can_approve_pull_request_reviews": false });
@@ -281,21 +256,8 @@ pub(crate) mod tests {
             let repo = parts.get(1..3).map(|p| p.join("/")).unwrap_or_default();
             let known = self.repos.borrow().iter().find(|(n, _)| *n == repo).cloned();
             let answer = match (method, parts.as_slice()) {
-                ("GET", ["users", "example", "installation"]) => (200, json!({ "id": 5, "account": { "type": "User" } })),
                 ("GET", ["repos", _, _, "installation"]) if known.is_some() => (200, json!({ "id": 5 })),
                 ("POST", ["app", "installations", "5", "access_tokens"]) => (201, json!({ "token": "t" })),
-                ("POST", ["user", "repos"]) => {
-                    let name = format!("example/{}", body["name"].as_str().unwrap());
-                    if self.repos.borrow().iter().any(|(n, _)| *n == name) {
-                        {
-                            let details = json!([{ "field": "name", "message": "name already exists on this account" }]);
-                            (422, json!({ "message": "Repository creation failed.", "errors": details }))
-                        }
-                    } else {
-                        self.repos.borrow_mut().push((name, body["private"] == true));
-                        (201, json!({}))
-                    }
-                }
                 ("GET", ["repos", _, _]) => {
                     let (name, private) = known.unwrap();
                     (
@@ -329,11 +291,13 @@ pub(crate) mod tests {
         }
     }
 
-    pub fn access(create: bool) -> Access {
-        serde_json::from_value(json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
-            "repo": "github:example/web", "create": create, "branches": ["bot/*"], "reason": "", "key_title": "nedry/host-a/bot/read",
+    pub fn access() -> Access {
+        serde_json::from_value(
+            json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
+            "repo": "github:example/web", "branches": ["bot/*"], "reason": "", "key_title": "nedry/host-a/bot/read",
             "read_key": "ssh-ed25519 READ nedry/host-a/bot/read", "view": "", "replaces": "", "policy_sha256": "",
-            "created_at": 1000, "expires_at": 1600 }))
+            "created_at": 1000, "expires_at": 1600 }),
+        )
         .unwrap()
     }
 
@@ -350,7 +314,7 @@ pub(crate) mod tests {
     fn access_adds_two_keys_and_only_one_can_write() {
         for private in [true, false] {
             let api = with(private);
-            give(&api, &access(false), WRITE, &|| false).unwrap();
+            give(&api, &access(), WRITE, &|| false).unwrap();
             let all = [("nedry/keeper/write".to_owned(), false), ("nedry/host-a/bot/read".to_owned(), true)];
             assert_eq!(titles(&api), all);
             // Only a public one can have its main branch kept by GitHub.
@@ -362,32 +326,26 @@ pub(crate) mod tests {
                 assert!(body["permissions"].get("contents").is_none());
             }
             // Asking again changes nothing.
-            give(&api, &access(false), WRITE, &|| false).unwrap();
+            give(&api, &access(), WRITE, &|| false).unwrap();
             assert_eq!(titles(&api), all);
         }
     }
 
     #[test]
-    fn a_new_repository_is_private_and_never_one_that_was_there() {
-        let api = Fake::default();
-        give(&api, &access(true), WRITE, &|| false).unwrap();
-        assert_eq!((api.repos.borrow()[0].1, titles(&api).len()), (true, 2));
-        let old = with(true);
-        assert!(give(&old, &access(true), WRITE, &|| false).unwrap_err().contains("without --new"));
-        assert!(titles(&old).is_empty());
-        let other = Fake { breaks: vec![("POST /user/repos", 422)], ..Fake::default() };
-        let said = give(&other, &access(true), WRITE, &|| false).unwrap_err();
-        assert!(said.contains("GitHub answered 422") && !said.contains("--new"), "{said}");
-        let full = good((403, json!({ "message": "Rate Limit Exceeded", "wait": 61 })), "the new repository").unwrap_err();
-        assert_eq!(full, "the new repository: GitHub answered 403 Rate Limit Exceeded. Ask again in 2 minutes");
-        let lost = Fake { breaks: vec![("POST /user/repos", 0)], ..Fake::default() };
-        assert!(give(&lost, &access(true), WRITE, &|| false).unwrap_err().contains("not known"));
+    fn a_refusal_says_why() {
+        let said = json!({ "message": "Validation Failed", "errors": [{ "message": "key is already in use" }, { "code": "x" }] });
+        assert_eq!(
+            good((422, said), "a key").unwrap_err(),
+            "a key: GitHub answered 422 Validation Failed: key is already in use"
+        );
+        let full = good((403, json!({ "message": "Rate Limit Exceeded", "wait": 61 })), "a key").unwrap_err();
+        assert_eq!(full, "a key: GitHub answered 403 Rate Limit Exceeded. Ask again in 2 minutes");
     }
 
     #[test]
     fn a_rule_that_was_there_says_what_was_approved() {
         let api = Fake { ruled: true, ..with(false) };
-        give(&api, &access(false), WRITE, &|| false).unwrap();
+        give(&api, &access(), WRITE, &|| false).unwrap();
         let seen = api.seen.borrow();
         let wrote: Vec<_> = seen.iter().filter(|(w, _)| !w.starts_with("GET") && w.contains("/rulesets")).collect();
         assert_eq!((wrote.len(), wrote[0].0.as_str()), (1, "PUT /repos/example/web/rulesets/7"));
@@ -400,7 +358,7 @@ pub(crate) mod tests {
             [("PUT /repos", 403), ("POST /repos/example/web/keys", 0), ("POST /repos/example/web/rulesets", 500)]
         {
             let api = Fake { breaks: vec![(call, status)], ..with(false) };
-            let said = give(&api, &access(false), WRITE, &|| false).unwrap_err();
+            let said = give(&api, &access(), WRITE, &|| false).unwrap_err();
             assert!(!said.contains('\u{1b}') && titles(&api).is_empty(), "{call}: {said}");
         }
         // The host stopped waiting after both keys were there.
@@ -409,12 +367,12 @@ pub(crate) mod tests {
             asked.set(asked.get() + 1);
             asked.get() > 3
         };
-        assert!(give(&api, &access(false), WRITE, &late).unwrap_err().contains("too slow"));
+        assert!(give(&api, &access(), WRITE, &late).unwrap_err().contains("too slow"));
         assert!(titles(&api).is_empty());
         // And what could not be removed is said.
         let stuck = Fake { breaks: vec![("DELETE", 500)], ..with(true) };
         asked.set(0);
-        let said = give(&stuck, &access(false), WRITE, &late).unwrap_err();
+        let said = give(&stuck, &access(), WRITE, &late).unwrap_err();
         let both = "remove these keys at GitHub, if they are there: nedry/keeper/write, nedry/host-a/bot/read";
         assert!(said.contains(both), "{said}");
     }
@@ -437,7 +395,7 @@ pub(crate) mod tests {
             }
         }
         let api = Gone(with(true), std::cell::Cell::new(false));
-        let said = give(&api, &access(false), WRITE, &|| false).unwrap_err();
+        let said = give(&api, &access(), WRITE, &|| false).unwrap_err();
         assert!(said.contains("if they are there: nedry/keeper/write"), "{said}");
         assert_eq!(titles(&api.0), [("nedry/keeper/write".to_owned(), false)]);
     }

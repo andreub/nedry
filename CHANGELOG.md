@@ -2,7 +2,7 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
-## 0.7.0 (not published yet)
+## 0.7.0 (2027-01-01)
 
 ### New
 
@@ -11,7 +11,7 @@ Git and GitHub for agents that have no credential that writes. It is an **option
 - **Clone and pull without asking**, only the repositories in the policy. Each requester has its own key for each one, and that key can only read.
 - **`git push` with your approval**: the phone shows the repository, the branch, the commits and the files, as the host saw them. A push that does not only add commits, or that changes the workflows of GitHub, is red and has to be held. Never to `main`.
 - **Open the pull request too**, with `nedry push --pr`. Merging it is still yours.
-- **Ask for a repository, or for a new one**, with `nedry access`: one approval makes the keys and the rules. New ones are always private.
+- **Ask for a repository** with `nedry access`: one approval makes the keys and the rules.
 - **Delete a branch, or make a tag**, in the same way. Nobody moves or deletes a tag.
 - **The keeper**, the only part that can write to GitHub. It needs the signature of the host and the one of your passkey. You choose where it runs, inside the hub or in a container of its own, and `examples/hub/github-setup` says the risk of each.
 

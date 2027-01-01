@@ -391,7 +391,7 @@ Nedry works whole without it: commands as root, scripts, other hosts and updates
 **Decided on 2027-01-01. It replaces the gate of each repository and the page that gives access, which were written but not published.** What it has to give:
 
 1. A requester always reads, and writes only after an approval, in the repositories of its policy. `main` changes only through a pull request.
-2. A requester can ask for a new repository, and for access to one that exists. The approver only approves; nothing is done by hand at GitHub, and there is no second page.
+2. A requester asks for access to a repository, and the approver only approves: nobody makes keys by hand, and there is no second page.
 3. A host that was broken into cannot write to any repository without an approval, and never to `main`. It has no credential that could.
 4. The same for private and public repositories, also where the plan of the account has no protected branches for private ones.
 5. Later, a policy can let some requesters write without asking each time. What decides that cannot be on their host.
@@ -414,7 +414,7 @@ There is no silent default: without `keeper` in `hub.yaml` nobody can write to G
 |---|---|---|
 | Read key, one for each requester and repository | the host | read that repository |
 | Write key, one for each repository | the keeper | write to that repository |
-| GitHub App | the keeper | create a repository, add and remove keys, open pull requests |
+| GitHub App | the keeper | add and remove keys, open pull requests |
 
 **Whom it believes.** Every order needs two signatures over the same bytes:
 
@@ -427,7 +427,7 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 
 **How it pushes.** Over SSH, because GitHub has a post-quantum key exchange there and not over HTTPS. It speaks Git's own protocol with one command for one branch, and names the old commit: if somebody moved the branch in between, GitHub refuses. It never opens the pack. A push made with such a key starts the workflows of the repository as the push of a person does.
 
-**Giving access.** The host makes the read key and the new rules, and signs the request: the repository, the branches, the public key, and if the repository has to be created. After the approval the keeper creates it if needed (always private), adds the read key and its own write key, and only then the host adds the rules. If a step fails, the keeper removes the keys that it added, and says what it could not remove.
+**Giving access.** The host makes the read key and the new rules, and signs the request: the repository, the branches and the public key. After the approval the keeper adds the read key and its own write key, and only then the host adds the rules. If a step fails, the keeper removes the keys that it added, and says what it could not remove.
 
 **What is left:**
 
@@ -448,7 +448,9 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 - *Write* (edit, comment, review, close and open again), with an approval, or with an automatic rule later.
 - *Merge* changes the main branch, so no automatic rule can allow it.
 
-**Not tried yet** with the real GitHub: the App, creating a repository with it, and a real passkey.
+**Tried with the real GitHub** (2027-01-01, a private repository of a personal account, a phone): the App, access, clone, a push with its pull request, and deleting the branch. The read key of the host could not push to `main`.
+
+**Creating a repository (later).** With the token of the installation, GitHub answers `403 Rate Limit Exceeded` to `POST /user/repos` in a personal account, with most of the limit left, although its documentation allows it. It needs a token of the App that acts for the owner, which the owner allows once and the keeper renews. Until then the owner creates it at GitHub and chooses it in the page of the App.
 
 ### How a push works
 

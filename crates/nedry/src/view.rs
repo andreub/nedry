@@ -173,17 +173,13 @@ fn access_page(a: &Access, code: &str) -> String {
     row(&mut html, "Code / Código", &text(code, ""));
     row(&mut html, "Requester / Solicitante", &who(&a.requester));
     row(&mut html, "Repository / Repositorio", &format!("<b>{}</b>", text(&a.repo.to_string(), "")));
-    let new = if a.create { "<b>yes, private / sí, privado</b>" } else { "no / no" };
-    row(&mut html, "It is created / Se crea", new);
     row(&mut html, "May read it / Puede leerlo", "always / siempre");
-    if !a.create {
-        row(
-            &mut html,
-            "Changes its settings / Cambia sus ajustes",
-            "workflows only read by default; if it is public, its main branch only takes pull requests / \
+    row(
+        &mut html,
+        "Changes its settings / Cambia sus ajustes",
+        "workflows only read by default; if it is public, its main branch only takes pull requests / \
              los workflows solo leen por defecto; si es público, su rama principal solo admite pull requests",
-        );
-    }
+    );
     row(&mut html, "May ask to push to / Puede pedir subir a", &text(&a.branches.join(", "), ""));
     row(
         &mut html,

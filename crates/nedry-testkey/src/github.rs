@@ -157,27 +157,6 @@ impl Places {
                 return (201, json!({ "id": 7, "slug": "nedry-x", "pem": pem, "client_secret": "no" }));
             }
             ("POST", "/app/installations/5/access_tokens") => return (201, json!({ "token": "ghs_pretend" })),
-            ("GET", "/users/example/installation") => return (200, json!({ "id": 5, "account": { "type": "User" } })),
-            ("POST", "/user/repos") => {
-                let name = body["name"].as_str().unwrap();
-                // It goes to a shell below, and to a path.
-                if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                    || name.starts_with(['.', '-'])
-                    || name.is_empty()
-                {
-                    return no(422, "name is invalid");
-                }
-                let there = self.repo(name);
-                if there.exists() {
-                    return no(422, "name already exists on this account");
-                }
-                sh(&format!(
-                    "set -e; t=$(mktemp -d); git init -q --bare -b main {0}; git init -q -b main $t; cd $t; echo '# {name}' > README.md; git add .
-                     git -c user.name=x -c user.email=x@example.com commit -qm 'Initial commit'; git push -q {0} main; rm -r $t; chown -R git {0}",
-                    there.display()
-                ));
-                return (201, json!({}));
-            }
             _ => {}
         }
         let Some(rest) = path.strip_prefix("/repos/example/") else { return no(404, "Not Found") };

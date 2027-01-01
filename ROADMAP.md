@@ -52,23 +52,24 @@ GitHub and its registry do not accept post-quantum TLS. What goes over it is pub
 
 On the servers of the owner since 2026-12-31. What is still to be seen there: the next version arriving without anybody asking for it.
 
-## Next: 0.7.0, Git
+## Done: 0.7.0, Git
 
-The daily work with Git and GitHub, without credentials that write in the hands of the requesters (phase 4). Written, in [#47](https://github.com/andreub/nedry/pull/47); it needs a trial with the real GitHub and a phone:
+The daily work with Git and GitHub, without credentials that write in the hands of the requesters (phase 4). Tried with the real GitHub and a phone ([#47](https://github.com/andreub/nedry/pull/47)):
 
 1. **An optional module**, off by default in the hub and in each host.
 2. **Read without asking**, only the repositories in the policy.
 3. **Push with approval**, with the commits on the page, to the allowed branches and never to `main`. Deleting branches, new tags and opening a pull request go the same way.
-4. **Access to a repository, or a new one, with one approval.** Nobody makes keys by hand.
+4. **Access to a repository, with one approval.** Nobody makes keys by hand.
 5. **Levels**: the keeper, which has the credentials, inside the hub (1) or on its own (2).
 
 How it works and what it protects from: [the design](docs/design.md#writing-to-github-the-keeper).
 
-**Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
+**Done when** a requester reads a private repository, pushes a branch and opens its pull request, each write after an approval, and it has no other way to do it.
 
 ## After it
 
 - **0.8.0, the rest of the pull requests**: read them, their checks and their logs without asking; comment, review, edit and close with approval. Merging always asks a person.
+- **Create a repository** with one approval, also in a personal account, where the App has to act for its owner.
 - **Level 3**: the credentials in a private control repository, so that breaking into the servers is not enough.
 - **Automatic rules**: some agents push to some branches without asking each time, after you sign that rule once. Never `main`.
 
@@ -110,9 +111,10 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [ ] The first `git pull` of a real private repository, on a real host
 - [x] `git-push`, with the commits on the page
 - [x] New tags, and deleting a branch
-- [ ] The first approved push to a real repository
+- [x] The first approved push to a real repository
 - [x] The keeper, the only part that can write
-- [x] Access to a repository, or a new one, with one approval
+- [x] Access to a repository, with one approval
+- [ ] Create a repository. In a personal account GitHub refuses it to an App that acts for itself (tried 2027-01-01, `403`): it needs one that acts for its owner
 - [x] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked

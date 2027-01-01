@@ -229,7 +229,7 @@ pub(crate) mod tests {
 
     pub fn access_for(w: &World, created: u64) -> Order {
         let what = json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
-            "repo": "github:example/web", "create": false, "branches": ["bot/*"], "reason": "", "key_title": "t",
+            "repo": "github:example/web", "branches": ["bot/*"], "reason": "", "key_title": "t",
             "read_key": "ssh-ed25519 READ t", "view": "", "replaces": "", "policy_sha256": "", "created_at": created,
             "expires_at": created.saturating_add(600) });
         let bytes = serde_json::to_vec(&what).unwrap();

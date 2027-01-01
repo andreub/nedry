@@ -63,7 +63,7 @@ keeper() {
   docker rm -f nedry-demo-hub >/dev/null
   run_hub -v nedry-demo-keeper-sock:/run/nedry-keeper:ro
   connected
-  docker exec -u bot -w /home/bot -e HOME=/home/bot nedry-demo-host-git sh -c 'mkdir -p web notes; git config --global user.name Bot; git config --global user.email bot@example.com'
+  docker exec -u bot -w /home/bot -e HOME=/home/bot nedry-demo-host-git sh -c 'mkdir -p web; git config --global user.name Bot; git config --global user.email bot@example.com'
 }
 
 start
@@ -75,7 +75,7 @@ say "One more host, with a pretend GitHub inside: nothing leaves this machine"
 git_host
 keeper
 
-step "1/8  The module is on, and the keeper believes one host"
+step "1/7  The module is on, and the keeper believes one host"
 echo "The keeper is the only part that can write to GitHub. It takes nothing from a host until you give it its public keys, in the terminal:"
 echo '$ sudo nedry keeper trust | docker exec -i keeper nedry-keeper trust'
 root nedry keeper trust | docker exec -i nedry-demo-keeper nedry-keeper trust
@@ -83,41 +83,36 @@ echo "On the phone, the settings say the level, its risk, and that host: https:/
 echo "Only look: GitHub and its App are pretend here, so the button that chooses repositories goes to a page that does not exist. One is ready."
 enter
 
-step "2/8  The agent asks for a repository"
+step "2/7  The agent asks for a repository"
 echo "It has none yet. Open the request: what it gets, and that it never includes main. Approve it."
 agent . 'nedry access --reason "To fix the title, as you asked" github:example/web'
 enter
 
-step "3/8  Reading does not ask"
+step "3/7  Reading does not ask"
 agent web 'nedry git setup && git clone -q git@github.com:example/web.git . && git log --oneline'
 enter
 
-step "4/8  A push asks, and opens its pull request"
+step "4/7  A push asks, and opens its pull request"
 echo "Open it: the repository, the branch, the commits and the files, as the host saw them. Approve it."
 agent web 'git switch -qc bot/title && echo "<h1>Hello</h1>" > index.html && git commit -qam "A better title" && nedry push --reason "The title you asked for" --pr origin bot/title'
 echo "What is there now:"; root github.sh log bot/title
 enter
 
-step "5/8  Nobody here can write without you"
+step "5/7  Nobody here can write without you"
 echo "This is what somebody who is root on this host, and takes its key, gets:"
 root github.sh steal
 echo "And with Nedry, main is refused at once. Your phone does not ring."
 agent web 'nedry push --reason "Straight to main" origin HEAD:main'
 enter
 
-step "6/8  Red when it matters"
+step "6/7  Red when it matters"
 echo "This one replaces a commit that is already there, and adds a workflow, which can run with the secrets of the repository."
 echo "It is red, and Approve has to be held. Deny it."
 agent web 'mkdir -p .github/workflows && echo "on: push" > .github/workflows/ci.yml && git add . && git commit -q --amend -m "Another title" && nedry push --reason "Deny this one" --force origin bot/title'
 echo "Nothing changed there:"; root github.sh log bot/title
 enter
 
-step "7/8  A new repository"
-echo "It is private. Approve it, and the agent can use it."
-agent notes 'nedry access --new --reason "A place for the notes" github:example/notes && git clone -q git@github.com:example/notes.git . && git log --oneline'
-enter
-
-step "8/8  A branch that goes away"
+step "7/7  A branch that goes away"
 echo "It is not needed any more. It is always red, and shows what it had. Approve it, holding the button."
 agent web 'nedry push --reason "It was only a trial" origin --delete bot/title'
 echo "What is there now:"; root github.sh log --all

@@ -175,14 +175,11 @@ pub struct AskPush {
     pub pull_request: bool,
 }
 
-/// To get access to a repository, or a new one. Somebody has to approve it.
+/// To get access to a repository. Somebody has to approve it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AskAccess {
     pub git_access: Repo,
-    /// It does not exist yet.
-    #[serde(default)]
-    pub create: bool,
     #[serde(default)]
     pub reason: String,
 }
@@ -765,8 +762,6 @@ pub struct Access {
     pub host: String,
     pub requester: Requester,
     pub repo: Repo,
-    /// The repository does not exist yet, and is created, private.
-    pub create: bool,
     /// Those that it may ask to push to.
     pub branches: Vec<String>,
     pub reason: String,
@@ -860,7 +855,6 @@ pub struct AccessFacts {
     pub host: String,
     pub requester: Requester,
     pub repo: Repo,
-    pub create: bool,
     pub branches: Vec<String>,
     pub reason: String,
     pub key_title: String,
@@ -890,7 +884,6 @@ impl PendingAccess {
             host: facts.host,
             requester: facts.requester,
             repo: facts.repo,
-            create: facts.create,
             branches: facts.branches,
             reason: facts.reason,
             key_title: facts.key_title,

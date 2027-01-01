@@ -1,4 +1,4 @@
-// Access to a repository, or a new one: what the requester gets, next to the buttons that sign it.
+// Access to a repository: what the requester gets, next to the buttons that sign it.
 import { T } from './texts.js';
 import { answer } from './answer.js';
 import { accessCell, cell, fold, heading, panel, whoCell, whyCell } from './panel.js';
@@ -9,11 +9,11 @@ import { bar, el, icon, oddSeen, safe, section, small, title } from './ui.js';
 const CONTEXT = 'nedry/v1/access';
 
 export async function accessRequestPage(app, data) {
-  const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), what = [r.repo, r.create];
+  const bytes = unb64(data.request), r = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), what = r.repo;
   const code = hex(await challenge(CONTEXT, bytes)).slice(0, 8);
   document.title = `Nedry: ${r.host}`;
   const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
-  const gets = [...(r.create ? [T.isNew] : []), T.mayRead, T.mayAsk, T.neverMain, ...(r.create ? [] : [T.limits])].map((t) => el('li', {}, t));
+  const gets = [T.mayRead, T.mayAsk, T.neverMain, T.limits].map((t) => el('li', {}, t));
   const warnings = oddSeen ? [el('section', { class: 'cell wide bad warn', 'aria-label': T.warnings }, el('ul', {}, el('li', {}, icon('warn'), el('div', {}, T.flags.odd))))] : [];
   const body = panel('access', heading({ access: what }), whoCell(r.requester.name, r.host), accessCell(what), whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
     cell(['key', T.itGets], 'wide what', el('ul', {}, gets), small(`${T.itsBranches} `, el('code', {}, ...safe(r.branches.join(', '))))), ...warnings);

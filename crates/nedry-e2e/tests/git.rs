@@ -865,7 +865,6 @@ fn access_to_a_repository_takes_one_approval() {
     let (asked, request) = ask_access(&w, &["--reason", "To fix the title", repo]);
     let is = |place: &str, value: Value| assert_eq!(request.pointer(place), Some(&value), "{place}");
     is("/repo", repo.into());
-    is("/create", false.into());
     is("/branches", json!(["bot/*"]));
     is("/reason", "To fix the title".into());
     is("/key_title", "nedry/host-a/bot/read".into());
@@ -892,19 +891,4 @@ fn access_to_a_repository_takes_one_approval() {
     fails(&access(&w, &[repo]).output().unwrap(), "already");
     // The same answer again is for nobody.
     assert_ne!(w.answer(&id, &answer), 200);
-
-    // One that does not exist yet, and one that does and was asked as new.
-    let (asked, request) = ask_access(&w, &["--new", "github:example/fresh"]);
-    assert_eq!(request["create"], true);
-    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert_eq!(ended.code, 0, "{}", ended.stderr);
-    let made = api.seen.lock().unwrap().iter().find(|(what, _)| what == "POST /user/repos").unwrap().1.clone();
-    assert_eq!((&made["name"], &made["private"]), (&json!("fresh"), &json!(true)));
-    let out = git(&w, "bot", BOT, &["clone", "-q", "git@github.com:example/fresh.git"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let (asked, _) = ask_access(&w, &["--new", "github:example/web"]);
-    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert!(ended.code != 0 && ended.stderr.contains("with that name already"), "{}", ended.stderr);
 }

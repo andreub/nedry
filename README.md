@@ -270,7 +270,6 @@ As its own user, and always through Nedry (`nedry skill show` explains it to the
 ```bash
 nedry git setup                                                   # once: git clone, pull and push work as always
 nedry access --reason "To fix the login" github:example/web       # asks you for a repository, once
-nedry access --new --reason "For the notes" github:example/notes  # one that does not exist yet: private
 
 git clone git@github.com:example/web.git && cd web                # does not ask, and git pull neither
 git switch -c bot/login                                           # a branch of its own, and its commits
@@ -322,7 +321,7 @@ In both, somebody who takes over the host of the agent finds no key that writes:
    docker compose exec -T keeper nedry-keeper trust    # level 1: docker compose exec -T hub nedry-hub keeper trust
    ```
 
-4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. It gets into the repositories that it creates by itself; any other one you add once, at GitHub.
+4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. Nedry cannot create a repository: make it at GitHub, with a first commit, and choose it there too.
 
 Then the agent asks with `nedry access`. Your approval makes the keys, and changes two settings of the repository, to protect the main branch: workflows that do not say which `permissions` they need can only read, and in a public repository the main branch only takes pull requests (you can skip it). In a private repository, a workflow that says that it can write and runs the code of a branch could still change the main one: give it no more than it needs. If a workflow of yours stops working, write its `permissions` in it. It also writes these rules in the policy of the host:
 

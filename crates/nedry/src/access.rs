@@ -1,4 +1,4 @@
-//! Access to a repository of GitHub, or a new one, with one approval. The requester asks with `nedry access`; `nedryd` makes the
+//! Access to a repository of GitHub, with one approval. The requester asks with `nedry access`; `nedryd` makes the
 //! key that reads and the rules, the keeper sets it up at GitHub, and then the policy changes. See `docs/design.md`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +18,9 @@ use crate::hub::{Answer, Kind};
 use crate::{cli, config, keys};
 
 pub const USAGE: &str = "\
-nedry access [--new] [--reason TEXT] github:OWNER/NAME
+nedry access [--reason TEXT] github:OWNER/NAME
 Ask for a repository of GitHub: to read it always, and to push to branches of your own (YOU/*), each push with its approval.
-With --new the repository does not exist yet, and it is created, private. Example:
+It has to exist, and the GitHub App of Nedry has to have it. Example:
   nedry access --reason 'To fix the login' github:owner/web
 Exit code: 0 if you have it, 120 denied, 121 expired, 122 refused, 123 not available.";
 
@@ -38,17 +38,16 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 fn parse(args: &[String]) -> Result<AskAccess, String> {
-    let (mut create, mut reason, mut repo) = (false, String::new(), None);
+    let (mut reason, mut repo) = (String::new(), None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--new" => create = true,
             "--reason" => reason.clone_from(args.next().ok_or("--reason needs a value")?),
             text if repo.is_none() && !text.starts_with('-') => repo = Some(text.parse()?),
             other => return Err(format!("not understood: {other}")),
         }
     }
-    Ok(AskAccess { git_access: repo.ok_or("which repository?")?, create, reason })
+    Ok(AskAccess { git_access: repo.ok_or("which repository?")?, reason })
 }
 
 /// Frees the only place when it is dropped.
@@ -77,7 +76,7 @@ impl Daemon {
     pub fn access(&self, cli: &Arc<Out>, who: &Requester, ask: AskAccess) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
-        let AskAccess { git_access: repo, create, reason } = ask;
+        let AskAccess { git_access: repo, reason } = ask;
         self.policy_for(who).map_err(refuse)?;
         self.config.github().map_err(missing)?;
         let Some(view) = self.config.signed_view().map_err(missing)?.map(str::to_owned) else {
@@ -120,7 +119,6 @@ impl Daemon {
             host: self.config.host.clone(),
             requester: who.clone(),
             repo: repo.clone(),
-            create,
             branches: branches.clone(),
             reason,
             key_title: keys::title(&self.config.host, &who.name),
@@ -182,7 +180,7 @@ impl Daemon {
         // Written before it takes effect.
         let access = given.access();
         let detail = |end: Option<&str>| {
-            serde_json::json!({ "id": id, "by": given.by(), "repo": access.repo, "create": access.create,
+            serde_json::json!({ "id": id, "by": given.by(), "repo": access.repo,
                 "branches": access.branches, "old": active, "new": new, "end": end })
         };
         audit("access", &self.config.host, who, detail(None));
@@ -213,12 +211,9 @@ mod tests {
     #[test]
     fn what_is_asked_for() {
         let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let ask = parse(&words("--new --reason Please github:Example/web")).unwrap();
-        assert_eq!(
-            (ask.git_access.to_string().as_str(), ask.create, ask.reason.as_str()),
-            ("github:example/web", true, "Please")
-        );
-        for bad in ["", "--reason", "github:a/b github:a/c", "--admin github:a/b", "a/b", "github:a/../b"] {
+        let ask = parse(&words("--reason Please github:Example/web")).unwrap();
+        assert_eq!((ask.git_access.to_string().as_str(), ask.reason.as_str()), ("github:example/web", "Please"));
+        for bad in ["", "--reason", "github:a/b github:a/c", "--admin github:a/b", "--new github:a/b", "a/b", "github:a/../b"] {
             assert!(parse(&words(bad)).is_err(), "{bad:?}");
         }
     }

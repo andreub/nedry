@@ -9,7 +9,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 4] = [
         &[
             ("run", "Run a command as root, or as another user, once it is approved"),
             ("push", "Push a branch to GitHub, once it is approved"),
-            ("access", "Get a GitHub repository, or a new one, once it is approved"),
+            ("access", "Get a GitHub repository, once it is approved"),
             ("whoami", "Show what this user may do here"),
             ("status", "Show if Nedry works here, and what is waiting"),
         ],

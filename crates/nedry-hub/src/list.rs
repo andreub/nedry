@@ -38,9 +38,9 @@ pub struct Summary {
     /// It is a push, and has no command: the repository and the branch.
     #[serde(default)]
     pub push: Option<(String, String, bool)>,
-    /// It is access to a repository: which one, and if it is new.
+    /// It is access to a repository: which one.
     #[serde(default)]
-    pub access: Option<(String, bool)>,
+    pub access: Option<String>,
     /// What the thing that it updates had when it was asked: the hub, or that host.
     pub host_version: Option<String>,
 }
@@ -135,7 +135,7 @@ impl Summary {
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
             push: None,
-            access: Some((cut(&access.repo.to_string()), access.create)),
+            access: Some(cut(&access.repo.to_string())),
             host_version: None,
         }
     }

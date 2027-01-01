@@ -311,8 +311,6 @@ nedry access --reason "Para arreglar el login" github:example/web
 git clone git@github.com:example/web.git
 <span class="k"># un push te espera, y puede abrir la pull request</span>
 nedry push --reason "Arregla el login" --pr origin bot/login
-<span class="k"># un repositorio nuevo, privado</span>
-nedry access --new --reason "Para las notas" github:example/notes
 <span class="k"># ni con tu aprobación</span>
 nedry push --reason "Un arreglo rápido" origin main</code></pre>
     <h3 class="subhead">dónde están las credenciales</h3>
@@ -346,7 +344,7 @@ nedry push --reason "Un arreglo rápido" origin main</code></pre>
       <li>Un script se ejecuta tal como lo aprobaste, aunque alguien cambie el fichero después.</li>
       <li>Avisos por push web, Telegram o un webhook, todos opcionales. Ninguno le cuenta el comando a Apple ni a Google.</li>
       <li>La política se cambia desde el móvil, con tu firma. El hub no puede cambiarla solo.</li>
-      <li>Un agente pide un repositorio de GitHub, o uno nuevo. Lo apruebas una vez: lee siempre, y nunca tiene la clave.</li>
+      <li>Un agente pide un repositorio de GitHub. Lo apruebas una vez: lee siempre, y nunca tiene la clave.</li>
       <li>Un <code>git push</code> espera tu respuesta. El móvil enseña la rama, los commits y los archivos.</li>
       <li>Una petición hecha en un host puede ejecutarse en otro, con <code>--on</code>. Nadie necesita claves SSH entre ellos, y el otro host decide con su propia política.</li>
       <li>Los hosts y el hub se actualizan con una petición aprobada. Si la versión nueva no funciona, vuelve la anterior.</li>

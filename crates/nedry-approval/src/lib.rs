@@ -527,7 +527,6 @@ mod tests {
                 host: "host-a".into(),
                 requester: Requester { name: "bot".into(), uid: Some(1002), from: None },
                 repo: "github:example/web".parse().unwrap(),
-                create: false,
                 branches: vec!["bot/*".into()],
                 reason: "to fix the title".into(),
                 key_title: "nedry/host-a/bot/read".into(),
