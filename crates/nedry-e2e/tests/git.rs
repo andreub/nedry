@@ -850,6 +850,13 @@ fn access_to_a_repository_takes_one_approval() {
     assert_eq!((key.exists(), policy() == before, calls()), (false, true, start));
     fails(&git(&w, "bot", BOT, &["ls-remote", url]), "the policy does not let bot read");
 
+    // Without the page of the host to compare with, the phone hears nothing.
+    let (views, away) = (w.dir.join("view-host-a"), w.dir.join("view-away"));
+    std::fs::rename(&views, &away).unwrap();
+    fails(&access(&w, &[repo]).output().unwrap(), "the second view could not be written");
+    std::fs::rename(&away, &views).unwrap();
+    assert!(!key.exists() && policy() == before);
+
     // GitHub says no at the last step: no key stays there, nor here, and the policy is the one of before.
     std::fs::write(w.dir.join("api/fails"), "POST /repos/example/secret/keys").unwrap();
     let (asked, _) = ask_access(&w, &[repo]);

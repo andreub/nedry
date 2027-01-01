@@ -116,22 +116,27 @@ impl Api {
             }
             _ => None,
         };
-        if answer.body.is_empty() {
-            return Ok((answer.status, Value::Null));
+        read(answer.status, &answer.body, wait)
+    }
+}
+
+/// What GitHub said. An error may come as a page, or without words. A good answer may be empty, and not a page.
+fn read(status: u16, body: &[u8], wait: Option<u64>) -> Result<(u16, Value)> {
+    let good = (200..=299).contains(&status);
+    let mut said = match serde_json::from_slice::<Value>(body) {
+        Ok(said) => said,
+        Err(_) if good && !body.is_empty() => return Err("GitHub answered something else".into()),
+        Err(_) => Value::Null,
+    };
+    if let Some(wait) = wait {
+        if !said.is_object() {
+            said = json!({});
         }
-        let said = serde_json::from_slice::<Value>(&answer.body);
-        // An error may come as a page. A good answer may not.
-        match (answer.status, said) {
-            (status, Ok(mut said)) => {
-                if let (Some(wait), Some(said)) = (wait, said.as_object_mut()) {
-                    said.insert("wait".into(), wait.into());
-                }
-                Ok((status, said))
-            }
-            (200..=299, Err(_)) => Err("GitHub answered something else".into()),
-            (status, Err(_)) => Ok((status, Value::Null)),
+        if let Some(said) = said.as_object_mut() {
+            said.insert("wait".into(), wait.into());
         }
     }
+    Ok((status, said))
 }
 
 /// How many seconds GitHub wants to wait, if that is why it said no.
@@ -197,6 +202,14 @@ pub(crate) mod tests {
         // There is room left: it is something else.
         assert_eq!(after(&[("x-ratelimit-remaining", "4990"), ("x-ratelimit-reset", "1300")]), None);
         assert_eq!(after(&[("retry-after", "soon")]), None);
+        for body in ["", "<html>", "[]", "{}"] {
+            assert_eq!(read(429, body.as_bytes(), Some(60)).unwrap(), (429, json!({ "wait": 60 })), "{body}");
+        }
+        let said = read(403, br#"{"message":"no"}"#, Some(60)).unwrap().1;
+        assert_eq!(said, json!({ "message": "no", "wait": 60 }));
+        assert_eq!(read(500, b"<html>", None).unwrap(), (500, Value::Null));
+        assert_eq!(read(204, b"", None).unwrap(), (204, Value::Null));
+        assert!(read(200, b"<html>", None).is_err());
     }
 
     #[test]

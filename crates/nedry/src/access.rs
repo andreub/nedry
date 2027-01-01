@@ -133,6 +133,10 @@ impl Daemon {
         let code = access_code(pending.bytes());
         let event = self.event(&id, &code, expires_at);
         let shown = self.view.show_access(&pending, &code);
+        // It gives something that stays, so nobody approves it without the page to compare with.
+        if !shown.is_there() {
+            return Err(missing("the second view could not be written, see the log of the host".into()));
+        }
         let question = Question { id: &id, kind: Kind::Access, bytes: pending.bytes(), expires_at, event: &event };
         let credentials: Vec<String> = givers.into_iter().map(|k| k.credential_id).collect();
         let answer = self.wait_answer(cli, &question, &credentials);
