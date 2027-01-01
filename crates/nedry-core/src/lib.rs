@@ -19,6 +19,9 @@ pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
 pub const PUSH_CONTEXT: &[u8] = b"nedry/v1/push";
 /// Access to a repository.
 pub const ACCESS_CONTEXT: &[u8] = b"nedry/v1/access";
+/// What a host signs for the keeper, over the bytes that the approver signs too. Nobody can take one for the other.
+pub const PUSH_HOST_CONTEXT: &[u8] = b"nedry/v1/push-host";
+pub const ACCESS_HOST_CONTEXT: &[u8] = b"nedry/v1/access-host";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
@@ -807,6 +810,32 @@ impl SealedAccess {
         let access = serde_json::from_slice(&bytes).ok()?;
         Some((bytes, access))
     }
+}
+
+/// Both signatures of a host over the bytes of an order. Base64url.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSeal {
+    pub es256: String,
+    pub mldsa65: String,
+}
+
+/// What a host sends to the keeper once it was approved. The pack of a push goes after it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    pub kind: OrderKind,
+    /// The exact bytes that were signed, in base64url.
+    pub bytes: String,
+    pub host: HostSeal,
+    pub answer: Assertion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKind {
+    Push,
+    Access,
 }
 
 /// What the host knows about the access before it asks.

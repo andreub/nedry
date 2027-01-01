@@ -650,6 +650,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nedry-keeper"
+version = "0.6.0"
+dependencies = [
+ "aws-lc-rs",
+ "nedry-approval",
+ "nedry-core",
+ "nedry-testkey",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nedry-notify"
 version = "0.6.0"
 dependencies = [

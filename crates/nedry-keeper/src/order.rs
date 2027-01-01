@@ -1,0 +1,289 @@
+//! Decides if an order is good. The hub brings it, and nothing that the hub says is believed.
+
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
+use nedry_approval::{PinnedKey, Site, signer};
+use nedry_core::{
+    ACCESS_CONTEXT, ACCESS_HOST_CONTEXT, Access, HostSeal, MAX_REQUEST_SECONDS, Order, OrderKind, PUSH_CONTEXT,
+    PUSH_HOST_CONTEXT, Push, challenge, unb64,
+};
+use serde::de::DeserializeOwned;
+
+/// An approval that arrives this late is still taken: the host looked at the time when the answer came.
+pub const GRACE: u64 = 60;
+/// How far the clock of a host may be ahead.
+const AHEAD: u64 = 120;
+
+/// What the owner told the keeper about a host, in its terminal.
+pub struct Trusted {
+    pub host: String,
+    pub es256: Vec<u8>,
+    pub mldsa65: Vec<u8>,
+    /// The page where its approvers sign.
+    pub origin: String,
+    pub rp_id: String,
+    pub approvers: Vec<PinnedKey>,
+}
+
+/// A push that a host asked for and somebody approved. Only this module makes one.
+#[derive(Debug)]
+pub struct GoodPush {
+    push: Push,
+    by: String,
+}
+
+impl GoodPush {
+    pub fn push(&self) -> &Push {
+        &self.push
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+/// The same for access to a repository.
+#[derive(Debug)]
+pub struct GoodAccess {
+    access: Access,
+    by: String,
+}
+
+impl GoodAccess {
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+pub fn push(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPush, String> {
+    let (push, by) = open::<Push>(order, OrderKind::Push, hosts, |p| &p.host)?;
+    in_time(push.created_at, push.expires_at, now)?;
+    if push.v != 1 {
+        return Err("the push is of another version of Nedry".into());
+    }
+    // Any way to write it: a server may not tell them apart.
+    if ["main", "master"].iter().any(|name| push.branch.as_str().eq_ignore_ascii_case(name)) {
+        return Err(format!("{} changes only through a pull request", push.branch));
+    }
+    if push.branch.tag().is_some() && (push.old.is_some() || push.new.is_none()) {
+        return Err("a tag is never moved or deleted".into());
+    }
+    if push.old.is_none() && push.new.is_none() {
+        return Err("there is nothing to push".into());
+    }
+    Ok(GoodPush { push, by })
+}
+
+pub fn access(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodAccess, String> {
+    let (access, by) = open::<Access>(order, OrderKind::Access, hosts, |a| &a.host)?;
+    in_time(access.created_at, access.expires_at, now)?;
+    if access.v != 1 {
+        return Err("the access is of another version of Nedry".into());
+    }
+    Ok(GoodAccess { access, by })
+}
+
+fn in_time(created: u64, expires: u64, now: u64) -> Result<(), String> {
+    if now >= expires.saturating_add(GRACE) {
+        return Err("the approval came too late".into());
+    }
+    if created > now.saturating_add(AHEAD) || expires.saturating_sub(created) > MAX_REQUEST_SECONDS {
+        return Err("the time of the order is not right: look at the clock of the host".into());
+    }
+    Ok(())
+}
+
+/// What was signed, and who approved it, if both signatures are good.
+fn open<T: DeserializeOwned>(
+    order: &Order,
+    kind: OrderKind,
+    hosts: &[Trusted],
+    name: impl Fn(&T) -> &str,
+) -> Result<(T, String), String> {
+    if order.kind != kind {
+        return Err("the order is of another kind".into());
+    }
+    let (of_host, of_approver) = match kind {
+        OrderKind::Push => (PUSH_HOST_CONTEXT, PUSH_CONTEXT),
+        OrderKind::Access => (ACCESS_HOST_CONTEXT, ACCESS_CONTEXT),
+    };
+    let bytes = unb64(&order.bytes).ok_or("the order is not valid")?;
+    let said: T = serde_json::from_slice(&bytes).map_err(|_| "the order is not valid")?;
+    let host = hosts.iter().find(|h| h.host == name(&said)).ok_or("the keeper does not know that host")?;
+    if !sealed(&bytes, &order.host, of_host, host) {
+        return Err("that host did not sign this order".into());
+    }
+    let site = Site { origin: &host.origin, rp_id: &host.rp_id };
+    let key = signer(of_approver, &bytes, &order.answer, &site, &host.approvers)
+        .map_err(|why| format!("the approval is not valid: {why:?}"))?;
+    // It gives access for good, so it takes the same permission as a change of the policy.
+    if kind == OrderKind::Access && !key.policy {
+        return Err("that passkey may not give access".into());
+    }
+    Ok((said, format!("signature:{}:{}", key.approver, key.credential_id)))
+}
+
+fn sealed(bytes: &[u8], seal: &HostSeal, context: &[u8], host: &Trusted) -> bool {
+    let (Some(es256), Some(mldsa65)) = (unb64(&seal.es256), unb64(&seal.mldsa65)) else { return false };
+    let text = challenge(context, bytes);
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &host.es256).verify(&text, &es256).is_ok()
+        && ParsedPublicKey::new(&ML_DSA_65, &host.mldsa65)
+            .and_then(|k| PqdsaVerifier::new(&k))
+            .is_ok_and(|v| v.verify_with_context(bytes, context, &mldsa65).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
+    use nedry_core::b64;
+    use nedry_testkey::{Forge, SoftKey};
+    use serde_json::{Value, json};
+
+    const ORIGIN: &str = "https://nedry.example.com";
+    const RP: &str = "nedry.example.com";
+
+    struct HostKey(EcdsaKeyPair, PqdsaKeyPair);
+    impl HostKey {
+        fn new() -> Self {
+            HostKey(
+                EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).unwrap(),
+                PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap(),
+            )
+        }
+        fn seal(&self, bytes: &[u8], context: &[u8]) -> HostSeal {
+            let es256 = self.0.sign(&SystemRandom::new(), &challenge(context, bytes)).unwrap();
+            let mut mldsa65 = vec![0; ML_DSA_65_SIGNING.signature_len()];
+            self.1.sign_with_context(bytes, context, &mut mldsa65).unwrap();
+            HostSeal { es256: b64(es256.as_ref()), mldsa65: b64(&mldsa65) }
+        }
+    }
+
+    fn as_used(context: &'static [u8], bytes: &[u8]) -> Forge {
+        Forge { context: Some(context), challenge: Some(challenge(context, bytes)), ..Forge::default() }
+    }
+
+    struct World {
+        host: HostKey,
+        phone: SoftKey,
+        known: Vec<Trusted>,
+    }
+
+    fn world() -> World {
+        let (host, phone) = (HostKey::new(), SoftKey::new());
+        let pinned = PinnedKey {
+            approver: "admin".into(),
+            credential_id: phone.id.clone(),
+            es256: phone.es256_public(),
+            mldsa65: phone.mldsa65_public(),
+            policy: true,
+        };
+        let known = vec![Trusted {
+            host: "host-a".into(),
+            es256: host.0.public_key().as_ref().to_vec(),
+            mldsa65: host.1.public_key().as_ref().to_vec(),
+            origin: ORIGIN.into(),
+            rp_id: RP.into(),
+            approvers: vec![pinned],
+        }];
+        World { host, phone, known }
+    }
+
+    fn asked() -> Value {
+        json!({ "v": 1, "id": "one", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
+            "repo": "github:example/web", "branch": "bot/x", "old": null, "new": "1".repeat(40), "pack_sha256": "00", "pack_bytes": 1,
+            "look": { "commits": [], "commits_total": 0, "files": [], "files_total": 0, "advances": true, "older_missing": false, "workflows": false }, "reason": "", "rule": "r", "created_at": 1000, "expires_at": 1300 })
+    }
+
+    fn order(w: &World, what: &Value) -> Order {
+        let bytes = serde_json::to_vec(what).unwrap();
+        let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(PUSH_CONTEXT, &bytes));
+        Order { kind: OrderKind::Push, bytes: b64(&bytes), host: w.host.seal(&bytes, PUSH_HOST_CONTEXT), answer }
+    }
+
+    #[test]
+    fn a_push_with_both_signatures_is_good() {
+        let w = world();
+        let good = push(&order(&w, &asked()), &w.known, 1100).unwrap();
+        assert_eq!((good.push().branch.as_str(), good.by()), ("bot/x", format!("signature:admin:{}", w.phone.id).as_str()));
+    }
+
+    #[test]
+    fn without_one_of_the_signatures_it_is_refused() {
+        let w = world();
+        let good = order(&w, &asked());
+        let mut other = asked();
+        other["branch"] = "bot/y".into();
+        let other = order(&w, &other);
+        let bytes = unb64(&good.bytes).unwrap();
+        let stranger = HostKey::new();
+        let half = HostSeal { es256: good.host.es256.clone(), mldsa65: stranger.seal(&bytes, PUSH_HOST_CONTEXT).mldsa65 };
+        let (ends_host, ends_approval) = ("did not sign", "approval is not valid");
+        for (name, bad, why) in [
+            ("a hub that changes what was asked", Order { bytes: other.bytes.clone(), ..good.clone() }, ends_host),
+            ("a hub that invents a request", Order { host: stranger.seal(&bytes, PUSH_HOST_CONTEXT), ..good.clone() }, ends_host),
+            ("only half of the host", Order { host: half, ..good.clone() }, ends_host),
+            ("the host for another use", Order { host: w.host.seal(&bytes, ACCESS_HOST_CONTEXT), ..good.clone() }, ends_host),
+            ("the approval of another push", Order { answer: other.answer.clone(), ..good.clone() }, ends_approval),
+            (
+                "another passkey",
+                Order { answer: SoftKey::new().sign(&bytes, ORIGIN, RP, &as_used(PUSH_CONTEXT, &bytes)), ..good.clone() },
+                ends_approval,
+            ),
+            (
+                "the approval of a command",
+                Order { answer: w.phone.sign(&bytes, ORIGIN, RP, &Forge::default()), ..good.clone() },
+                ends_approval,
+            ),
+            ("another kind", Order { kind: OrderKind::Access, ..good.clone() }, "another kind"),
+        ] {
+            let said = push(&bad, &w.known, 1100).unwrap_err();
+            assert!(said.contains(why), "{name}: {said}");
+        }
+        assert!(push(&good, &[], 1100).unwrap_err().contains("does not know that host"));
+    }
+
+    #[test]
+    fn what_is_never_pushed_even_with_an_approval() {
+        let w = world();
+        let one = json!("1".repeat(40));
+        for (field, value) in [
+            ("branch", json!("main")),
+            ("branch", json!("Master")),
+            ("branch", json!("../main")),
+            ("host", json!("host-b")),
+            ("new", json!(null)),
+            ("v", json!(2)),
+            ("created_at", json!(5000)),
+            ("expires_at", json!(1040)),
+            ("expires_at", json!(1000 + MAX_REQUEST_SECONDS + 1)),
+            ("more", json!(1)),
+        ] {
+            let mut what = asked();
+            what[field] = value.clone();
+            assert!(push(&order(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
+        }
+        for (old, new) in [(one.clone(), json!(null)), (one.clone(), json!("2".repeat(40)))] {
+            let mut what = asked();
+            (what["branch"], what["old"], what["new"]) = (json!("refs/tags/v1"), old, new);
+            assert!(push(&order(&w, &what), &w.known, 1100).unwrap_err().contains("a tag"));
+        }
+    }
+
+    #[test]
+    fn access_needs_a_passkey_that_may_change_the_policy() {
+        let mut w = world();
+        let what = json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
+            "repo": "github:example/web", "create": false, "branches": ["bot/*"], "reason": "", "key_title": "t", "read_key": "k",
+            "gate": "", "replaces": "", "policy_sha256": "", "created_at": 1000, "expires_at": 1600 });
+        let bytes = serde_json::to_vec(&what).unwrap();
+        let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(ACCESS_CONTEXT, &bytes));
+        let order = Order { kind: OrderKind::Access, bytes: b64(&bytes), host: w.host.seal(&bytes, ACCESS_HOST_CONTEXT), answer };
+        assert_eq!(access(&order, &w.known, 1100).unwrap().access().branches, ["bot/*"]);
+        assert!(access(&order, &w.known, 1660).is_err());
+        w.known[0].approvers[0].policy = false;
+        assert!(access(&order, &w.known, 1100).unwrap_err().contains("may not give access"));
+    }
+}

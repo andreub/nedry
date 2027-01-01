@@ -230,6 +230,19 @@ pub fn authorize_push<P: Read + Seek>(
     Ok(AuthorizedPush { push: pending.into_push(), pack, by, signed, answer: answer.clone() })
 }
 
+/// For the keeper, which did not make the request: the key that signed those bytes, if it is one of `pinned`. Whoever calls it
+/// still has to look at what the bytes say.
+pub fn signer<'a>(
+    context: &[u8],
+    bytes: &[u8],
+    answer: &Assertion,
+    site: &Site,
+    pinned: &'a [PinnedKey],
+) -> Result<&'a PinnedKey, Reject> {
+    let key = pinned.iter().find(|k| k.credential_id == answer.credential_id).ok_or(Reject::UnknownCredential)?;
+    verify(context, bytes, answer, site, key).map(|()| key)
+}
+
 /// Checks both signatures over `bytes`, made by the same passkey.
 fn verify(context: &[u8], bytes: &[u8], answer: &Assertion, site: &Site, key: &PinnedKey) -> Result<(), Reject> {
     let client_data = unb64(&answer.client_data).ok_or(Reject::ClientData)?;
