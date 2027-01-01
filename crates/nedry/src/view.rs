@@ -180,7 +180,8 @@ fn access_page(a: &Access, code: &str) -> String {
         row(
             &mut html,
             "Changes its settings / Cambia sus ajustes",
-            "workflows only read by default / los workflows solo leen por defecto",
+            "workflows only read by default; if it is public, its main branch only takes pull requests / \
+             los workflows solo leen por defecto; si es público, su rama principal solo admite pull requests",
         );
     }
     row(&mut html, "May ask to push to / Puede pedir subir a", &text(&a.branches.join(", "), ""));

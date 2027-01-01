@@ -60,7 +60,14 @@ fn server(dir: &Path, options: &str) -> Server {
     .unwrap();
     let process =
         Command::new("/usr/sbin/sshd").args(["-D", "-f"]).arg(at.join("sshd_config")).arg("-E").arg(at.join("log")).spawn();
-    Server { process: process.unwrap(), port }
+    let mut server = Server { process: process.unwrap(), port };
+    let start = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(server.process.try_wait().unwrap().is_none(), "sshd ended: {}", std::fs::read_to_string(at.join("log")).unwrap());
+        assert!(start.elapsed() < PATIENCE, "sshd does not answer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    server
 }
 
 /// Where that server is, as the host and the keeper write it.
@@ -789,15 +796,26 @@ fn access_again_tells_a_keeper_that_does_not_know_it() {
     let before = policy();
     // As when the rules were written by hand, or the keeper is a new one.
     w.stop_keeper();
+    let given = std::fs::read(w.dir.join("keeper/given")).unwrap();
     std::fs::remove_file(w.dir.join("keeper/given")).unwrap();
     w.start_keeper();
     // Nobody is asked to approve what cannot be done.
     fails(&push(&w, &["origin", "HEAD:bot/x"]).output().unwrap(), "nedry access github:example/web");
+    // It fails, and another requester gets the keeper in: this one can still ask, because GitHub may not have its key.
+    std::fs::write(w.dir.join("api/fails"), "PUT /repos/example/web").unwrap();
+    let (asked, _) = ask_access(&w, &["github:example/web"]);
+    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
+    assert_ne!(asked.end().code, 0);
+    std::fs::remove_file(w.dir.join("api/fails")).unwrap();
+    w.stop_keeper();
+    std::fs::write(w.dir.join("keeper/given"), given).unwrap();
+    w.start_keeper();
     let (asked, request) = ask_access(&w, &["github:example/web"]);
     assert_eq!((&request["branches"], &request["replaces"]), (&json!(["bot/*"]), &request["policy_sha256"]));
     assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
     let ended = asked.end();
     assert_eq!((ended.code, std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap()), (0, before), "{}", ended.stderr);
+    fails(&access(&w, &["github:example/web"]).output().unwrap(), "already");
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
     w.deny(&asked.id);
     assert_ne!(asked.end().code, 0);

@@ -26,6 +26,8 @@ pub struct Keeper<A> {
     used: Mutex<Used>,
     /// Which host may push where: `host owner/name`.
     given: Mutex<BTreeSet<String>>,
+    /// Held while a repository is set up: one at a time, so that two do not make the key of the same one.
+    giving: Mutex<()>,
     pub(crate) api: A,
     server: Server,
 }
@@ -52,7 +54,7 @@ impl<A: Calls> Keeper<A> {
             Err(e) => return Err(format!("{}: {e}", data.join("given").display())),
         };
         ssh::known_hosts(&data, &server)?;
-        Ok(Keeper { data, used: Mutex::new(used), given: Mutex::new(given), api, server })
+        Ok(Keeper { data, used: Mutex::new(used), given: Mutex::new(given), giving: Mutex::new(()), api, server })
     }
 
     /// Does what the order says. `pack` is what goes with a push. What it returns is for the requester.
@@ -106,13 +108,14 @@ impl<A: Calls> Keeper<A> {
     fn access(&self, good: &GoodAccess) -> Result<String> {
         let access = good.access();
         self.use_up(&access.host, &access.id, access.expires_at)?;
-        // One at a time, so that two do not make the key of the same repository.
-        let mut given = lock(&self.given);
+        let _giving = lock(&self.giving);
         let key = ssh::write_key(&self.data, &access.repo)?;
         let late = || now() >= access.expires_at;
         let done = github::give(&self.api, access, &key, &late);
         log("access", good.by(), &format!("{} {}", access.host, access.repo), &done);
         done?;
+        // Only now: meanwhile, GitHub may take its time, and the pushes of others go on.
+        let mut given = lock(&self.given);
         let mut all = given.clone();
         all.insert(place(&access.host, &access.repo));
         let text: String = all.iter().map(|l| format!("{l}\n")).collect();

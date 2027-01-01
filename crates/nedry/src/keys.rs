@@ -63,6 +63,23 @@ fn public(key: &Path) -> PathBuf {
     path.into()
 }
 
+/// A mark next to the key while it is not known if GitHub has it.
+fn mark(dir: &Path, who: &str, repo: &Repo) -> PathBuf {
+    folder(dir, who, repo).join(format!("{}.unsure", repo.name()))
+}
+/// Before GitHub is asked for it.
+pub fn unsure(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {
+    let mark = mark(dir, who, repo);
+    std::fs::write(&mark, "").map_err(|e| format!("{}: {e}", mark.display()))
+}
+pub fn sure(dir: &Path, who: &str, repo: &Repo) {
+    let _ = std::fs::remove_file(mark(dir, who, repo));
+}
+/// Whether there is a key that GitHub has, as far as this host knows.
+pub fn registered(dir: &Path, who: &str, repo: &Repo) -> bool {
+    read_key(dir, who, repo).is_file() && !mark(dir, who, repo).exists()
+}
+
 fn add(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {
     let config = config::load(dir)?;
     config.github()?;
@@ -139,6 +156,7 @@ fn remove(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {
         _ => format!("{}: {e}", key.display()),
     })?;
     let _ = std::fs::remove_file(public(&key));
+    sure(dir, who, repo);
     println!("Removed here. Remove it at GitHub too:  https://github.com/{}/{}/settings/keys", repo.owner(), repo.name());
     Ok(())
 }

@@ -331,10 +331,17 @@ impl Policy {
         self.rules.iter().any(|r| r.can == Can::GitPush && r.from.is_none() && r.who == requester && r.repos.contains(repo))
     }
 
-    /// The branches of that repository that it may ask to push to, as the rules say them.
-    pub fn branches(&self, requester: &str, repo: &Repo) -> Vec<String> {
+    /// What it may ask to push to in that repository, as the rules say it: branches, and tags with `refs/tags/`.
+    pub fn push_targets(&self, requester: &str, repo: &Repo) -> Vec<String> {
         let mine = |r: &&Rule| r.can == Can::GitPush && r.from.is_none() && r.who == requester && r.repos.contains(repo);
-        self.rules.iter().filter(mine).flat_map(|r| r.branches.iter().map(|b| b.text.clone())).collect()
+        self.rules
+            .iter()
+            .filter(mine)
+            .flat_map(|r| {
+                let tags = r.tags.iter().map(|t| format!("refs/tags/{}", t.text));
+                r.branches.iter().map(|b| b.text.clone()).chain(tags)
+            })
+            .collect()
     }
 
     /// Whether that requester may ask to push to that branch.
@@ -924,6 +931,11 @@ rules:
 
     #[test]
     fn tags_and_branches_never_mix() {
+        let both =
+            Policy::parse(&PUSH.replace("branches: [\"bot/*\", next]", "branches: [\"bot/*\"]\n    tags: [\"v*\"]")).unwrap();
+        let repo = both.rules.iter().find(|r| r.can == Can::GitPush).unwrap().repos[0].clone();
+        assert_eq!(both.push_targets("bot", &repo), ["bot/*", "refs/tags/v*"]);
+        assert!(both.push_targets("other", &repo).is_empty());
         let with = |list: &str| Policy::parse(&PUSH.replace("branches: [\"bot/*\", next]", list));
         let may = |policy: &Policy, name: &str| {
             policy.push("bot", &"github:a/web".parse().unwrap(), &Branch::try_from(name.to_owned()).unwrap()).is_some()

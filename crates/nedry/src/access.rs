@@ -102,11 +102,11 @@ impl Daemon {
         let old = self.texts().map_err(missing)?;
         let policy = with_access(&old.0, &who.name, &repo, &names).map_err(refuse)?;
         let known = keeper.repos.contains(&format!("{}/{}", repo.owner(), repo.name()));
-        if policy == old.0 && known && keys::read_key(&self.dir, &who.name, &repo).is_file() {
+        if policy == old.0 && known && keys::registered(&self.dir, &who.name, &repo) {
             return Err(refuse(format!("{} has access to {repo} already", who.name)));
         }
         // Its own ones, or what the rules said before.
-        let branches = Policy::parse(&policy).map_err(refuse)?.branches(&who.name, &repo);
+        let branches = Policy::parse(&policy).map_err(refuse)?.push_targets(&who.name, &repo);
         let slot = self.limiter.begin(&who.label(), &self.config.limits, Instant::now()).map_err(refuse)?;
         if self.giving.swap(true, Ordering::SeqCst) {
             return Err(refuse("another access is waiting for an answer".into()));
@@ -189,8 +189,10 @@ impl Daemon {
         self.hub.report(&id, "running", None);
         // It takes some seconds, and every other request needs these files meanwhile.
         let order = HostKey::load(&self.dir).and_then(|key| key.order(OrderKind::Access, &signed, &assertion));
+        let order = order.and_then(|order| keys::unsure(&self.dir, &who.name, &access.repo).map(|()| order));
         *sent |= order.is_ok();
         let end = order.and_then(|order| self.hub.order(&order, None)).and_then(|_| {
+            keys::sure(&self.dir, &who.name, &access.repo);
             let _writing = self.rules.write().unwrap_or_else(PoisonError::into_inner);
             let _lock = config::lock_keys(&self.dir)?;
             config::not_locked(&self.dir, Some(&who.name))?;

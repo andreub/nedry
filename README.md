@@ -324,7 +324,7 @@ In both, somebody who takes over the host of the agent finds no key that writes:
 
 4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. It gets into the repositories that it creates by itself; any other one you add once, at GitHub.
 
-Then the agent asks with `nedry access`. Your approval makes the keys, and changes two settings of the repository, so that a branch cannot change the main one: workflows that do not say which `permissions` they need can only read, and in a public repository the main branch only takes pull requests (you can skip it). If a workflow of yours stops working, write its `permissions` in it. It also writes these rules in the policy of the host:
+Then the agent asks with `nedry access`. Your approval makes the keys, and changes two settings of the repository, to protect the main branch: workflows that do not say which `permissions` they need can only read, and in a public repository the main branch only takes pull requests (you can skip it). In a private repository, a workflow that says that it can write and runs the code of a branch could still change the main one: give it no more than it needs. If a workflow of yours stops working, write its `permissions` in it. It also writes these rules in the policy of the host:
 
 ```yaml
   - id: bot-read
