@@ -194,7 +194,10 @@ impl Places {
                 json!({ "full_name": format!("example/{name}"), "private": !public, "archived": false, "default_branch": "main" }),
             ),
             ("PUT", "/actions/permissions/workflow") => (204, Value::Null),
-            ("GET", "/rulesets") => (200, if account.rules.contains(name) { json!([{ "name": "nedry" }]) } else { json!([]) }),
+            ("GET", "/rulesets") => {
+                (200, if account.rules.contains(name) { json!([{ "id": 1, "name": "nedry" }]) } else { json!([]) })
+            }
+            ("PUT", "/rulesets/1") => (200, json!({})),
             ("POST", "/rulesets") => {
                 account.rules.insert(name.into());
                 (201, json!({}))

@@ -226,10 +226,11 @@ fn find_key(api: &impl Calls, who: As, at: &str, wanted: &str) -> Result<Option<
 /// GitHub itself keeps the main branch of a public repository. For a private one it needs a paid plan.
 fn protect(api: &impl Calls, key: &str, at: &str) -> Result<()> {
     let who = As::Token(key);
-    let rules = good(api.call(who, "GET", &format!("{at}/rulesets?per_page=100"), &Value::Null)?, "the rules")?;
-    if rules.as_array().is_some_and(|all| all.iter().any(|r| text(r, "name") == "nedry")) {
-        return Ok(());
-    }
+    let rules =
+        good(api.call(who, "GET", &format!("{at}/rulesets?per_page=100&includes_parents=false"), &Value::Null)?, "the rules")?;
+    // One that is there is written again: it may be off, or say something else than what was approved.
+    let old = rules.as_array().and_then(|all| all.iter().find(|r| text(r, "name") == "nedry"));
+    let old = old.map(|r| r.get("id").and_then(Value::as_u64).ok_or("GitHub answered something else")).transpose()?;
     let review = json!({ "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
         "require_code_owner_review": false, "require_last_push_approval": false, "required_review_thread_resolution": false });
     // The owner can do it, as always. A key of the repository is not the owner.
@@ -237,7 +238,8 @@ fn protect(api: &impl Calls, key: &str, at: &str) -> Result<()> {
         "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always" }],
         "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
         "rules": [{ "type": "deletion" }, { "type": "non_fast_forward" }, { "type": "pull_request", "parameters": review }] });
-    good(api.call(who, "POST", &format!("{at}/rulesets"), &rule)?, "the rule of the main branch").map(|_| ())
+    let (method, to) = old.map_or(("POST", format!("{at}/rulesets")), |id| ("PUT", format!("{at}/rulesets/{id}")));
+    good(api.call(who, method, &to, &rule)?, "the rule of the main branch").map(|_| ())
 }
 
 #[cfg(test)]
@@ -253,6 +255,8 @@ pub(crate) mod tests {
         pub seen: RefCell<Vec<(String, Value)>>,
         pub breaks: Vec<(&'static str, u16)>,
         pub main: Option<&'static str>,
+        /// The public repository has the rule of an earlier time.
+        pub ruled: bool,
     }
 
     impl Calls for Fake {
@@ -289,7 +293,10 @@ pub(crate) mod tests {
                     )
                 }
                 ("PUT", ["repos", _, _, "actions", "permissions", "workflow"]) => (204, Value::Null),
-                ("GET", ["repos", _, _, "rulesets", _]) => (200, json!([])),
+                ("GET", ["repos", _, _, "rulesets", _]) => {
+                    (200, if self.ruled { json!([{ "id": 7, "name": "nedry", "enforcement": "disabled" }]) } else { json!([]) })
+                }
+                ("PUT", ["repos", _, _, "rulesets", "7"]) => (200, json!({})),
                 ("POST", ["repos", _, _, "rulesets"]) => (201, json!({})),
                 ("GET", ["repos", _, _, "keys", _]) => (200, self.keys.borrow().iter().map(|(_, k)| k.clone()).collect()),
                 ("POST", ["repos", _, _, "keys"]) => {
@@ -359,6 +366,16 @@ pub(crate) mod tests {
         assert!(titles(&old).is_empty());
         let lost = Fake { breaks: vec![("POST /user/repos", 0)], ..Fake::default() };
         assert!(give(&lost, &access(true), WRITE, &|| false).unwrap_err().contains("not known"));
+    }
+
+    #[test]
+    fn a_rule_that_was_there_says_what_was_approved() {
+        let api = Fake { ruled: true, ..with(false) };
+        give(&api, &access(false), WRITE, &|| false).unwrap();
+        let seen = api.seen.borrow();
+        let wrote: Vec<_> = seen.iter().filter(|(w, _)| !w.starts_with("GET") && w.contains("/rulesets")).collect();
+        assert_eq!((wrote.len(), wrote[0].0.as_str()), (1, "PUT /repos/example/web/rulesets/7"));
+        assert_eq!((&wrote[0].1["enforcement"], &wrote[0].1["rules"][2]["type"]), (&json!("active"), &json!("pull_request")));
     }
 
     #[test]
