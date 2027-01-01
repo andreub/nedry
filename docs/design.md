@@ -436,7 +436,7 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 | Root on a host with requesters | Can read the repositories of that host, and ask. Writes nothing without an approval. With the automatic rules of the future, also what those rules allow |
 | The hub, level 2 | Sees the packs that go through it. Can show one request and get the signature of another, but only of one that a host signed. Never `main` |
 | The hub, level 1, or root on the machine of the keeper | Everything that the GitHub App can do, until it is revoked at GitHub |
-| A push that was approved by mistake | That branch. A workflow in it that gives itself permission to write could change `main` where GitHub does not protect it: the page shows a change of the workflows in red |
+| A push that was approved by mistake | That branch. A workflow in it that gives itself permission to write could change `main` where GitHub does not protect it: the page shows a change of the workflows in red. The same for a workflow that was there already, says that it can write, and runs code of the branch: the page does not know it, so give those no more than they need |
 
 **Post-quantum.** The code goes over SSH, with a post-quantum key exchange. The API of GitHub does not offer one: what goes there are tokens of an hour, public keys, and the text of pull requests. The exception is the key of the App, which GitHub sends once when the App is made.
 
