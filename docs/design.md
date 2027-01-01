@@ -427,7 +427,7 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 
 **How it pushes.** Over SSH, because GitHub has a post-quantum key exchange there and not over HTTPS. It speaks Git's own protocol with one command for one branch, and names the old commit: if somebody moved the branch in between, GitHub refuses. It never opens the pack. A push made with such a key starts the workflows of the repository as the push of a person does.
 
-**Giving access.** The host makes the read key and the new rules, and signs the request: the repository, the branches, the public key, and if the repository has to be created. After the approval the keeper creates it if needed (private, unless the request and the policy say public), adds the read key and its own write key, and only then the host adds the rules. If a step fails, the keeper removes the keys that it added, and says what it could not remove.
+**Giving access.** The host makes the read key and the new rules, and signs the request: the repository, the branches, the public key, and if the repository has to be created. After the approval the keeper creates it if needed (always private), adds the read key and its own write key, and only then the host adds the rules. If a step fails, the keeper removes the keys that it added, and says what it could not remove.
 
 **What is left:**
 

@@ -98,7 +98,8 @@ function gitCard({ level, app, hosts, error }) {
 
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
-  const lists = () => [hostList(data.hosts, data.passkeys, again, data.version), passkeyList(data.passkeys, data.removals, data.hosts, again)];
+  const lists = () => [hostList(data.hosts, data.passkeys, again, data.version), passkeyList(data.passkeys, data.removals, data.hosts, again),
+    ...(data.keeper ? [section(T.gitTitle, gitCard(data.keeper))] : [])];
   const draw = () => {
     const open = [...document.querySelectorAll('.host[open]')].map((h) => h.dataset.name);
     const fresh = lists();
@@ -114,7 +115,6 @@ export async function settingsPage(app, data) {
   }
   let shown = lists();
   app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), choice(), ...shown,
-    ...(data.keeper ? [section(T.gitTitle, gitCard(data.keeper))] : []),
     section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))),
     // The AGPL asks to offer the source to whoever uses this over the network. Whoever changes Nedry points it to their own.
     el('p', { class: 'small source' }, `${T.freeSoftware} `, el('a', { href: 'https://github.com/andreub/nedry', rel: 'noreferrer' }, T.source)));

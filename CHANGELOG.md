@@ -11,7 +11,7 @@ Git and GitHub for agents that have no credential that writes. It is an **option
 - **Clone and pull without asking**, only the repositories in the policy. Each requester has its own key for each one, and that key can only read.
 - **`git push` with your approval**: the phone shows the repository, the branch, the commits and the files, as the host saw them. A push that does not only add commits, or that changes the workflows of GitHub, is red and has to be held. Never to `main`.
 - **Open the pull request too**, with `nedry push --pr`. Merging it is still yours.
-- **Ask for a repository, or for a new one**, with `nedry access`: one approval makes the keys and the rules. New ones are private, unless the policy allows public ones.
+- **Ask for a repository, or for a new one**, with `nedry access`: one approval makes the keys and the rules. New ones are always private.
 - **Delete a branch, or make a tag**, in the same way. Nobody moves or deletes a tag.
 - **The keeper**, the only part that can write to GitHub. It needs the signature of the host and the one of your passkey. You choose where it runs, inside the hub or in a container of its own, and `examples/hub/github-setup` says the risk of each.
 
@@ -20,6 +20,8 @@ To explore it, with a pretend GitHub: `demo/demo.sh tour 0.7`.
 ### When you update
 
 - Update the hub first: an older one does not know the page of a push.
+- To run the keeper in its own container, install the new `nedry-hub-update` first: the one of 0.6.0 would leave the keeper in the old version.
+- Access to a repository changes two of its settings: workflows that do not say their `permissions` can only read, and the main branch of a public one only takes pull requests.
 - Agents that use the skill need the new one: `nedry skill setup`, as their user.
 - A policy with `can: git-push` is not valid for an older host, which then refuses everything: update the host before you write it.
 

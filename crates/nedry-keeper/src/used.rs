@@ -27,6 +27,10 @@ impl Used {
         if name.is_empty() || name.contains(['\n', '\r']) {
             return Err("the order has no valid name".into());
         }
+        // The first look at the time was before GitHub answered something.
+        if until <= now {
+            return Err("the approval came too late".into());
+        }
         if self.all.iter().any(|(_, n)| n == name) {
             return Err("this order was used already".into());
         }
@@ -56,6 +60,9 @@ mod tests {
         // Another host may use the same id, and what ended by itself is forgotten.
         again.take("host-b one", 300, 200).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "300 host-b one\n");
+        // The time ended while GitHub answered something else.
+        assert!(again.take("host-c one", 300, 300).is_err());
+        again.take("host-c one", 300, 299).unwrap();
         assert!(again.take("a\nb", 300, 200).is_err());
         std::fs::write(&file, "what\n").unwrap();
         assert!(Used::load(file).is_err());

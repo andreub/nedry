@@ -35,7 +35,8 @@ case $level in
     mkdir -p keeper
     chown 65533:65533 keeper
     chmod 700 keeper
-    echo 'COMPOSE_FILE=compose.yaml:compose.keeper.yaml' >> .env
+    # On a line of its own, also if the file does not end with one.
+    printf '\nCOMPOSE_FILE=compose.yaml:compose.keeper.yaml\n' >> .env
     printf '\n# The module of GitHub: the keeper is in compose.keeper.yaml.\nkeeper: {level: apart}\n' >> hub.yaml
     command='docker compose exec -T keeper nedry-keeper trust'
     ;;

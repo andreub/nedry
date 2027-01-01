@@ -121,12 +121,18 @@ pub fn give(api: &impl Calls, access: &Access, write_key: &str, late: &dyn Fn() 
         let stay: Vec<&str> = added
             .into_iter()
             .filter(|(id, _)| {
+                // It is not known if it is there.
+                let Some(id) = id else { return true };
                 let gone = api.call(As::Token(&key), "DELETE", &format!("{}/keys/{id}", at(repo)), &Value::Null);
                 !gone.is_ok_and(|(status, _)| matches!(status, 204 | 404))
             })
             .map(|(_, title)| title)
             .collect();
-        let stay = if stay.is_empty() { String::new() } else { format!("; remove these keys at GitHub: {}", stay.join(", ")) };
+        let stay = if stay.is_empty() {
+            String::new()
+        } else {
+            format!("; remove these keys at GitHub, if they are there: {}", stay.join(", "))
+        };
         format!("{made}{e}{stay}")
     })
 }
@@ -153,7 +159,7 @@ fn set_up<'a>(
     access: &'a Access,
     write_key: &str,
     still: &dyn Fn() -> Result<()>,
-    added: &mut Vec<(u64, &'a str)>,
+    added: &mut Vec<(Option<u64>, &'a str)>,
 ) -> Result<()> {
     let (repo, who) = (&access.repo, As::Token(key));
     let at = at(repo);
@@ -186,9 +192,12 @@ fn set_up<'a>(
         let body = json!({ "title": title, "key": wanted, "read_only": read_only });
         let answer = api.call(who, "POST", &format!("{at}/keys"), &body);
         let id = match &answer {
-            Ok((_, made)) => made.get("id").and_then(Value::as_u64),
-            // The answer was lost: it may be there.
-            Err(_) => find_key(api, who, &at, &wanted).ok().flatten().and_then(|k| k.get("id").and_then(Value::as_u64)),
+            Ok((status, made)) => (*status < 300).then(|| made.get("id").and_then(Value::as_u64)),
+            // The answer was lost: it may be there, and this may not be able to tell.
+            Err(_) => match find_key(api, who, &at, &wanted) {
+                Ok(there) => there.map(|k| k.get("id").and_then(Value::as_u64)),
+                Err(_) => Some(None),
+            },
         };
         if let Some(id) = id {
             added.push((id, title_of(title, access)));
@@ -373,7 +382,31 @@ pub(crate) mod tests {
         let stuck = Fake { breaks: vec![("DELETE", 500)], ..with(true) };
         asked.set(0);
         let said = give(&stuck, &access(false), WRITE, &late).unwrap_err();
-        assert!(said.contains("remove these keys at GitHub: nedry/keeper/write, nedry/host-a/bot/read"), "{said}");
+        let both = "remove these keys at GitHub, if they are there: nedry/keeper/write, nedry/host-a/bot/read";
+        assert!(said.contains(both), "{said}");
+    }
+
+    #[test]
+    fn a_key_that_may_be_there_is_said() {
+        // GitHub adds the key, its answer is lost, and it does not answer any more.
+        struct Gone(Fake, std::cell::Cell<bool>);
+        impl Calls for Gone {
+            fn call(&self, who: As, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+                if self.1.get() {
+                    return Err("GitHub did not answer".into());
+                }
+                let said = self.0.call(who, method, path, body);
+                if method == "POST" && path.ends_with("/keys") {
+                    self.1.set(true);
+                    return Err("GitHub did not answer".into());
+                }
+                said
+            }
+        }
+        let api = Gone(with(true), std::cell::Cell::new(false));
+        let said = give(&api, &access(false), WRITE, &|| false).unwrap_err();
+        assert!(said.contains("if they are there: nedry/keeper/write"), "{said}");
+        assert_eq!(titles(&api.0), [("nedry/keeper/write".to_owned(), false)]);
     }
 
     #[test]

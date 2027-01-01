@@ -831,6 +831,9 @@ pub struct KeeperState {
     pub app: bool,
     /// It knows the keys of the host that asks.
     pub host: bool,
+    /// Where it may push for that host: `owner/name`.
+    #[serde(default)]
+    pub repos: Vec<String>,
     pub error: Option<String>,
 }
 

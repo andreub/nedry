@@ -87,8 +87,8 @@ pub struct Hub {
     link: Arc<Mutex<HubReport>>,
 }
 
-/// What the hub answers about the keeper: nothing if this host can use it, or why not.
-pub fn keeper_says(status: u16, body: &[u8]) -> std::result::Result<(), String> {
+/// What the hub answers about the keeper, if this host can use it, or why not.
+pub fn keeper_says(status: u16, body: &[u8]) -> std::result::Result<KeeperState, String> {
     if status != 200 {
         return Err("the hub does not have the GitHub module on".into());
     }
@@ -99,7 +99,7 @@ pub fn keeper_says(status: u16, body: &[u8]) -> std::result::Result<(), String> 
             Err("the keeper does not know this host yet. The admin has to give it what `sudo nedry keeper trust` prints".into())
         }
         KeeperState { app: false, .. } => Err("the keeper has no GitHub App yet: create it in the settings of the hub".into()),
-        _ => Ok(()),
+        good => Ok(good),
     }
 }
 
@@ -291,7 +291,7 @@ impl Hub {
     }
 
     /// Whether the keeper can do something for this host. Asked before anybody has to approve it.
-    pub fn keeper_ready(&self) -> std::result::Result<(), String> {
+    pub fn keeper_ready(&self) -> std::result::Result<KeeperState, String> {
         let (status, body) = self.get_now("/api/v1/keeper").map_err(|e| format!("the hub cannot be reached: {e}"))?;
         keeper_says(status, &body)
     }

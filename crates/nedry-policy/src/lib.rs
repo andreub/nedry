@@ -331,6 +331,12 @@ impl Policy {
         self.rules.iter().any(|r| r.can == Can::GitPush && r.from.is_none() && r.who == requester && r.repos.contains(repo))
     }
 
+    /// The branches of that repository that it may ask to push to, as the rules say them.
+    pub fn branches(&self, requester: &str, repo: &Repo) -> Vec<String> {
+        let mine = |r: &&Rule| r.can == Can::GitPush && r.from.is_none() && r.who == requester && r.repos.contains(repo);
+        self.rules.iter().filter(mine).flat_map(|r| r.branches.iter().map(|b| b.text.clone())).collect()
+    }
+
     /// Whether that requester may ask to push to that branch.
     pub fn push(&self, requester: &str, repo: &Repo, branch: &Branch) -> Option<PushRule> {
         let rule = self.rules.iter().find(|r| {

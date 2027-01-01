@@ -10,7 +10,7 @@ use nedry_core::{
     AccessFacts, AskAccess, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, MAX_REASON_CHARS, OrderKind, PendingAccess,
     PolicyChange, Requester, access_code, b64,
 };
-use nedry_policy::{own_branches, with_access};
+use nedry_policy::{Policy, with_access};
 
 use crate::daemon::{Daemon, Out, Question, Stop, audit, now, state_of};
 use crate::host_key::HostKey;
@@ -59,7 +59,7 @@ impl Drop for Place<'_> {
     }
 }
 
-/// Takes away the new key when it is dropped, unless the access was given.
+/// Takes away the new key when it is dropped, unless it was approved: then GitHub may have it, and asking again uses the same.
 struct NewKey<'a> {
     daemon: &'a Daemon,
     ask: (&'a str, &'a nedry_core::Repo),
@@ -92,15 +92,21 @@ impl Daemon {
         let mut givers = config::approvers(&self.dir).map_err(missing)?;
         givers.retain(|k| k.policy);
         if givers.is_empty() {
-            return Err(missing("no passkey may change the policy here: sudo nedry approver add NAME --policy".into()));
+            return Err(missing("no passkey may change the policy here: sudo nedry approver policy NAME DEVICE on".into()));
         }
         let mut names: Vec<&str> = givers.iter().map(|k| k.approver.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        self.hub.keeper_ready().map_err(missing)?;
+        let keeper = self.hub.keeper_ready().map_err(missing)?;
 
         let old = self.texts().map_err(missing)?;
         let policy = with_access(&old.0, &who.name, &repo, &names).map_err(refuse)?;
+        let known = keeper.repos.contains(&format!("{}/{}", repo.owner(), repo.name()));
+        if policy == old.0 && known && keys::read_key(&self.dir, &who.name, &repo).is_file() {
+            return Err(refuse(format!("{} has access to {repo} already", who.name)));
+        }
+        // Its own ones, or what the rules said before.
+        let branches = Policy::parse(&policy).map_err(refuse)?.branches(&who.name, &repo);
         let slot = self.limiter.begin(&who.label(), &self.config.limits, Instant::now()).map_err(refuse)?;
         if self.giving.swap(true, Ordering::SeqCst) {
             return Err(refuse("another access is waiting for an answer".into()));
@@ -115,7 +121,7 @@ impl Daemon {
             requester: who.clone(),
             repo: repo.clone(),
             create,
-            branches: vec![own_branches(&who.name)],
+            branches: branches.clone(),
             reason,
             key_title: keys::title(&self.config.host, &who.name),
             read_key,
@@ -134,7 +140,7 @@ impl Daemon {
         let answer = self.wait_answer(cli, &question, &credentials);
         self.hub.forget(&id);
         drop(shown);
-        let given = answer.and_then(|a| self.give(pending, a, who, &policy));
+        let given = answer.and_then(|a| self.give(pending, a, who, &policy, &mut key.stays));
         drop(slot);
         let (state, kind) = match &given {
             Ok(()) => ("succeeded", EventKind::Done),
@@ -142,11 +148,10 @@ impl Daemon {
             Err((1, _)) => ("failed", EventKind::Failed),
             Err(stop) => state_of(stop),
         };
-        key.stays |= given.is_ok();
         self.tell(&event, kind);
         self.hub.report(&id, state, (state == "failed").then_some(1));
         given?;
-        let said = format!("nedry: you can read {repo}, and ask to push to {}\n", own_branches(&who.name));
+        let said = format!("nedry: you can read {repo}, and ask to push to {}\n", branches.join(", "));
         cli.send(&CliEvent::Output { err: true, data: b64(said.as_bytes()) });
         Ok(0)
     }
@@ -158,7 +163,8 @@ impl Daemon {
     }
 
     /// Checks the answer against the files in force now, has the keeper set it up at GitHub, and changes the policy.
-    fn give(&self, pending: PendingAccess, answer: Answer, who: &Requester, policy: &str) -> Result<(), Stop> {
+    /// `sent` says that the keeper got it.
+    fn give(&self, pending: PendingAccess, answer: Answer, who: &Requester, policy: &str, sent: &mut bool) -> Result<(), Stop> {
         let assertion = self.assertion(answer, who)?;
         let no = |e: String| (EXIT_UNAVAILABLE, e);
         // It may be locked since it asked.
@@ -183,6 +189,7 @@ impl Daemon {
         self.hub.report(&id, "running", None);
         // It takes some seconds, and every other request needs these files meanwhile.
         let order = HostKey::load(&self.dir).and_then(|key| key.order(OrderKind::Access, &signed, &assertion));
+        *sent |= order.is_ok();
         let end = order.and_then(|order| self.hub.order(&order, None)).and_then(|_| {
             let _writing = self.rules.write().unwrap_or_else(PoisonError::into_inner);
             let _lock = config::lock_keys(&self.dir)?;

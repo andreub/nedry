@@ -11,12 +11,10 @@ pub fn own_branches(who: &str) -> String {
 }
 
 /// The policy with access to `repo` for `who`, a requester of this host: it reads without asking, and pushes to its own
-/// branches when one of `approvers` says so. Whatever this cannot do in a safe way is refused, to be written by hand.
+/// branches when one of `approvers` says so. The same text if it has both already. Whatever
+/// this cannot do in a safe way is refused, to be written by hand.
 pub fn with_access(text: &str, who: &str, repo: &Repo, approvers: &[&str]) -> Result<String, String> {
     let old = Policy::parse(text)?;
-    if old.pushes_to(who, repo) {
-        return Err(format!("{who} can push to {repo} already"));
-    }
     if approvers.is_empty() || !approvers.iter().chain([&who]).all(|name| valid_name(name)) {
         return Err("access needs a requester and somebody who approves its pushes".into());
     }
@@ -26,10 +24,16 @@ pub fn with_access(text: &str, who: &str, repo: &Repo, approvers: &[&str]) -> Re
             "id": format!("{who} reads {repo}"), "who": who, "can": "git-read", "repos": [repo], "approval": "never",
         }));
     }
-    rules.push(serde_json::json!({
+    if !old.pushes_to(who, repo) {
+        rules.push(serde_json::json!({
         "id": format!("{who} pushes to {repo}"), "who": who, "can": "git-push", "repos": [repo],
         "branches": [own_branches(who)], "approval": "required", "approvers": approvers,
-    }));
+        }));
+    }
+    // The rules are there, and only the keeper may not know it.
+    if rules.is_empty() {
+        return Ok(text.to_owned());
+    }
     let new_text =
         inserted(text, &rules).ok_or("the rules of the policy are not written as a list with one rule after another")?;
     // The text was changed without understanding all of YAML. This is what makes it safe: the same requesters, the same rules
@@ -132,7 +136,7 @@ mod tests {
     #[test]
     fn a_second_repository_and_a_repository_that_it_reads_already() {
         let text = with_access(&format!("version: 1\nrules:\n{RUN}"), "bot", &web(), &["admin"]).unwrap();
-        assert!(with_access(&text, "bot", &web(), &["admin"]).unwrap_err().contains("already"));
+        assert_eq!(with_access(&text, "bot", &web(), &["admin"]).unwrap(), text, "there is nothing to add");
         let text = with_access(&text, "bot", &"github:example/other".parse().unwrap(), &["admin", "guest"]).unwrap();
         assert_eq!(Policy::parse(&text).unwrap().rules.len(), 5);
 

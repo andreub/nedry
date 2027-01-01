@@ -324,7 +324,7 @@ In both, somebody who takes over the host of the agent finds no key that writes:
 
 4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. It gets into the repositories that it creates by itself; any other one you add once, at GitHub.
 
-Then the agent asks with `nedry access`, and your approval makes the keys and writes these rules in the policy of its host:
+Then the agent asks with `nedry access`. Your approval makes the keys, and changes two settings of the repository, so that a branch cannot change the main one: workflows that do not say which `permissions` they need can only read, and in a public repository the main branch only takes pull requests (you can skip it). If a workflow of yours stops working, write its `permissions` in it. It also writes these rules in the policy of the host:
 
 ```yaml
   - id: bot-read
@@ -342,7 +342,7 @@ Then the agent asks with `nedry access`, and your approval makes the keys and wr
     approvers: [admin]
 ```
 
-**To turn it off:** remove `keeper` from `hub.yaml` (level 2: also `COMPOSE_FILE` from `.env`, and `docker compose up -d --remove-orphans`), and `github` from each `nedryd.yaml`. Uninstall the App at GitHub, and delete the keys called `nedry/…` in the settings of each repository.
+**To turn it off:** remove `keeper` from `hub.yaml` (level 2: also `COMPOSE_FILE` from `.env`, and `docker compose up -d --remove-orphans`), and run `docker compose restart hub`. Take `github` out of each `nedryd.yaml`, and `sudo systemctl restart nedryd` there. To revoke what it had, uninstall the App at GitHub and delete the keys called `nedry/…` in the settings of each repository.
 
 **Post-quantum:** reading and pushing go over SSH with a post-quantum key exchange, or not at all. The API of GitHub does not offer it. Only keys, permissions and the text of pull requests go that way, never your code.
 

@@ -176,6 +176,13 @@ fn access_page(a: &Access, code: &str) -> String {
     let new = if a.create { "<b>yes, private / sí, privado</b>" } else { "no / no" };
     row(&mut html, "It is created / Se crea", new);
     row(&mut html, "May read it / Puede leerlo", "always / siempre");
+    if !a.create {
+        row(
+            &mut html,
+            "Changes its settings / Cambia sus ajustes",
+            "workflows only read by default / los workflows solo leen por defecto",
+        );
+    }
     row(&mut html, "May ask to push to / Puede pedir subir a", &text(&a.branches.join(", "), ""));
     row(
         &mut html,

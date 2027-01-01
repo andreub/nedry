@@ -28,6 +28,8 @@ const MAX_ORDER: usize = MAX_MESSAGE_BYTES * 2;
 const AT_ONCE: usize = 2;
 /// The next bytes of a host.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// All of them: a slow host does not keep the place of another one for long.
+const WHOLE: Duration = Duration::from_secs(150);
 
 /// Where the keeper runs. Whoever installs the hub chooses it: there is no usual value.
 #[derive(Deserialize)]
@@ -67,8 +69,11 @@ pub struct Module {
 #[derive(Serialize)]
 pub struct Shown {
     level: u8,
-    app: bool,
+    /// The name of its App at GitHub.
+    app: Option<String>,
     hosts: Vec<String>,
+    #[serde(skip)]
+    given: Vec<String>,
     /// Why it does not work, if it does not.
     error: Option<String>,
 }
@@ -112,12 +117,12 @@ impl Module {
     }
 
     pub async fn shown(self: &Arc<Self>) -> Shown {
-        let (app, hosts, error) = match self.ask(Ask::State, None).await {
-            Ok(Answer::State { app, hosts, .. }) => (app.is_some(), hosts, None),
-            Ok(Answer::Failed(why)) | Err(why) => (false, Vec::new(), Some(why)),
-            Ok(Answer::Done(_)) => (false, Vec::new(), Some("the keeper answered something else".into())),
+        let (app, hosts, given, error) = match self.ask(Ask::State, None).await {
+            Ok(Answer::State { app, hosts, given, .. }) => (app, hosts, given, None),
+            Ok(Answer::Failed(why)) | Err(why) => (None, Vec::new(), Vec::new(), Some(why)),
+            Ok(Answer::Done(_)) => (None, Vec::new(), Vec::new(), Some("the keeper answered something else".into())),
         };
-        Shown { level: self.level, app, hosts, error }
+        Shown { level: self.level, app, hosts, given, error }
     }
 }
 
@@ -128,8 +133,11 @@ pub async fn state(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderM
         Err(status) => return status.into_response(),
     };
     let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
-    let Shown { app, hosts, error, .. } = module.shown().await;
-    Json(KeeperState { app, host: hosts.contains(&host), error }).into_response()
+    let Shown { app, hosts, given, error, .. } = module.shown().await;
+    // Only what is of that host.
+    let mine = |line: &String| line.split_once(' ').filter(|(of, _)| *of == host).map(|(_, repo)| repo.to_owned());
+    let repos = given.iter().filter_map(mine).collect();
+    Json(KeeperState { app: app.is_some(), host: hosts.contains(&host), repos, error }).into_response()
 }
 
 /// Takes an order to the keeper: the length of it, the order, and the pack.
@@ -143,7 +151,8 @@ pub async fn order(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderM
     let Ok(_room) = module.room.try_acquire() else {
         return no(StatusCode::TOO_MANY_REQUESTS, "the hub has too many pushes now: try again in a minute".into());
     };
-    let (order, pack) = match receive(body, &module.data).await {
+    let got = tokio::time::timeout(WHOLE, receive(body, &module.data)).await;
+    let (order, pack) = match got.unwrap_or_else(|_| Err("the push took too long to arrive".into())) {
         Ok(got) => got,
         Err(why) => return no(StatusCode::BAD_REQUEST, why),
     };
@@ -200,9 +209,9 @@ async fn receive(body: Body, folder: &Path) -> Result<(Order, (File, u64)), Stri
 pub async fn page(State(hub): Shared, ConnectInfo(peer): From) -> Response {
     let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
     if hub.viewer(peer).await.is_err() {
-        return hub.for_viewers(peer, crate::list::Screen::Github { ready: false }).await;
+        return hub.for_viewers(peer, crate::list::Screen::Github { app: None }).await;
     }
-    hub.page.render_form(&crate::list::Screen::Github { ready: module.shown().await.app })
+    hub.page.render_form(&crate::list::Screen::Github { app: module.shown().await.app })
 }
 
 #[derive(Deserialize)]

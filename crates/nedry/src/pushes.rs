@@ -76,9 +76,13 @@ impl Daemon {
         }
         let read_key = keys::read_key(&self.dir, &who.name, &repo);
         if !read_key.is_file() {
-            return Err(missing(format!("there is no key for it yet: sudo nedry key add {} {repo}", who.name)));
+            return Err(missing(format!("there is no key for it yet: nedry access {repo}")));
         }
-        self.hub.keeper_ready().map_err(missing)?;
+        let keeper = self.hub.keeper_ready().map_err(missing)?;
+        // Before anybody is asked: without this, the approval would be for nothing.
+        if !keeper.repos.contains(&format!("{}/{}", repo.owner(), repo.name())) {
+            return Err(missing(format!("the keeper may not push to {repo} for this host yet: nedry access {repo}")));
+        }
         let credentials = self.credentials(&rule.approvers).map_err(refuse)?;
         let (folder, max) = self.packs();
         let max = max.min(MAX_PACK);

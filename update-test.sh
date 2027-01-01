@@ -7,7 +7,7 @@ name=nedry-update-test-$$
 # The same path here and in the container, because Docker mounts it from this machine.
 dir=$(cd "$(mktemp -d /tmp/$name.XXXXXX)" && pwd -P)
 clean() {
-  OTHER=x docker compose -p "$name" -f "$dir/hub/compose.yaml" down -t 0 > /dev/null 2>&1 || true
+  OTHER=x docker compose -p "$name" -f "$dir/hub/compose.yaml" down -t 0 --remove-orphans > /dev/null 2>&1 || true
   docker run --rm -v "$dir:/x" "$name/tool" sh -c 'rm -rf /x/* /x/.[!.]*' 2> /dev/null || true
   rmdir "$dir" 2> /dev/null || true
   # shellcheck disable=SC2046
@@ -112,7 +112,8 @@ services:
     volumes: ["$dir/hub/keeper:/keeper"]
 C
 fresh
-tool "cd $dir/hub && mkdir keeper && echo used > keeper/used && echo COMPOSE_FILE=compose.yaml:keeper.yaml >> .env && OTHER=x docker compose up -d 2> /dev/null; sleep 1" > /dev/null
+tool "cd $dir/hub && mkdir keeper && echo used > keeper/used && echo COMPOSE_FILE=compose.yaml:keeper.yaml >> .env && export OTHER=x && docker compose up -d 2> /dev/null" > /dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(cat "$dir/hub/keeper/runs" 2> /dev/null)" = 1.0.0 ] && break; sleep 1; done
 keeper_is() { [ "$(cat "$dir/hub/keeper/runs")" = "$1" ] && grep -q used "$dir/hub/keeper/used" || bad "the keeper is not $1"; }
 keeper_is 1.0.0
 update 1.6.0 1 1.0.0 '1.0.0 works again'; keeper_is 1.0.0

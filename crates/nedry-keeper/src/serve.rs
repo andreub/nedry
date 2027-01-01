@@ -69,7 +69,13 @@ pub enum Ask {
 pub enum Answer {
     Done(String),
     Failed(String),
-    State { version: String, app: Option<String>, hosts: Vec<String> },
+    /// `given` is which host may push where: `host owner/name`.
+    State {
+        version: String,
+        app: Option<String>,
+        hosts: Vec<String>,
+        given: Vec<String>,
+    },
 }
 
 pub struct Service {
@@ -93,6 +99,7 @@ impl Service {
                         version: env!("CARGO_PKG_VERSION").into(),
                         app: self.keeper.api.slug(),
                         hosts: hosts.into_iter().map(|h| h.host).collect(),
+                        given: self.keeper.given(),
                     };
                 }
                 Err(e) => Err(e),

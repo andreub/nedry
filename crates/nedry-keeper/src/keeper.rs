@@ -51,6 +51,7 @@ impl<A: Calls> Keeper<A> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(e) => return Err(format!("{}: {e}", data.join("given").display())),
         };
+        ssh::known_hosts(&data, &server)?;
         Ok(Keeper { data, used: Mutex::new(used), given: Mutex::new(given), api, server })
     }
 
@@ -63,6 +64,11 @@ impl<A: Calls> Keeper<A> {
             (OrderKind::Access, None) => self.access(&order::access(order, &hosts, now())?),
             _ => Err("the order is not complete".into()),
         }
+    }
+
+    /// Which host may push where.
+    pub fn given(&self) -> Vec<String> {
+        lock(&self.given).iter().cloned().collect()
     }
 
     /// Once, and before anything changes.
@@ -110,7 +116,8 @@ impl<A: Calls> Keeper<A> {
         let mut all = given.clone();
         all.insert(place(&access.host, &access.repo));
         let text: String = all.iter().map(|l| format!("{l}\n")).collect();
-        crate::write_private(&self.data.join("given"), text.as_bytes())?;
+        crate::write_private(&self.data.join("given"), text.as_bytes())
+            .map_err(|e| format!("GitHub is ready, but the keeper could not write it down: ask again ({e})"))?;
         *given = all;
         Ok(String::new())
     }
@@ -224,7 +231,7 @@ mod tests {
 
         // A server with another key is not GitHub.
         let other = Server { host_key: Server::default().host_key, ..server };
-        let keeper = Keeper { server: other, ..keeper };
+        let keeper = Keeper::load(at.join("data"), keeper.api, other).unwrap();
         assert!(keeper.take(&order_for(&w, &what("d", "bot/y")), Some(open())).unwrap_err().contains("did not take it"));
         assert_eq!(branch("bot/y"), "");
         std::fs::remove_dir_all(at).unwrap();

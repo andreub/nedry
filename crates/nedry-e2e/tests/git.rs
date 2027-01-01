@@ -783,6 +783,28 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
 
 #[test]
 #[ignore = "needs systemd"]
+fn access_again_tells_a_keeper_that_does_not_know_it() {
+    let (mut w, _server, _api) = pushing_at(true);
+    let policy = || std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
+    let before = policy();
+    // As when the rules were written by hand, or the keeper is a new one.
+    w.stop_keeper();
+    std::fs::remove_file(w.dir.join("keeper/given")).unwrap();
+    w.start_keeper();
+    // Nobody is asked to approve what cannot be done.
+    fails(&push(&w, &["origin", "HEAD:bot/x"]).output().unwrap(), "nedry access github:example/web");
+    let (asked, request) = ask_access(&w, &["github:example/web"]);
+    assert_eq!((&request["branches"], &request["replaces"]), (&json!(["bot/*"]), &request["policy_sha256"]));
+    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert_eq!((ended.code, std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap()), (0, before), "{}", ended.stderr);
+    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
+    w.deny(&asked.id);
+    assert_ne!(asked.end().code, 0);
+}
+
+#[test]
+#[ignore = "needs systemd"]
 fn access_to_a_repository_takes_one_approval() {
     let (w, _server, api) = ready(false);
     let (repo, url) = ("github:example/secret", "git@github.com:example/secret.git");
@@ -818,7 +840,8 @@ fn access_to_a_repository_takes_one_approval() {
     let ended = asked.end();
     assert!(ended.code != 0 && ended.stderr.contains("GitHub answered 422"), "{}", ended.stderr);
     w.reaches(&id, "failed");
-    assert!(!key.exists() && policy() == before);
+    // The key of here stays for the next try: GitHub may have it.
+    assert!(key.exists() && policy() == before);
     std::fs::remove_file(w.dir.join("api/fails")).unwrap();
 
     let (asked, request) = ask_access(&w, &["--reason", "To fix the title", repo]);

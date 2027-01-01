@@ -504,7 +504,7 @@ fn github(dir: &Path, all: &mut Checks) {
             crate::hub::keeper_says(answer.status, &answer.body)
         });
         match ready {
-            Ok(()) => all.check(true, "GitHub: the keeper takes the orders of this host"),
+            Ok(_) => all.check(true, "GitHub: the keeper takes the orders of this host"),
             Err(e) => all.check(false, &format!("GitHub: {e}")),
         }
         return;

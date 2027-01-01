@@ -1563,6 +1563,9 @@ fn the_module_of_github_from_the_phone() {
     // What comes back without having started here is not used.
     b.open("/github?code=the-code&state=other");
     b.phase("there");
+    // Whoever left before choosing the repositories can go on.
+    let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
+    assert_eq!(to, "https://github.com/apps/nedry-x/installations/new");
     assert_eq!(api.seen.lock().unwrap().len(), 1);
 
     let ask = || {
@@ -1589,7 +1592,9 @@ fn the_module_of_github_from_the_phone() {
     let asked = ask();
     open(&mut b);
     let seen = b.text("main");
-    for part in ["example/web", "bot@host-a", "arreglar el título", "bot/*", "Nunca podrá subir a la rama principal"] {
+    for part in
+        ["example/web", "bot@host-a", "arreglar el título", "bot/*", "Nunca podrá subir a la rama principal", "solo podrán leer"]
+    {
         assert!(seen.contains(part), "{part:?} is not in {seen}");
     }
     b.shot("G4-access");

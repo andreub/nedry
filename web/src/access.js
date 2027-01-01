@@ -13,7 +13,7 @@ export async function accessRequestPage(app, data) {
   const code = hex(await challenge(CONTEXT, bytes)).slice(0, 8);
   document.title = `Nedry: ${r.host}`;
   const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
-  const gets = [...(r.create ? [T.isNew] : []), T.mayRead, T.mayAsk, T.neverMain].map((t) => el('li', {}, t));
+  const gets = [...(r.create ? [T.isNew] : []), T.mayRead, T.mayAsk, T.neverMain, ...(r.create ? [] : [T.limits])].map((t) => el('li', {}, t));
   const warnings = oddSeen ? [el('section', { class: 'cell wide bad warn', 'aria-label': T.warnings }, el('ul', {}, el('li', {}, icon('warn'), el('div', {}, T.flags.odd))))] : [];
   const body = panel('access', heading({ access: what }), whoCell(r.requester.name, r.host), accessCell(what), whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
     cell(['key', T.itGets], 'wide what', el('ul', {}, gets), small(`${T.itsBranches} `, el('code', {}, ...safe(r.branches.join(', '))))), ...warnings);

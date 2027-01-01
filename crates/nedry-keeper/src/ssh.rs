@@ -1,7 +1,7 @@
 //! The keys that write, and the connection that uses them. Only `ssh` and `ssh-keygen` run here, never `git`.
 
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -74,6 +74,11 @@ pub fn write_key(data: &Path, repo: &Repo) -> Result<String, String> {
     }
 }
 
+/// Once, when it starts: a push that writes it again could leave another one without it for a moment.
+pub fn known_hosts(data: &Path, server: &Server) -> Result<(), String> {
+    crate::write_private(&data.join("known-hosts"), format!("github {}\n", server.host_key).as_bytes())
+}
+
 fn key_exchange() -> Result<String, String> {
     let known = Command::new(SSH).env_clear().args(["-Q", "kex"]).output().map(|o| o.stdout).unwrap_or_default();
     let known = String::from_utf8_lossy(&known);
@@ -99,14 +104,6 @@ pub fn push(
         return Err(format!("the keeper has no key for {repo}: ask for access to it first"));
     }
     let known = data.join("known-hosts");
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&known)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("github {}\n", server.host_key).as_bytes()))
-        .map_err(|e| format!("{}: {e}", known.display()))?;
     let options = [
         "BatchMode=yes".to_owned(),
         "IdentitiesOnly=yes".into(),

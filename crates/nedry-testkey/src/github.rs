@@ -25,7 +25,8 @@ struct Account {
     last: u64,
     /// The repository, the number, the title, the key, and if it only reads.
     keys: Vec<(String, u64, String, String, bool)>,
-    pulls: Vec<(String, Value)>,
+    /// The repository, `head`, `base`, and what GitHub says of it.
+    pulls: Vec<(String, String, String, Value)>,
     rules: BTreeSet<String>,
 }
 
@@ -101,6 +102,17 @@ fn request(io: &mut impl BufRead) -> Option<(String, Value)> {
     Some((head, serde_json::from_slice(&body).unwrap_or_default()))
 }
 
+/// `%41` is `A`.
+fn decoded(text: &str) -> String {
+    let mut bytes = text.bytes();
+    let mut out = Vec::new();
+    while let Some(b) = bytes.next() {
+        let hex = |b: Option<u8>| b.and_then(|b| (b as char).to_digit(16)).unwrap() as u8;
+        out.push(if b == b'%' { hex(bytes.next()) * 16 + hex(bytes.next()) } else { b });
+    }
+    String::from_utf8(out).unwrap()
+}
+
 impl Places {
     fn repo(&self, name: &str) -> PathBuf {
         self.git.join("example").join(format!("{name}.git"))
@@ -148,6 +160,13 @@ impl Places {
             ("GET", "/users/example/installation") => return (200, json!({ "id": 5, "account": { "type": "User" } })),
             ("POST", "/user/repos") => {
                 let name = body["name"].as_str().unwrap();
+                // It goes to a shell below, and to a path.
+                if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    || name.starts_with(['.', '-'])
+                    || name.is_empty()
+                {
+                    return no(422, "name is invalid");
+                }
                 let there = self.repo(name);
                 if there.exists() {
                     return no(422, "name already exists on this account");
@@ -166,7 +185,7 @@ impl Places {
         if !self.repo(name).exists() {
             return no(404, "Not Found");
         }
-        let (rest, _) = rest.split_once('?').unwrap_or((rest, ""));
+        let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
         let public = std::fs::read_to_string(self.at.join("public")).is_ok_and(|all| all.lines().any(|l| l == name));
         match (method, rest) {
             ("GET", "/installation") => (200, json!({ "id": 5 })),
@@ -197,10 +216,18 @@ impl Places {
                 self.write_keys(account);
                 if account.keys.len() < before { (204, Value::Null) } else { no(404, "Not Found") }
             }
-            ("GET", "/pulls") => (200, account.pulls.iter().filter(|(of, _)| of == name).map(|(_, pull)| pull.clone()).collect()),
+            ("GET", "/pulls") => {
+                let asked = |field: &str| query.split('&').find_map(|p| p.strip_prefix(field)?.strip_prefix('=')).map(decoded);
+                let (head, base) = (asked("head"), asked("base"));
+                let same = |p: &&(String, String, String, Value)| {
+                    p.0 == name && head == Some(format!("example:{}", p.1)) && base.as_ref() == Some(&p.2)
+                };
+                (200, account.pulls.iter().filter(same).map(|p| p.3.clone()).collect())
+            }
             ("POST", "/pulls") => {
                 let made = json!({ "html_url": format!("https://github.example/pull/{}", account.pulls.len() + 1) });
-                account.pulls.push((name.into(), made.clone()));
+                let text = |field: &str| body[field].as_str().unwrap().to_owned();
+                account.pulls.push((name.into(), text("head"), text("base"), made.clone()));
                 (201, made)
             }
             _ => no(404, "Not Found"),
