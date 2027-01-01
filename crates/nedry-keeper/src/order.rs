@@ -138,7 +138,7 @@ pub(crate) mod tests {
     use super::*;
     use aws_lc_rs::rand::SystemRandom;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
-    use nedry_core::b64;
+    use nedry_core::{HostTrust, TrustedKey, b64};
     use nedry_testkey::{Forge, SoftKey};
     use serde_json::{Value, json};
 
@@ -158,6 +158,30 @@ pub(crate) mod tests {
             let mut mldsa65 = vec![0; ML_DSA_65_SIGNING.signature_len()];
             self.1.sign_with_context(bytes, context, &mut mldsa65).unwrap();
             HostSeal { es256: b64(es256.as_ref()), mldsa65: b64(&mldsa65) }
+        }
+    }
+
+    impl World {
+        /// What the host prints for the keeper.
+        pub fn says(&self) -> HostTrust {
+            let (one, key) = (&self.known[0], &self.known[0].approvers[0]);
+            let key = TrustedKey {
+                approver: key.approver.clone(),
+                credential_id: key.credential_id.clone(),
+                es256: b64(&key.es256),
+                mldsa65: b64(&key.mldsa65),
+                policy: key.policy,
+            };
+            let (es256, mldsa65) = (b64(&one.es256), b64(&one.mldsa65));
+            HostTrust {
+                v: 1,
+                host: one.host.clone(),
+                es256,
+                mldsa65,
+                origin: one.origin.clone(),
+                rp_id: one.rp_id.clone(),
+                approvers: vec![key],
+            }
         }
     }
 

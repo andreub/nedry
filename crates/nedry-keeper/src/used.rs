@@ -1,8 +1,6 @@
 //! The orders that were taken already, so that none is good twice, also after a restart.
 
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 /// One line for each order: until when it has to be remembered, and its name.
@@ -35,16 +33,7 @@ impl Used {
         let mut all: Vec<_> = self.all.iter().filter(|(until, _)| *until > now).cloned().collect();
         all.push((until, name.to_owned()));
         let text: String = all.iter().map(|(until, name)| format!("{until} {name}\n")).collect();
-        let new = self.file.with_extension("new");
-        let write = || {
-            let mut to = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-            to.write_all(text.as_bytes())?;
-            to.sync_all()?;
-            std::fs::rename(&new, &self.file)?;
-            // Without this, a power cut could bring the old list back.
-            self.file.parent().map_or(Ok(()), |folder| std::fs::File::open(folder)?.sync_all())
-        };
-        write().map_err(|e| format!("{}: {e}", self.file.display()))?;
+        crate::write_private(&self.file, text.as_bytes())?;
         self.all = all;
         Ok(())
     }

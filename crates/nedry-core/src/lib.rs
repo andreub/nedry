@@ -820,6 +820,32 @@ pub struct HostSeal {
     pub mldsa65: String,
 }
 
+/// What a host says about itself to the keeper, through the terminal of the owner and never through the hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostTrust {
+    pub v: u32,
+    pub host: String,
+    /// The keys with which the host signs its orders. Base64url, as all the others.
+    pub es256: String,
+    pub mldsa65: String,
+    /// The page where its approvers sign.
+    pub origin: String,
+    pub rp_id: String,
+    pub approvers: Vec<TrustedKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedKey {
+    pub approver: String,
+    pub credential_id: String,
+    pub es256: String,
+    pub mldsa65: String,
+    /// It may also give access to repositories.
+    pub policy: bool,
+}
+
 /// What a host sends to the keeper once it was approved. The pack of a push goes after it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

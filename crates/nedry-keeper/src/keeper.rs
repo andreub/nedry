@@ -2,8 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{Seek, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::Seek;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,9 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nedry_core::{Order, OrderKind, Repo, sha256_of};
 
 use crate::github::{self, Calls};
-use crate::order::{self, GRACE, GoodAccess, GoodPush, Trusted};
+use crate::order::{self, GRACE, GoodAccess, GoodPush};
 use crate::send::Move;
 use crate::ssh::{self, Server};
+use crate::trust;
 use crate::used::Used;
 
 type Result<T> = std::result::Result<T, String>;
@@ -23,11 +23,10 @@ const PUSH: Duration = Duration::from_secs(120);
 
 pub struct Keeper<A> {
     data: PathBuf,
-    hosts: Vec<Trusted>,
     used: Mutex<Used>,
     /// Which host may push where: `host owner/name`.
     given: Mutex<BTreeSet<String>>,
-    api: A,
+    pub(crate) api: A,
     server: Server,
 }
 
@@ -45,21 +44,23 @@ fn place(host: &str, repo: &Repo) -> String {
 }
 
 impl<A: Calls> Keeper<A> {
-    pub fn load(data: PathBuf, hosts: Vec<Trusted>, api: A, server: Server) -> Result<Keeper<A>> {
+    pub fn load(data: PathBuf, api: A, server: Server) -> Result<Keeper<A>> {
         let used = Used::load(data.join("used"))?;
         let given = match std::fs::read_to_string(data.join("given")) {
             Ok(text) => text.lines().map(str::to_owned).collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(e) => return Err(format!("{}: {e}", data.join("given").display())),
         };
-        Ok(Keeper { data, hosts, used: Mutex::new(used), given: Mutex::new(given), api, server })
+        Ok(Keeper { data, used: Mutex::new(used), given: Mutex::new(given), api, server })
     }
 
     /// Does what the order says. `pack` is what goes with a push. What it returns is for the requester.
     pub fn take(&self, order: &Order, pack: Option<File>) -> Result<String> {
+        // Read each time, so what the owner takes away stops at once.
+        let hosts = trust::load(&self.data)?;
         match (order.kind, pack) {
-            (OrderKind::Push, Some(pack)) => self.push(&order::push(order, &self.hosts, now())?, pack),
-            (OrderKind::Access, None) => self.access(&order::access(order, &self.hosts, now())?),
+            (OrderKind::Push, Some(pack)) => self.push(&order::push(order, &hosts, now())?, pack),
+            (OrderKind::Access, None) => self.access(&order::access(order, &hosts, now())?),
             _ => Err("the order is not complete".into()),
         }
     }
@@ -109,14 +110,7 @@ impl<A: Calls> Keeper<A> {
         let mut all = given.clone();
         all.insert(place(&access.host, &access.repo));
         let text: String = all.iter().map(|l| format!("{l}\n")).collect();
-        let (file, new) = (self.data.join("given"), self.data.join("given.new"));
-        let write = || {
-            let mut to = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-            to.write_all(text.as_bytes())?;
-            to.sync_all()?;
-            std::fs::rename(&new, &file)
-        };
-        write().map_err(|e| format!("{}: {e}", file.display()))?;
+        crate::write_private(&self.data.join("given"), text.as_bytes())?;
         *given = all;
         Ok(String::new())
     }
@@ -179,10 +173,10 @@ mod tests {
         }
 
         let api = Fake { repos: RefCell::new(vec![("example/web".into(), true)]), main: Some("trunk"), ..Fake::default() };
-        let World { host, phone, known } = world();
-        let w = World { host, phone, known: Vec::new() };
+        let w: World = world();
+        trust::add(&at.join("data"), &serde_json::to_string(&w.says()).unwrap()).unwrap();
         let server = Server { host: "127.0.0.1".into(), port, host_key: sh(&at, "cut -d' ' -f1,2 host.pub") };
-        let keeper = Keeper::load(at.join("data"), known, api, server.clone()).unwrap();
+        let keeper = Keeper::load(at.join("data"), api, server.clone()).unwrap();
 
         let pack = std::fs::read(at.join("pack")).unwrap();
         let open = || File::open(at.join("pack")).unwrap();
@@ -224,7 +218,7 @@ mod tests {
         assert_eq!((branch("bot/x"), branch("trunk")), (two.to_owned(), one.to_owned()));
         // The same approval again, also after the branch was deleted and the keeper started again.
         sh(&at, "git -c safe.directory='*' -C example/web.git update-ref -d refs/heads/bot/x");
-        let keeper = Keeper::load(at.join("data"), keeper.hosts, keeper.api, server.clone()).unwrap();
+        let keeper = Keeper::load(at.join("data"), keeper.api, server.clone()).unwrap();
         assert!(keeper.take(&push, Some(open())).unwrap_err().contains("used already"));
         assert_eq!(branch("bot/x"), "");
 
