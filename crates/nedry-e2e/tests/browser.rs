@@ -1551,12 +1551,14 @@ fn the_module_of_github_from_the_phone() {
     b.act(json!({ "op": "app" }));
     b.click("a[href='/github']");
     b.phase("make");
+    b.act(json!({ "op": "has", "at": "main", "text": "autor de cada push" }));
     b.shot("G2-app");
     b.click("button.go");
     b.phase("ready");
     b.shot("G3-ready");
     let asked = b.act(json!({ "op": "manifest" }));
     let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read" });
+    assert_eq!(asked["name"], "nedry-host-a-agents");
     assert_eq!((&asked["default_permissions"], &asked["public"]), (&wanted, &json!(false)));
     let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
     assert_eq!(to, "https://github.com/apps/nedry-x/installations/new");
@@ -1566,7 +1568,20 @@ fn the_module_of_github_from_the_phone() {
     // Whoever left before choosing the repositories can go on.
     let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
     assert_eq!(to, "https://github.com/apps/nedry-x/installations/new");
-    assert_eq!(api.seen.lock().unwrap().len(), 1);
+    assert_eq!(api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with("POST")).count(), 1);
+    // The owner gives it another name at GitHub: the button follows it, also when GitHub does not answer later.
+    std::fs::write(w.dir.join("api/slug"), "nedry-other").unwrap();
+    for fails in ["", "GET /app"] {
+        if !fails.is_empty() {
+            std::fs::write(w.dir.join("api/fails"), fails).unwrap();
+        }
+        b.open("/github");
+        b.phase("there");
+        let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
+        assert_eq!(to, "https://github.com/apps/nedry-other/installations/new", "{fails}");
+    }
+    std::fs::remove_file(w.dir.join("api/fails")).unwrap();
+    let heard = api.seen.lock().unwrap().len();
 
     let ask = || {
         Command::new(binary("nedry"))
@@ -1601,7 +1616,7 @@ fn the_module_of_github_from_the_phone() {
     b.click("button.no");
     b.phase("denied");
     assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
-    assert_eq!(api.seen.lock().unwrap().len(), 1, "GitHub heard nothing");
+    assert_eq!(api.seen.lock().unwrap().len(), heard, "GitHub heard nothing");
 
     let asked = ask();
     open(&mut b);

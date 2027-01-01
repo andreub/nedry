@@ -135,7 +135,7 @@ impl Places {
     fn answer(&self, head: &str, what: &str, body: &Value, account: &mut Account) -> (u16, Value) {
         let no = |status: u16, why: &str| (status, json!({ "message": why }));
         // The app proves who it is, and everything else goes with the token that it got.
-        let app = what.starts_with("POST /app/") || what.ends_with("/installation");
+        let app = what == "GET /app" || what.starts_with("POST /app/") || what.ends_with("/installation");
         let allowed = if what.starts_with("POST /app-manifests/") {
             !head.contains("Authorization")
         } else if app {
@@ -155,6 +155,11 @@ impl Places {
             ("POST", "/app-manifests/the-code/conversions") => {
                 let pem = std::fs::read_to_string(self.at.join("app.pem")).unwrap();
                 return (201, json!({ "id": 7, "slug": "nedry-x", "pem": pem, "client_secret": "no" }));
+            }
+            // Its owner can change the name: then it is in the file `slug`.
+            ("GET", "/app") => {
+                let slug = std::fs::read_to_string(self.at.join("slug")).unwrap_or("nedry-x".into());
+                return (200, json!({ "id": 7, "slug": slug.trim() }));
             }
             ("POST", "/app/installations/5/access_tokens") => return (201, json!({ "token": "ghs_pretend" })),
             _ => {}

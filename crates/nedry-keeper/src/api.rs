@@ -68,6 +68,31 @@ impl Api {
         self.app().map(|a| a.slug.clone())
     }
 
+    /// The name that the App has now: its owner can change it at GitHub, which tells nobody. The new one is kept.
+    pub fn name(&self) -> Result<String> {
+        let app = self.app().ok_or("there is no App")?;
+        let (status, said) = self.call(As::App, "GET", "/app", &Value::Null)?;
+        if status != 200 {
+            return Err(format!("GitHub answered {status}"));
+        }
+        let now = named(&said, app.id).ok_or("GitHub answered something else")?;
+        if now == app.slug {
+            return Ok(now);
+        }
+        let mut kept = self.app.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = std::fs::read(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
+        let mut made: Made = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", self.file.display()))?;
+        if made.id != app.id {
+            return Err("the App is another one now".into());
+        }
+        made.slug = now.clone();
+        let bytes = serde_json::to_vec(&made).map_err(|e| e.to_string())?;
+        let new = App::new(made)?;
+        crate::write_private(&self.file, &bytes)?;
+        *kept = Some(Arc::new(new));
+        Ok(now)
+    }
+
     /// `code` comes from GitHub, through the phone, and is good once. There is only one App: to make another, the owner removes
     /// the file of this one.
     pub fn make(&self, code: &str) -> Result<String> {
@@ -118,6 +143,13 @@ impl Api {
         };
         read(answer.status, &answer.body, wait)
     }
+}
+
+/// The name in what GitHub says of the App `id`. It goes in an address.
+fn named(said: &Value, id: u64) -> Option<String> {
+    let name = said.get("slug")?.as_str()?;
+    let good = (1..=100).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    (good && said.get("id")?.as_u64()? == id).then(|| name.to_owned())
 }
 
 /// What GitHub said. An error may come as a page, or without words. A good answer may be empty, and not a page.
@@ -210,6 +242,22 @@ pub(crate) mod tests {
         assert_eq!(read(500, b"<html>", None).unwrap(), (500, Value::Null));
         assert_eq!(read(204, b"", None).unwrap(), (204, Value::Null));
         assert!(read(200, b"<html>", None).is_err());
+    }
+
+    #[test]
+    fn only_a_name_of_this_app_is_kept() {
+        assert_eq!(named(&json!({ "id": 7, "slug": "nedry-web-1-agents" }), 7).unwrap(), "nedry-web-1-agents");
+        for said in [
+            json!({ "id": 8, "slug": "other" }),
+            json!({ "id": 7, "slug": "" }),
+            json!({ "id": 7, "slug": "a/../b" }),
+            json!({ "id": 7, "slug": "x".repeat(101) }),
+            json!({ "id": 7 }),
+            json!({ "slug": "x" }),
+            Value::Null,
+        ] {
+            assert_eq!(named(&said, 7), None, "{said}");
+        }
     }
 
     #[test]

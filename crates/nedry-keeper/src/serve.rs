@@ -61,6 +61,8 @@ pub enum Ask {
     App {
         code: String,
     },
+    /// The name of the App, as GitHub has it now.
+    Name,
     State,
 }
 
@@ -93,6 +95,7 @@ impl Service {
         let done = match ask {
             Ask::Order { order, .. } => self.keeper.take(&order, pack),
             Ask::App { code } => self.keeper.api.make(&code),
+            Ask::Name => self.keeper.api.name(),
             Ask::State => match trust::load(&self.data) {
                 Ok(hosts) => {
                     return Answer::State {
