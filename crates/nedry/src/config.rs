@@ -42,11 +42,9 @@ pub struct Config {
     /// Where the files of the policy come from, such as a checkout of a repository. It is only compared, never applied.
     #[serde(default)]
     pub policy_folder: Option<PolicyFolder>,
+    /// The module of GitHub. Without it this host does nothing with repositories. `github: {}` turns it on.
     #[serde(default)]
-    pub github: GitHub,
-    /// Address of the page that gives access to repositories, without the last `/`. Neither the hub nor a host serves it.
-    #[serde(default)]
-    pub access_page: Option<String>,
+    pub github: Option<GitHub>,
 }
 
 /// Where the repositories are read from.
@@ -57,12 +55,6 @@ pub struct GitHub {
     pub port: u16,
     /// Its public key. A server with another one gets no connection.
     pub host_key: String,
-    /// Where an approved push is given to the gate of its repository.
-    pub api: String,
-    /// The certificates that are good for that address.
-    pub ca: String,
-    /// How long the gate has to do a push. GitHub gives a machine in seconds, except on a bad day.
-    pub gate_seconds: u64,
 }
 
 impl Default for GitHub {
@@ -72,9 +64,6 @@ impl Default for GitHub {
             port: 22,
             // From https://api.github.com/meta, 2026-12-29.
             host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
-            api: "https://api.github.com".into(),
-            ca: "/etc/ssl/certs/ca-certificates.crt".into(),
-            gate_seconds: 240,
         }
     }
 }
@@ -102,25 +91,10 @@ pub enum PolicySource {
     Signed,
 }
 
-/// The origin of that page and the name of its passkeys. A browser lets a page use the passkeys of the names above its own, so
-/// the name of the hub cannot be below it.
-fn site_of<'a>(page: &'a str, hub: &str) -> Result<(&'a str, &'a str), String> {
-    let name = page.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or_default();
-    let plain = page.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-._:/".contains(c)) && !page.ends_with('/');
-    let origin = page.get(..name.len().saturating_add("https://".len())).filter(|_| plain && !name.ends_with(":443"));
-    let site = origin.zip(name.split(':').next().filter(|n| !n.is_empty()));
-    let (origin, rp_id) = site.ok_or("nedryd.yaml: access_page needs https://, only lowercase, and no :443 nor / at the end")?;
-    let hub = hub.to_ascii_lowercase();
-    if hub.strip_suffix(rp_id).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')) {
-        return Err("nedryd.yaml: access_page has to be on another name than the hub, which could use its passkey".into());
-    }
-    Ok((origin, rp_id))
-}
-
 impl Config {
-    /// The origin of the page that gives access, and the name that its passkeys belong to.
-    pub fn access_site(&self) -> Result<Option<(&str, &str)>, String> {
-        self.access_page.as_deref().map(|page| site_of(page, &self.hub_name)).transpose()
+    /// The module of GitHub, if this host has it on.
+    pub fn github(&self) -> Result<&GitHub, String> {
+        self.github.as_ref().ok_or_else(|| "this host does not have the GitHub module on: add `github: {}` to nedryd.yaml".into())
     }
 
     /// Where the second view of this host is, if it takes policies from the phone. That page is what a hub that lies cannot
@@ -404,19 +378,7 @@ pub struct KeyEntry {
 pub type KeyFile = BTreeMap<String, Vec<KeyEntry>>;
 
 pub fn key_file(dir: &Path) -> Result<KeyFile, String> {
-    keys_in(dir, APPROVERS)
-}
-
-pub const APPROVERS: &str = "approvers.yaml";
-/// The passkeys of the page that gives access to repositories. They are good for nothing else.
-pub const ACCESS_KEYS: &str = "access.yaml";
-
-pub fn keys_in(dir: &Path, file: &str) -> Result<KeyFile, String> {
-    // The one of the page exists only once somebody was added to it.
-    if file == ACCESS_KEYS && !dir.join(file).exists() {
-        return Ok(KeyFile::new());
-    }
-    serde_saphyr::from_str(&read_private(&dir.join(file))?).map_err(|e| format!("{file}: {e}"))
+    serde_saphyr::from_str(&read_private(&dir.join("approvers.yaml"))?).map_err(|e| format!("approvers.yaml: {e}"))
 }
 
 /// Only one at a time changes the keys, here or in another process, until the answer goes away. Take it before reading, or
@@ -507,10 +469,6 @@ pub fn unlock(dir: &Path, who: Option<&str>) -> Result<(), String> {
 
 /// Replaces the file in one step, so nobody reads half of it. The caller has `lock_keys`. JSON is valid YAML, and quotes every value.
 pub fn write_key_file(dir: &Path, keys: &KeyFile) -> Result<(), String> {
-    write_keys(dir, APPROVERS, keys)
-}
-
-pub fn write_keys(dir: &Path, file: &str, keys: &KeyFile) -> Result<(), String> {
     let mut text = String::from("# Passkeys accepted on this host. Managed by `nedry approver`.\n");
     for (approver, list) in keys {
         text.push_str(&format!("{approver}:\n"));
@@ -531,23 +489,14 @@ pub fn write_keys(dir: &Path, file: &str, keys: &KeyFile) -> Result<(), String> 
     if keys.is_empty() {
         text.push_str("{}\n");
     }
-    replace(&dir.join(file), &text)
+    replace(&dir.join("approvers.yaml"), &text)
 }
 
 pub fn approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
-    pinned(dir, APPROVERS)
-}
-
-/// Those that may give access to repositories.
-pub fn access_approvers(dir: &Path) -> Result<Vec<PinnedKey>, String> {
-    pinned(dir, ACCESS_KEYS)
-}
-
-fn pinned(dir: &Path, file: &str) -> Result<Vec<PinnedKey>, String> {
     let mut keys = Vec::new();
-    for (approver, list) in keys_in(dir, file)? {
+    for (approver, list) in key_file(dir)? {
         for entry in list {
-            let decode = |s: &str| unb64(s).ok_or_else(|| format!("{file}: {approver}: key is not base64url"));
+            let decode = |s: &str| unb64(s).ok_or_else(|| format!("approvers.yaml: {approver}: key is not base64url"));
             keys.push(PinnedKey {
                 es256: decode(&entry.es256_public_key)?,
                 mldsa65: decode(&entry.mldsa65_public_key)?,
@@ -558,33 +507,4 @@ fn pinned(dir: &Path, file: &str) -> Result<Vec<PinnedKey>, String> {
         }
     }
     Ok(keys)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_hub_cannot_use_the_passkey_of_the_access_page() {
-        let hub = "hub.example.com";
-        assert_eq!(site_of("https://me.pages.example/nedry", hub).unwrap(), ("https://me.pages.example", "me.pages.example"));
-        assert_eq!(site_of("https://localhost:8443", hub).unwrap(), ("https://localhost:8443", "localhost"));
-        assert!(site_of("https://b.example.com", hub).is_ok() && site_of("https://ub.example.com", hub).is_ok());
-        for bad in ["https://hub.example.com/x", "https://example.com", "https://com", "https://hub.example.com:8443"] {
-            assert!(site_of(bad, hub).unwrap_err().contains("another name"), "{bad}");
-        }
-        assert!(site_of("https://example.com", "HUB.Example.com").is_err());
-        for bad in [
-            "",
-            "https://",
-            "https://:1",
-            "http://a.example",
-            "https://a.example/",
-            "https://A.example",
-            "https://a@b.example",
-            "https://a.example:443/x",
-        ] {
-            assert!(site_of(bad, hub).unwrap_err().contains("needs https"), "{bad}");
-        }
-    }
 }

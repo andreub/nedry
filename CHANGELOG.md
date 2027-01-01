@@ -6,18 +6,21 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 ### New
 
-- **Read private repositories of GitHub without asking**, only the ones in the policy: a rule with `can: git-read` and `approval: never`, and `sudo nedry key add`. The requester never has the key, and the key can only read. Only for requesters of the same host.
-- **`git push` with your approval**: the agent uses `nedry push`, or a normal `git push`, and the phone shows the repository, the branch, the commits and the files, as the host saw them. No host has a key that can write: a workflow in the repository checks your signature and makes that push, and never one to the main branch. It needs a rule with `can: git-push`, which says the branches, the workflow that `sudo nedry key gate REPO` prints, and a GitHub App in the hub. One that does not only add commits, or that changes the workflows of GitHub, is red and has to be held.
-- **Open the pull request too**, with `nedry push --pr`. The phone says so before you approve, and merging it is still yours.
-- **Ask for a repository, or for a new one**, with `nedry access`: one approval gives reading, and pushes to its own branches. That page is on an address of its own, with a passkey that not even the hub can use. It makes your GitHub App too, and keeps its key encrypted. How to set it up: [README](README.md#install-on-a-host).
-- **The App that starts the pushes is made from the page of the hub**, in its settings: you only say yes at GitHub, and nobody copies a key.
-- **Delete a branch, or make a tag**, in the same way. A deletion is always red, and shows the last commit that the branch had. A tag needs `tags` in the rule and has to be of a commit that GitHub already has; the page says which branch has it as its last commit, or warns if none does. Nobody moves or deletes a tag through Nedry.
+Git and GitHub for agents that have no credential that writes. It is an **optional module, off until you turn it on**: [README](README.md#git-and-github-optional).
+
+- **Clone and pull without asking**, only the repositories in the policy. Each requester has its own key for each one, and that key can only read.
+- **`git push` with your approval**: the phone shows the repository, the branch, the commits and the files, as the host saw them. A push that does not only add commits, or that changes the workflows of GitHub, is red and has to be held. Never to `main`.
+- **Open the pull request too**, with `nedry push --pr`. Merging it is still yours.
+- **Ask for a repository, or for a new one**, with `nedry access`: one approval makes the keys and the rules. New ones are private, unless the policy allows public ones.
+- **Delete a branch, or make a tag**, in the same way. Nobody moves or deletes a tag.
+- **The keeper**, the only part that can write to GitHub. It needs the signature of the host and the one of your passkey. You choose where it runs, inside the hub or in a container of its own, and `examples/hub/github-setup` says the risk of each.
 
 To explore it, with a pretend GitHub: `demo/demo.sh tour 0.7`.
 
 ### When you update
 
 - Update the hub first: an older one does not know the page of a push.
+- Agents that use the skill need the new one: `nedry skill setup`, as their user.
 - A policy with `can: git-push` is not valid for an older host, which then refuses everything: update the host before you write it.
 
 ## 0.6.0 (2026-12-31)

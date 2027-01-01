@@ -165,6 +165,32 @@ impl Client {
         message.extend_from_slice(body);
         conn.io.get_mut().write_all(&message)?;
         conn.io.get_mut().flush()?;
+        Self::answer(conn, max)
+    }
+
+    /// Posts `start` and then `size` bytes of `rest`, which is never whole in memory.
+    pub fn send_long(
+        &self,
+        conn: &mut Connection,
+        path: &str,
+        start: &[u8],
+        (rest, size): (impl Read, u64),
+        max: usize,
+    ) -> Result<Response> {
+        let length = usize::try_from(size).ok().and_then(|s| s.checked_add(start.len())).ok_or_else(|| bad("too long"))?;
+        let to = conn.io.get_mut();
+        to.write_all(self.head("POST", path, "1.1", "", length).as_bytes())?;
+        to.write_all(start)?;
+        // The other side may say no before it has everything, and its answer says more than this error.
+        let sent = std::io::copy(&mut rest.take(size), to).and_then(|n| to.flush().map(|()| n));
+        match (Self::answer(conn, max), sent) {
+            (Ok(answer), _) => Ok(answer),
+            (Err(_), Err(e)) => Err(e),
+            (Err(e), Ok(_)) => Err(e),
+        }
+    }
+
+    fn answer(conn: &mut Connection, max: usize) -> Result<Response> {
         let head = conn.read_head()?;
         let status = head.status;
         if head.header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {

@@ -26,9 +26,8 @@ async function mldsaKey(prf) {
   return pair;
 }
 
-/** Signs `bytes` with both keys. The ML-DSA key is derived for this use and forgotten. `also` gets the secret of the passkey,
- *  for a page that opens something with the same touch. */
-export async function sign(context, bytes, credentialIds, also) {
+/** Signs `bytes` with both keys. The ML-DSA key is derived for this use and forgotten. */
+export async function sign(context, bytes, credentialIds) {
   const credential = await navigator.credentials.get({ publicKey: {
     challenge: await challenge(context, bytes), rpId: location.hostname, userVerification: 'required', timeout: 120000,
     allowCredentials: credentialIds.map((id) => ({ type: 'public-key', id: unb64(id) })),
@@ -37,7 +36,6 @@ export async function sign(context, bytes, credentialIds, also) {
   const first = credential.getClientExtensionResults().prf?.results?.first;
   if (!first) throw new NoPrf();
   const prf = new Uint8Array(first.buffer ?? first).slice();
-  await also?.(prf, b64(credential.rawId));
   const pair = await mldsaKey(prf);
   const mldsa65 = b64(ml_dsa65.sign(bytes, pair.secretKey, { context: text.encode(context) }));
   prf.fill(0); pair.secretKey.fill(0);

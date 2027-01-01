@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use nedry_core::{MAX_MESSAGE_BYTES, Order};
+use nedry_core::{MAX_MESSAGE_BYTES, MAX_PACK, Order};
 use serde::{Deserialize, Serialize};
 
 use crate::api::Api;
@@ -19,8 +19,6 @@ use crate::trust;
 
 type Result<T> = std::result::Result<T, String>;
 
-/// The biggest push.
-pub const MAX_PACK: u64 = 20 * 1024 * 1024;
 /// An order has the signed bytes in base64, and two signatures.
 const MAX_ASK: usize = MAX_MESSAGE_BYTES * 2;
 const AT_ONCE: usize = 4;

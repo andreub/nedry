@@ -641,6 +641,7 @@ dependencies = [
  "nedry-approval",
  "nedry-core",
  "nedry-http",
+ "nedry-keeper",
  "serde",
  "serde-saphyr",
  "serde_json",

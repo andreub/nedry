@@ -1,9 +1,9 @@
-// The GitHub App that starts the pushes. The owner only says yes at GitHub: its key goes from there to the hub.
+// The GitHub App of the keeper. The owner only says yes at GitHub: its key goes from there to the keeper.
 import { T } from './texts.js';
 import { b64, hex } from './sign.js';
 import { bar, card, el, post, section, title } from './ui.js';
 
-const PERMISSIONS = { actions: 'write', deployments: 'write', pull_requests: 'write', metadata: 'read' };
+const PERMISSIONS = { administration: 'write', pull_requests: 'write', contents: 'read', metadata: 'read' };
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
 export async function githubPage(app, { ready }) {
@@ -12,7 +12,7 @@ export async function githubPage(app, { ready }) {
   const form = (...before) => {
     const state = b64(random(32));
     sessionStorage.setItem('github', state);
-    const manifest = { name: `nedry-push-${hex(random(4))}`, url: here, redirect_url: here, public: false, hook_attributes: { url: here, active: false }, default_permissions: PERMISSIONS, default_events: [] };
+    const manifest = { name: `nedry-${hex(random(4))}`, url: here, redirect_url: here, public: false, hook_attributes: { url: here, active: false }, default_permissions: PERMISSIONS, default_events: [] };
     show('make', ...before, card('', el('p', {}, T.gitWhat)), el('form', { method: 'post', action: `https://github.com/settings/apps/new?state=${state}` },
       el('input', { type: 'hidden', name: 'manifest', value: JSON.stringify(manifest) }), el('div', { class: 'actions' }, el('button', { class: 'go', type: 'submit' }, T.gitGo))));
   };

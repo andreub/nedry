@@ -88,7 +88,7 @@ impl Pairings {
         let left = |o: &Open| LASTS.saturating_sub(o.since.elapsed()).as_secs();
         lock(&self.open)
             .iter()
-            .filter(|o| o.waits() && !o.pairing.page)
+            .filter(|o| o.waits())
             .map(|o| Joining {
                 id: o.pairing.id.clone(),
                 host: o.pairing.host.clone(),
@@ -112,11 +112,6 @@ pub async fn start(
         return StatusCode::BAD_REQUEST;
     }
     let (known, device) = hub.newcomer(token, peer).await;
-    // This hub cannot check the passkey of another page, so it only takes one for a host that is in already.
-    let page = pairing.page;
-    if page && !hub.hosts.is(&pairing.host, &known) {
-        return StatusCode::FORBIDDEN;
-    }
     let mut open = lock(&hub.pairings.open);
     open.retain(|o| o.since.elapsed() < LASTS && o.known.token() != known.token());
     if open.iter().any(|o| o.pairing.id == pairing.id) {
@@ -140,7 +135,6 @@ pub async fn start(
     hub.refresh();
     let mut rang = lock(&hub.pairings.rang);
     if let Some(push) = &hub.push
-        && !page
         && rang.is_none_or(|t| t.elapsed() > QUIET)
     {
         *rang = Some(Instant::now());
@@ -189,7 +183,9 @@ pub async fn answer(
         return StatusCode::FORBIDDEN;
     }
     let Ok(here) = hub.viewer(peer).await else { return StatusCode::FORBIDDEN };
-    let registered = hub.passkeys.find(&paired.passkey.assertion.credential_id);
+    let Some((device, registered)) = hub.passkeys.find(&paired.passkey.assertion.credential_id) else {
+        return StatusCode::FORBIDDEN;
+    };
     let (origin, rp_id) = seen_by_the_browser(&headers);
     let site = Site { origin: &origin, rp_id: &rp_id };
     // A block, so that nothing is locked while it waits.
@@ -197,17 +193,11 @@ pub async fn answer(
         let mut open = lock(&hub.pairings.open);
         let found = open.iter_mut().find(|o| o.pairing.id == id && o.waits());
         let Some(o) = found else { return StatusCode::NOT_FOUND };
-        let device = if o.pairing.page {
-            here.name.clone()
-        } else {
-            let Some((device, registered)) = registered else { return StatusCode::FORBIDDEN };
-            let same_keys = (&registered.es256, &registered.mldsa65) == (&paired.passkey.es256, &paired.passkey.mldsa65);
-            let text = o.pairing.text(&rp_id, o.known.token());
-            if !same_keys || check_pairing(&text, &paired.passkey, &o.pairing.approver, &site).is_err() {
-                return StatusCode::FORBIDDEN;
-            }
-            device
-        };
+        let same_keys = (&registered.es256, &registered.mldsa65) == (&paired.passkey.es256, &paired.passkey.mldsa65);
+        let text = o.pairing.text(&rp_id, o.known.token());
+        if !same_keys || check_pairing(&text, &paired.passkey, &o.pairing.approver, &site).is_err() {
+            return StatusCode::FORBIDDEN;
+        }
         if hub.hosts.taken(&o.pairing.host, &o.known) {
             return StatusCode::CONFLICT;
         }
@@ -247,14 +237,14 @@ pub async fn outcome(
 ) -> StatusCode {
     let Some(token) = token(&headers) else { return StatusCode::UNAUTHORIZED };
     let (now, _) = hub.newcomer(token, peer).await;
-    let (host, known, device, tell, page) = {
+    let (host, known, device, tell) = {
         let mut open = lock(&hub.pairings.open);
         let found = open.iter_mut().find(|o| o.pairing.id == id && o.known == now && o.answer.is_some());
         let Some(o) = found else { return StatusCode::NOT_FOUND };
         let Some(tell) = o.decided.take() else { return StatusCode::CONFLICT };
-        (o.pairing.host.clone(), o.known.clone(), o.from.clone(), tell, o.pairing.page)
+        (o.pairing.host.clone(), o.known.clone(), o.from.clone(), tell)
     };
-    if outcome != Outcome::Refused && !page {
+    if outcome != Outcome::Refused {
         let what = match hub.hosts.welcome(&host, &known) {
             Ok(true) => Some(What::HostAdded),
             Ok(false) => (outcome == Outcome::Added).then_some(What::HostTrusts),

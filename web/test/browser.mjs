@@ -1,9 +1,6 @@
 // A real browser with a virtual passkey, driven by the Rust tests: one JSON command per line, one answer per line.
 import { createInterface } from 'node:readline';
-import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { github, now, start } from './github.mjs';
 
 const [port, language, prf] = process.argv.slice(2);
 const browser = await puppeteer.launch({
@@ -13,6 +10,7 @@ const browser = await puppeteer.launch({
 });
 const page = await browser.newPage();
 const problems = [];
+let asked;
 page.on('pageerror', (e) => problems.push(String(e.message)));
 page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
 page.on('dialog', (d) => { problems.push('dialog'); d.dismiss(); });
@@ -25,50 +23,7 @@ const cdp = await page.createCDPSession();
 await cdp.send('WebAuthn.enable');
 await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: prf === 'prf' } });
 
-let given;
 const operations = {
-  // The page that gives access, on its own address, and a pretend GitHub. `more` is how that one is.
-  outside: async (more) => {
-    const pair = generateKeyPairSync('rsa', { modulusLength: 2048 }), said = github(pair.publicKey);
-    const file = readFileSync(new URL('../dist/access/index.html', import.meta.url), 'utf8');
-    start({ app: { id: 9, slug: 'nedry-x', pem: pair.privateKey.export({ type: 'pkcs1', format: 'pem' }), owner: { login: 'example' } }, ...more.github });
-    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type, x-github-api-version', 'access-control-allow-methods': 'GET, POST, PUT, DELETE' };
-    await page.setRequestInterception(true);
-    page.on('framenavigated', (f) => { given = /#give\.(.*)$/.exec(f.url())?.[1] ?? given; });
-    page.on('request', async (r) => {
-      const url = new URL(r.url());
-      if (url.host === 'nedry.example.com' || url.protocol === 'data:') return r.continue();
-      if (url.origin === 'https://access.example.com' && url.pathname === '/nedry/') return r.respond({ status: 200, contentType: 'text/html', body: file });
-      if (url.origin === 'https://github.com' && url.pathname === '/settings/apps/new' && r.method() === 'POST') {
-        const asked = JSON.parse(new URLSearchParams(r.postData() ?? await r.fetchPostData()).get('manifest'));
-        return r.respond({ status: 302, headers: { location: `${asked.redirect_url}?code=the-code&state=${url.searchParams.get('state')}` } });
-      }
-      if (url.origin === 'https://api.github.com') {
-        if (r.method() === 'OPTIONS') return r.respond({ status: 204, headers: cors });
-        const headers = r.headers(), answer = await said(r.url(), { method: r.method(), headers: { Authorization: headers.authorization }, body: r.postData() }).catch((e) => { problems.push(String(e)); return new Response('{}', { status: 500 }); });
-        return r.respond({ status: answer.status, headers: { ...cors, 'content-type': 'application/json' }, body: await answer.text() });
-      }
-      problems.push(`not expected: ${r.url()}`);
-      return r.abort();
-    });
-  },
-  link: async ({ url }) => { await page.goto(url); },
-  github: async () => now(),
-  // The list again, and from there the same request as a hub that lies would bring it.
-  changed: async ({ from, to }) => {
-    const seen = new Promise((r) => page.once('framenavigated', r));
-    await page.evaluate((f, t, given) => {
-      const enc = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-      const dec = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
-      const all = JSON.parse(dec(given)); all.sealed.access = enc(dec(all.sealed.access).replaceAll(f, t));
-      location.hash = `give.${enc(JSON.stringify(all))}`;
-    }, from, to, given);
-    await seen;
-    await page.waitForFunction((t) => document.querySelector('main').innerText.includes(t), { timeout: 5000 }, to);
-  },
-  // The clock of the page, some seconds ahead.
-  later: async ({ by }) => { await page.evaluate((s) => { const now = Date.now; Date.now = () => now() + s * 1000; }, by); },
-  where: async ({ starts }) => { await page.waitForFunction((s) => location.href.startsWith(s), { timeout: 8000 }, starts); return page.url(); },
   goto: async ({ url }) => { const r = await page.goto(url); await page.waitForSelector('h1'); return { status: r.status(), bytes: (await r.buffer()).length }; },
   click: async ({ at }) => { await page.waitForSelector(`${at}:not([disabled])`, { timeout: 5000 }); 
     // The button for something dangerous is held, like a person does. `tap` presses it for a moment.
@@ -118,6 +73,19 @@ const operations = {
     };
   }, after),
   has: async ({ at, text }) => { await page.waitForFunction((a, t) => document.querySelector(a)?.innerText.includes(t), { timeout: 5000 }, at, text); },
+  // GitHub, as much as the page that makes the App needs: it sends the person back with a code. What the page asked for.
+  app: async () => {
+    await page.setRequestInterception(true);
+    page.on('request', async (r) => {
+      const url = new URL(r.url());
+      if (url.href.startsWith('https://github.com/settings/apps/new?') && r.method() === 'POST') {
+        asked = JSON.parse(new URLSearchParams(r.postData() ?? await r.fetchPostData()).get('manifest'));
+        return r.respond({ status: 302, headers: { location: `${asked.redirect_url}?code=the-code&state=${url.searchParams.get('state')}` } });
+      }
+      return r.continue();
+    });
+  },
+  manifest: async () => asked,
   focus: async ({ at }) => { await page.focus(at); },
   focused: async () => page.evaluate(() => `${document.activeElement.dataset.filter ?? document.activeElement.getAttribute('href')} ${Math.round(scrollY)}`),
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },

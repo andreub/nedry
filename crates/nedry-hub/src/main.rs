@@ -16,7 +16,6 @@ mod policies;
 mod push;
 mod removals;
 mod tailscale;
-mod vault;
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -32,7 +31,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, SealedAccess, b64};
+use nedry_core::{Access, Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -65,9 +64,9 @@ struct Config {
     viewers: Vec<String>,
     #[serde(default)]
     push: Option<push::Config>,
-    /// For pushes to GitHub.
+    /// The module of GitHub, and where the part that writes runs. Without it, the hub has nothing about repositories.
     #[serde(default)]
-    github: Option<github::Config>,
+    keeper: Option<github::Config>,
 }
 
 fn an_hour() -> u64 {
@@ -110,8 +109,6 @@ struct Entry {
     expires_at: u64,
     /// Ids of the passkeys that may answer. Public, and only to offer the right one.
     credentials: Vec<String>,
-    /// Somebody approved it here, and no token of GitHub was given for it. The host checks the approval, not the hub.
-    approved: bool,
     /// For the list.
     summary: list::Summary,
     /// Pages follow it, so they see each change at once.
@@ -121,7 +118,7 @@ struct Entry {
 impl Entry {
     fn new(host: String, bytes: Bytes, expires_at: u64, credentials: Vec<String>, summary: list::Summary) -> Self {
         let status = watch::Sender::new(Status { phase: Phase::Pending, exit: None });
-        Entry { host, bytes, expires_at, credentials, approved: false, summary, status }
+        Entry { host, bytes, expires_at, credentials, summary, status }
     }
     fn phase(&self) -> Phase {
         self.status.borrow().phase
@@ -134,7 +131,6 @@ struct Hub {
     hosts: hosts::Hosts,
     passkeys: passkeys::Passkeys,
     removals: removals::Removals,
-    vault: vault::Kept,
     held: held::Held,
     pairings: pairings::Pairings,
     history: history::History,
@@ -147,7 +143,7 @@ struct Hub {
     identity: identity::Provider,
     viewers: Vec<String>,
     push: Option<push::Push>,
-    github: github::GitHub,
+    keeper: Option<Arc<github::Module>>,
 }
 
 type From = ConnectInfo<identity::Peer>;
@@ -200,7 +196,6 @@ impl Hub {
         if !sent {
             return StatusCode::SERVICE_UNAVAILABLE;
         }
-        entry.approved = matches!(message, HubMessage::Assertion { .. });
         self.set_from(id, entry, Phase::Answered, None, from);
         StatusCode::OK
     }
@@ -305,18 +300,17 @@ async fn publish_push(State(hub): Shared, ConnectInfo(peer): From, headers: Head
     hub.keep(push.id, entry)
 }
 
-/// The same for access to a repository. It is kept as it came, with the signatures of the host.
+/// The same for access to a repository.
 async fn publish_access(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
     let host = match hub.host(&headers, peer).await {
         Ok((host, _)) => host,
         Err(status) => return status,
     };
-    let sealed = serde_json::from_slice::<SealedAccess>(&bytes).ok();
-    let Some((inner, access)) = sealed.and_then(|s| s.open()) else { return StatusCode::BAD_REQUEST };
+    let Ok(access) = serde_json::from_slice::<Access>(&bytes) else { return StatusCode::BAD_REQUEST };
     if access.host != host {
         return StatusCode::FORBIDDEN;
     }
-    let summary = list::Summary::of_access(&access, &inner);
+    let summary = list::Summary::of_access(&access, &bytes);
     let entry = Entry::new(host, bytes, access.expires_at, credentials(&headers), summary);
     hub.keep(access.id, entry)
 }
@@ -340,7 +334,6 @@ impl Hub {
             }
             // One that comes from the disk does not have them.
             old.credentials = new.credentials;
-            old.approved = false;
             // Keeps the pages that are following it.
             self.set(&id, old, Phase::Pending, None);
             return StatusCode::OK;
@@ -533,6 +526,16 @@ impl axum::serve::Listener for Tls {
     }
 }
 
+/// What the module of GitHub adds. Without it, the hub answers that none of this exists.
+fn github_routes() -> Router<Arc<Hub>> {
+    Router::new()
+        .route("/api/v1/keeper", get(github::state).post(github::order))
+        .route("/api/v1/pushes", post(publish_push))
+        .route("/api/v1/accesses", post(publish_access))
+        .route("/github", get(github::page))
+        .route("/api/v1/github/app", post(github::make))
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -541,20 +544,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", nedry_core::about("nedry-hub"));
         return Ok(());
     }
-    if args.first().is_some_and(|a| a == "access-page") {
-        print!("{}", page::ACCESS);
-        return Ok(());
-    }
     if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h")) {
         println!("{}", hosts::USAGE);
         return Ok(());
     }
     let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
-    let order = args.first().is_some_and(|a| a == "host" || a == "passkey");
+    let order = args.first().is_some_and(|a| a == "host" || a == "passkey" || a == "keeper");
     let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };
     let config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
     if order {
         let data = config.data.ok_or("hub.yaml has no `data` folder")?;
+        if args.first().is_some_and(|a| a == "keeper") {
+            return match config.keeper {
+                Some(github::Config::Inside { .. }) => {
+                    Ok(nedry_keeper::command(&github::inside(&data), args.get(1..).unwrap_or_default())?)
+                }
+                Some(github::Config::Apart { .. }) => Err("the keeper is apart: run `nedry-keeper` in its container".into()),
+                None => Err("hub.yaml has no `keeper`: the GitHub module is off".into()),
+            };
+        }
         std::process::exit(hosts::command(
             &data,
             args.get(usize::from(args.first().is_some_and(|a| a == "host"))..).unwrap_or_default(),
@@ -572,7 +580,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hosts: hosts::Hosts::load(config.data.as_deref(), config.hosts)?,
         passkeys: passkeys::Passkeys::load(config.data.as_deref())?,
         removals: removals::Removals::load(config.data.as_deref())?,
-        vault: vault::Kept::load(config.data.as_deref())?,
         held: held::Held::load(config.data.as_deref()),
         pairings: pairings::Pairings::default(),
         history: history::History::load(config.data.as_deref()),
@@ -584,7 +591,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         identity: config.identity,
         viewers: config.viewers,
         push,
-        github: github::GitHub::load(config.github, config.data.as_deref())?,
+        keeper: github::Module::load(config.keeper, config.data.as_deref())?,
     });
     hub.close_old();
     if let Some(data) = &config.data {
@@ -599,8 +606,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/requests/{id}/result", post(result))
         .route("/api/v1/requests/{id}/assertion", post(assertion))
         .route("/api/v1/requests/{id}/deny", post(deny))
-        .route("/api/v1/requests/{id}/github", post(github::token))
-        .route("/api/v1/github", get(github::ready))
         .route("/api/v1/stream", get(stream))
         .route("/api/v1/asks", post(asks::ask))
         .route("/api/v1/asks/{id}", get(asks::asked))
@@ -614,8 +619,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/passkeys/held", post(held::report))
         .route("/api/v1/passkeys/trust", post(held::endorse))
         .route("/api/v1/hosts/remove", post(hosts::remove))
-        .route("/api/v1/pushes", post(publish_push))
-        .route("/api/v1/accesses", post(publish_access))
         .route("/api/v1/policies", post(policies::publish))
         .route("/api/v1/policies/active", post(policies::active))
         .route("/api/v1/policies/refused", post(policies::refused))
@@ -625,10 +628,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/r/{id}/stream", get(follow))
         .route("/passkey", get(list::passkey))
         .route("/pair", get(list::pair))
-        .route("/back", get(list::back))
-        .route("/github", get(github::page))
-        .route("/api/v1/github/app", post(github::make))
-        .route("/api/v1/access/vault", get(vault::show).post(vault::keep))
         .route("/api/v1/pairings", post(pairings::start))
         .route("/api/v1/pairings/{id}", get(pairings::show).post(pairings::answer))
         .route("/api/v1/pairings/{id}/answer", get(pairings::result))
@@ -644,6 +643,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/icon.png", get(page::icon_png))
         .route("/sw.js", get(page::worker))
         .route("/manifest.webmanifest", get(page::manifest))
+        .merge(if hub.keeper.is_some() { github_routes() } else { Router::new() })
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .layer(axum::middleware::map_response(page::secure))
         .layer(axum::middleware::from_fn_with_state(hub.clone(), hosts::versions))

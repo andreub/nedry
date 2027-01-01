@@ -18,6 +18,15 @@ for i in host hub; do
   if docker history --no-trunc "nedry-$i-test" | grep -E '/Users/|/home/|TOKEN'; then bad "something private in $i"; fi
 done
 docker run --rm nedry-hub-test version | grep -F "$version" || bad "version of the hub"
+# The module of GitHub, with the limits of the example: both programs start, and the connection can be post-quantum.
+for user in 65532 65533; do
+  limits="--rm --read-only --cap-drop ALL --network none --security-opt no-new-privileges --user $user:$user"
+  # shellcheck disable=SC2086 # they are several options
+  docker run $limits --entrypoint /usr/bin/ssh nedry-hub-test -Q kex | grep -qx mlkem768x25519-sha256 || bad "ssh of user $user"
+  # shellcheck disable=SC2086
+  docker run $limits --tmpfs "/data:uid=$user" --entrypoint /usr/bin/ssh-keygen nedry-hub-test -q -t ed25519 -N '' -f /data/key || bad "ssh-keygen of user $user"
+done
+docker run --rm --entrypoint /usr/local/bin/nedry-keeper nedry-hub-test version | grep -F "$version" || bad "version of the keeper"
 docker run --rm -v "$out:/x:ro" debian:trixie-slim sh -c '/x/nedry version && ls /x/my-host' > "$out/said"
 for said in "$version" policy.yaml; do grep -qF "$said" "$out/said" || bad "$said is not in the image of the host"; done
 docker rmi "nedry-host-test" "nedry-hub-test" > /dev/null

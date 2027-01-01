@@ -15,13 +15,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use nedry_approval::{AuthorizedPush, AuthorizedRequest};
-use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, Look, PATH_DIRS, Request, Step, b64, unb64};
+use nedry_approval::AuthorizedRequest;
+use nedry_core::{Branch, Commit, EXIT_UNAVAILABLE, Look, PATH_DIRS, Request, Step, unb64};
 use nedry_policy::{Account, AllowedRead};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 use crate::config::{self, GitHub, Runner};
-use crate::deliver::Order;
 use crate::git;
 use crate::look::{self, Tag, Theirs};
 
@@ -294,27 +293,6 @@ fn apart<T: serde::de::DeserializeOwned>(nedry: &Path, id: &str, args: &[&str], 
     serde_json::from_slice(&said).map_err(|_| "what is pushed could not be read".to_owned())
 }
 
-/// Gives an approved push to the gate of its repository, with a token that lasts an hour and that cannot write code. What
-/// the requester has to know about it, or nothing.
-/// `deliver::main` runs inside of the unit, and gets the same bytes that were signed.
-pub fn push(nedry: &Path, job: &AuthorizedPush<File>, token: String, github: &GitHub) -> Result<String, String> {
-    let (push, (request, answer)) = (job.push(), job.proof());
-    let wait = github.gate_seconds;
-    let order =
-        Order { id: push.id.clone(), repo: push.repo.clone(), token, wait, request: b64(request), answer: answer.clone() };
-    let mut line = serde_json::to_vec(&order).map_err(|e| e.to_string())?;
-    line.push(b'\n');
-    let unit = format!("nedry-push-{}.service", push.id);
-    let mut command = external(&unit, &format!("pushes to {}", push.repo), GATE_TIME);
-    command.arg(format!("--property=LoadCredential=ca:{}", github.ca));
-    command.arg("--").arg(nedry).args(["gate-push", &github.api]);
-    let mut said = Vec::new();
-    collect(command, line.as_slice().chain(job.pack()), &mut said, 4096, GATE_TIME)?;
-    Ok(String::from_utf8_lossy(&said).trim().chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect())
-}
-
-/// `deliver` has its own limits, which are shorter.
-const GATE_TIME: Duration = Duration::from_secs(420);
 /// For each of the steps of a push.
 const LOOK_TIME: Duration = Duration::from_secs(60);
 

@@ -1334,6 +1334,16 @@ fn the_settings_show_the_version_of_each_host() {
     b.shot("B-versions");
 }
 
+/// A hub that takes pushes. The keeper is not needed to show them.
+fn with_github() -> World {
+    let mut w = with_list();
+    w.stop_hub();
+    let file = w.dir.join("hub.yaml");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "keeper: {level: apart}\n").unwrap();
+    w.start_hub();
+    w
+}
+
 /// In the name of a host that has no systemd here: a request of a push for the page.
 fn show_push(w: &World, passkey: &str, branch: &str, change: impl FnOnce(&mut Value)) -> String {
     let id = |n: &str| n.repeat(40);
@@ -1361,7 +1371,7 @@ fn show_push(w: &World, passkey: &str, branch: &str, change: impl FnOnce(&mut Va
 #[test]
 #[ignore = "needs the browser image"]
 fn a_push_shows_its_commits_and_files() {
-    let mut w = with_list();
+    let mut w = with_github();
     w.connected();
     w.stop_host("host-b");
     // What a host does all the time: without it there is nobody to give the answer to.
@@ -1511,81 +1521,53 @@ fn a_push_shows_its_commits_and_files() {
     b.no_problems();
 }
 
-/// From the code of the terminal to a repository that the agent can use, with the real page and a pretend GitHub.
+/// The module of GitHub, from turning it on to a repository that the agent can use, with one approval on the usual page.
 #[test]
 #[ignore = "needs the browser image"]
-fn the_page_that_gives_access_does_it_with_one_approval() {
-    const PAGE: &str = "https://access.example.com/nedry/";
+fn the_module_of_github_from_the_phone() {
     let mut w = with_list();
-    let api =
-        nedry_testkey::github::Api::start(&w.dir.join("api"), &w.dir, &w.dir.join("host-a"), &binary("nedry"), "localhost", 0);
-    let hub = w.dir.join("hub.yaml");
-    let text = std::fs::read_to_string(&hub).unwrap();
-    w.stop_hub();
-    std::fs::write(&hub, format!("{text}github: {{api: \"https://localhost:{}\", ca: {}}}\n", api.port, api.ca)).unwrap();
-    w.start_hub();
-    w.sign_policies("host-a");
-    w.restart_with("host-a", "nedryd.yaml", |t| t + "access_page: https://access.example.com/nedry\n");
-    w.connected();
     let mut b = Browser::new(&w, "es-ES", true);
-    b.act(json!({ "op": "outside", "github": { "private": false, "files": { ".github/workflows/ci.yml": "permissions: write-all" } } }));
-    b.open("/");
+    enroll(&w, &mut b);
+    b.open("/settings");
+    assert!(!b.text("main").contains("GitHub App"), "it is off, so nothing of it is there");
 
-    // The host, the passkey of that page and the App: once.
-    let terminal = Terminal::access(&w, "host-a", &[]);
-    b.act(json!({ "op": "link", "url": format!("{PAGE}#add.{}", terminal.secret) }));
-    b.act(json!({ "op": "has", "at": "h1", "text": "Dar acceso a repositorios desde host-a" }));
-    assert!(b.text("main").contains(ORIGIN));
-    b.shot("a1-add");
-    b.click("button.go");
-    b.act(json!({ "op": "has", "at": "main", "text": "Falta usarla una vez" }));
-    b.click("button.go");
-    b.phase("app");
-    b.shot("a2-back");
-    let (good, text) = terminal.end();
-    assert!(good, "{text}");
-    let vault = |w: &World| {
-        let text = std::fs::read_to_string(w.dir.join("data/access.json")).unwrap();
-        let all: Value = serde_json::from_str(&text).unwrap();
-        String::from_utf8(nedry_core::unb64(all["vault"].as_str().unwrap()).unwrap()).unwrap()
-    };
-    let first = vault(&w);
-    b.click("a.go");
-    b.act(json!({ "op": "has", "at": "h1", "text": "Tu GitHub App" }));
-    b.shot("a3-app");
-    b.click("button.go");
-    b.act(json!({ "op": "has", "at": "h1", "text": "Guardar la App" }));
-    b.click("button.go");
-    b.phase("ready");
-    b.shot("a4-ready");
-    assert_eq!(
-        b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" })),
-        "https://github.com/apps/nedry-x/installations/new"
-    );
-    // The other App, which starts the pushes: its key goes to the hub, and the phone never sees it.
+    w.sign_policies("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(w.dir.join("host-a")).output().unwrap().status.success());
+    let git = w.dir.join("github");
+    std::fs::create_dir_all(git.join("example/web.git")).unwrap();
+    let api = nedry_testkey::github::Api::start(&w.dir.join("api"), &git, "localhost", 0);
+    w.module(&api, "port: 9", false);
+    b.open("/settings");
+    for part in ["Nivel 1", "podría escribir sin tu aprobación", "no conoce ningún servidor", "sudo nedry keeper trust"] {
+        assert!(b.text("main").contains(part), "{part:?} is not in {}", b.text("main"));
+    }
+    w.trust("host-a");
+    b.open("/settings");
+    b.act(json!({ "op": "has", "at": "main", "text": "Servidores en los que confía el keeper: host-a" }));
+    b.shot("G1-settings");
+
+    // The App: its key goes to the keeper, and the phone never sees it.
+    b.act(json!({ "op": "app" }));
     b.click("a[href='/github']");
-    b.act(json!({ "op": "has", "at": "h1", "text": "Subidas a GitHub" }));
-    b.shot("a8-second");
+    b.phase("make");
+    b.shot("G2-app");
     b.click("button.go");
     b.phase("ready");
-    b.shot("a9-second-ready");
-    assert_eq!(
-        b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" })),
-        "https://github.com/apps/nedry-push-x/installations/new"
-    );
-    // What comes back without having started here is not used, and there is only one.
+    b.shot("G3-ready");
+    let asked = b.act(json!({ "op": "manifest" }));
+    let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read" });
+    assert_eq!((&asked["default_permissions"], &asked["public"]), (&wanted, &json!(false)));
+    let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
+    assert_eq!(to, "https://github.com/apps/nedry-x/installations/new");
+    // What comes back without having started here is not used.
     b.open("/github?code=the-code&state=other");
     b.phase("there");
     assert_eq!(api.seen.lock().unwrap().len(), 1);
-    b.open("/settings");
-    assert!(b.text("main").contains("El hub tiene su App"));
-    let second = vault(&w);
-    assert!(first != second && !second.contains("PRIVATE") && !second.contains("host-a") && !second.contains("nedry-x"));
 
-    // The request goes there by itself. Denied there, nothing changes.
-    let ask = |w: &World, repo: &str| {
+    let ask = || {
         Command::new(binary("nedry"))
-            .args(["access", "--reason", "Para arreglar el título", repo])
+            .args(["access", "--reason", "Para arreglar el título", "github:example/web"])
             .env("NEDRY_SOCKET", w.socket("host-a", "bot"))
             .uid(BOT)
             .gid(BOT)
@@ -1594,7 +1576,6 @@ fn the_page_that_gives_access_does_it_with_one_approval() {
             .spawn()
             .unwrap()
     };
-    let policy = std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
     let open = |b: &mut Browser| {
         b.open("/");
         b.act(json!({ "op": "waiting", "is": 1 }));
@@ -1603,70 +1584,29 @@ fn the_page_that_gives_access_does_it_with_one_approval() {
             assert!(seen.contains(part), "{part:?} is not in {seen}");
         }
         b.click(".item.ask");
-        b.act(json!({ "op": "where", "starts": PAGE }));
         b.phase("pending");
     };
-    let asked = ask(&w, "github:example/web");
+    let asked = ask();
     open(&mut b);
     let seen = b.text("main");
-    for part in ["example/web", "bot@host-a", "arreglar el título", "bot/*", "Nunca a la rama principal"] {
+    for part in ["example/web", "bot@host-a", "arreglar el título", "bot/*", "Nunca podrá subir a la rama principal"] {
         assert!(seen.contains(part), "{part:?} is not in {seen}");
     }
-    b.shot("a5-request");
+    b.shot("G4-access");
     b.click("button.no");
     b.phase("denied");
     assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
-    assert_eq!(b.act(json!({ "op": "github" }))["calls"].as_array().unwrap().len(), 1, "only the App");
+    assert_eq!(api.seen.lock().unwrap().len(), 1, "GitHub heard nothing");
 
-    // A hub that changes the request on the way: the page sees that the host did not sign that, and touches nothing.
-    let asked = ask(&w, "github:example/web");
+    let asked = ask();
     open(&mut b);
-    b.act(json!({ "op": "changed", "from": "bot/*", "to": "bot2/*" }));
-    b.click("button.go");
-    b.act(json!({ "op": "status", "has": "no ha firmado esta petición" }));
-    assert_eq!(b.act(json!({ "op": "github" }))["calls"].as_array().unwrap().len(), 1, "only the App");
-    assert_eq!(b.act(json!({ "op": "elements", "at": "button.go:not([disabled])" })), json!(0));
-    b.click("button.no");
-    b.phase("denied");
-    assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
-
-    // The page was open for too long: the host does not wait any more, so nothing is made at GitHub.
-    let asked = ask(&w, "github:example/web");
-    open(&mut b);
-    b.act(json!({ "op": "later", "by": 3600 }));
-    b.click("button.go");
-    b.act(json!({ "op": "status", "has": "ha caducado" }));
-    assert_eq!(b.act(json!({ "op": "github" }))["calls"].as_array().unwrap().len(), 1, "only the App");
-    b.click("button.no");
-    b.phase("denied");
-    assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
-
-    // A workflow that can write needs another yes. After it everything is in place.
-    let asked = ask(&w, "github:example/web");
-    open(&mut b);
-    b.click("button.go");
-    b.act(json!({ "op": "status", "has": "ci.yml" }));
-    b.shot("a6-writers");
-    assert_eq!(b.act(json!({ "op": "github" }))["keys"], json!([]));
     b.click("button.go");
     b.phase("succeeded");
-    b.shot("a7-done");
+    b.shot("G5-done");
     let out = asked.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let github = b.act(json!({ "op": "github" }));
-    assert_eq!((github["keys"].as_array().unwrap().len(), github["rules"].as_array().unwrap().len()), (1, 1));
-    let gate = github["files"][".github/workflows/nedry.yml"].as_str().unwrap();
-    assert!(gate.contains("bot/*") && !gate.contains("@@"));
-    let now = std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
-    assert!(now != policy && now.contains("github:example/web"), "{now}");
+    assert!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap().contains("github:example/web"));
     b.open("/");
     assert!(b.text(".recent").contains("arreglar el título"));
-
-    // Another web page cannot put something else in the place of what is kept, nor bring somebody to answer.
-    b.act(json!({ "op": "link", "url": format!("{ORIGIN}/back#app.{}.nedry-y.{}", nedry_core::b64(br#"{"keys":{"x":"y"}}"#), nedry_core::b64(b"https://access.example.com/nedry")) }));
-    b.act(json!({ "op": "status", "has": "otra página" }));
-    assert_eq!(vault(&w), second);
-    let other = json!({ "page": "https://access.example.com/nedry", "vault": nedry_core::b64(br#"{"keys":{"x":"y"}}"#) });
-    let put = |origin: &str| w.post(origin, "/api/v1/access/vault", &other);
-    assert_eq!((put(ORIGIN), put("https://evil.example.com")), (409, 403));
+    b.no_problems();
 }

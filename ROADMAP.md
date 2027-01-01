@@ -54,18 +54,23 @@ On the servers of the owner since 2026-12-31. What is still to be seen there: th
 
 ## Next: 0.7.0, Git
 
-All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
+The daily work with Git and GitHub, without credentials that write in the hands of the requesters (phase 4). Written, in [#47](https://github.com/andreub/nedry/pull/47); it needs a trial with the real GitHub and a phone:
 
-1. **Read private repositories without asking**, only the ones in the policy. Written, in [#47](https://github.com/andreub/nedry/pull/47): it needs a trial with a real private repository.
-2. **Push with approval**, with the commits on the page, to any allowed branch and never to `main`. Creating and deleting branches, and new tags, go the same way. The page and its checks are written, in the same pull request.
-3. **No server can write to GitHub.** A workflow in each repository, the gate, checks the signature of the approver and does the push. Decided on 2026-12-31 and tried with a pretend passkey; it replaces the write keys of that pull request.
-4. **Access to a repository, or a new one, with one approval**: the read key, the gate and the settings of the repository are made then, and nobody does anything by hand at GitHub. Written, with a page on an address of its own and the two Apps made with a tap: it needs a trial with the real GitHub and a phone.
+1. **An optional module**, off by default in the hub and in each host.
+2. **Read without asking**, only the repositories in the policy.
+3. **Push with approval**, with the commits on the page, to the allowed branches and never to `main`. Deleting branches, new tags and opening a pull request go the same way.
+4. **Access to a repository, or a new one, with one approval.** Nobody makes keys by hand.
+5. **Levels**: the keeper, which has the credentials, inside the hub (1) or on its own (2).
 
-How it works, what it protects from and what is still to be tried: [the design](docs/design.md#writing-to-github-the-gate-of-each-repository).
-
-**Not post-quantum:** a push goes through the API of GitHub, which does not offer it. Whoever records it could read that code years later. Reading goes over SSH, which is.
+How it works and what it protects from: [the design](docs/design.md#writing-to-github-the-keeper).
 
 **Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
+
+## After it
+
+- **0.8.0, the rest of the pull requests**: read them, their checks and their logs without asking; comment, review, edit and close with approval. Merging always asks a person.
+- **Level 3**: the credentials in a private control repository, so that breaking into the servers is not enough.
+- **Automatic rules**: some agents push to some branches without asking each time, after you sign that rule once. Never `main`.
 
 ## 1. First version
 
@@ -106,9 +111,9 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 - [x] `git-push`, with the commits on the page
 - [x] New tags, and deleting a branch
 - [ ] The first approved push to a real repository
-- [x] The gate, instead of the write keys
+- [x] The keeper, the only part that can write
 - [x] Access to a repository, or a new one, with one approval
-- [ ] Keys created on demand from the phone, one for each requester
+- [x] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked
 

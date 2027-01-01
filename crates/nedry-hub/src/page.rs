@@ -12,8 +12,6 @@ const STYLE: &str = include_str!("../../../web/dist/style.css");
 const SCRIPT: &str = include_str!("../../../web/dist/app.js");
 const WORKER: &str = include_str!("../../../web/dist/sw.js");
 const MANIFEST: &str = include_str!("../../../web/dist/manifest.webmanifest");
-/// The page that gives access to repositories, for whoever puts it on its own address.
-pub const ACCESS: &str = include_str!("../../../web/dist/access/index.html");
 const ICON_PNG: &[u8] = include_bytes!("../../../web/dist/icon.png");
 const ICON: &str = include_str!("../../../web/dist/icon.svg");
 

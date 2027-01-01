@@ -1,6 +1,7 @@
 //! Link with the hub: one connection that sends, and one stream that receives. Both stay open.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
@@ -8,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nedry_core::{
-    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PROTOCOL_LONG,
-    PolicyRefused, Speaks,
+    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, KeeperState, Order, PROTOCOL_HEADER,
+    PROTOCOL_LONG, PolicyRefused, Speaks,
 };
 use nedry_http::{Client, Connection, Head};
 
@@ -21,6 +22,8 @@ use crate::signed::{self, Proposal};
 /// The hub sends an empty line every 10 s, so a longer silence means a dead connection.
 const SILENCE: Duration = Duration::from_secs(25);
 const MAX_ANSWER: usize = 64 * 1024;
+/// Longer than what the hub waits for the keeper.
+const KEEPER: Duration = Duration::from_secs(330);
 const REQUESTS: &str = "/api/v1/requests";
 const PUSHES: &str = "/api/v1/pushes";
 const ACCESSES: &str = "/api/v1/accesses";
@@ -271,26 +274,42 @@ impl Hub {
         self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
     }
 
-    /// Whether the hub can give a token for a push. An older one cannot.
-    pub fn has_github(&self) -> Result<bool> {
-        self.get_now("/api/v1/github").map(|(status, _)| status == 204)
+    /// Whether the keeper can do something for this host. Asked before anybody has to approve it.
+    pub fn keeper_ready(&self) -> std::result::Result<(), String> {
+        let (status, body) = self.get_now("/api/v1/keeper").map_err(|e| format!("the hub cannot be reached: {e}"))?;
+        if status != 200 {
+            return Err("the hub does not have the GitHub module on".into());
+        }
+        let state: KeeperState = serde_json::from_slice(&body).map_err(|_| "the hub did not say how the keeper is")?;
+        match state {
+            KeeperState { error: Some(why), .. } => Err(format!("the keeper does not work: {why}")),
+            KeeperState { host: false, .. } => {
+                Err("the keeper does not know this host yet. The admin has to give it what `sudo nedry keeper trust` prints"
+                    .into())
+            }
+            KeeperState { app: false, .. } => {
+                Err("the keeper has no GitHub App yet: create it in the settings of the hub".into())
+            }
+            _ => Ok(()),
+        }
     }
 
-    /// The token of GitHub for a push that was approved. There is only one, so it is not asked again.
-    pub fn github_token(&self, id: &str) -> std::result::Result<String, String> {
-        let path = format!("/api/v1/requests/{id}/github");
-        // The hub asks GitHub twice.
-        let answer = self
-            .client
-            .connect(Duration::from_secs(30))
-            .and_then(|mut c| self.client.send(&mut c, "POST", &path, b"", MAX_ANSWER));
-        let answer = answer.map_err(|e| format!("the hub did not give the token of GitHub: {e}"))?;
+    /// Gives the keeper something that was approved, and waits until it is done. What it says, which may be nothing.
+    pub fn order(&self, order: &Order, pack: Option<(&File, u64)>) -> std::result::Result<String, String> {
+        let text = serde_json::to_vec(order).map_err(|e| e.to_string())?;
+        let size = u32::try_from(text.len()).map_err(|_| "the order is too long")?;
+        let start = [&size.to_be_bytes()[..], &text].concat();
+        let mut conn = self.client.connect(KEEPER).map_err(|e| format!("the hub cannot be reached: {e}"))?;
+        let answer = match pack {
+            Some(pack) => self.client.send_long(&mut conn, "/api/v1/keeper", &start, pack, MAX_ANSWER),
+            None => self.client.send(&mut conn, "POST", "/api/v1/keeper", &start, MAX_ANSWER),
+        };
+        let answer = answer.map_err(|e| format!("the hub did not answer, so look at GitHub to see if it was done: {e}"))?;
         let said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         let text = |field: &str| said.get(field).and_then(|v| v.as_str()).map(str::to_owned);
-        match (answer.status, text("token")) {
-            (200, Some(token)) => Ok(token),
-            (403, _) => Err("the hub does not know that approval: push again".into()),
-            (status, _) => Err(text("why").unwrap_or_else(|| format!("the hub gave no token of GitHub ({status})"))),
+        match answer.status {
+            200 => Ok(text("said").unwrap_or_default()),
+            status => Err(text("why").unwrap_or_else(|| format!("the hub did not take it to the keeper ({status})"))),
         }
     }
 

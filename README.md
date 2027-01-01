@@ -96,6 +96,7 @@ NEDRY_TARGET=nedry-target-2 ./dev.sh cargo test
 |---|---|
 | `crates/nedry` | The command, and the root daemon that runs what was approved |
 | `crates/nedry-hub` | The web service that relays requests and answers |
+| `crates/nedry-keeper` | Optional: the only part that can write to GitHub |
 | `crates/nedry-approval` | Verifies the two signatures. The only code that can authorize a request |
 | `crates/nedry-policy` | Who may ask for what, and warnings |
 | `crates/nedry-core`, `nedry-http` | The request format; post-quantum TLS and a small HTTP client |
@@ -194,74 +195,6 @@ sudo nedry policy check my-host  # what each requester would gain and lose
 sudo nedry policy set my-host    # the same, asks, and changes it without a restart
 ```
 
-**To let a requester use repositories of GitHub** (0.7.0) without giving it a key. It asks for one, you approve once, and from then on it reads without asking and each push waits for your approval:
-
-```bash
-nedry access --reason "To fix the login" github:example/web   # as the user of the requester
-nedry access --new --reason "A place for the notes" github:example/notes   # one that does not exist yet: private
-nedry git setup                                          # once: git clone, pull and push work as always
-nedry push --reason "Fixes the login" origin bot/login   # a git push that says why
-nedry push --reason "Fixes the login" --pr origin bot/login   # and opens a pull request
-nedry push --reason "It is merged" origin --delete bot/login
-```
-
-No host has a key that can write. A workflow in the repository does the push, after it checks the signature of the approver, and never to the main branch: that one only changes through a pull request.
-
-GitHub does not start `on: push` after those pushes. The tests of a pull request run as always if every push to it has `--pr`. For anything else, such as a release when there is a new tag, add this to that workflow and take the branch or the tag from `github.event.client_payload.ref`:
-
-```yaml
-on:
-  repository_dispatch:
-    types: [nedry-push]
-```
-
-To set it up, once:
-
-1. **Serve the page that gives access** on an HTTPS address only for it: not the one of the hub, not a host that has Nedry, and not a site that others can change. A static host is enough. Whoever can change that page can write to your repositories the next time that you approve one.
-
-   ```bash
-   docker run --rm --pull always ghcr.io/andreub/nedry-hub:latest access-page > index.html
-   ```
-
-2. On each host, turn on the policy from the phone (above), add the address of that page to `/etc/nedry/nedryd.yaml`, without the last `/`, and restart `nedryd`:
-
-   ```yaml
-   access_page: https://access.example.com
-   ```
-
-3. `sudo nedry approver access admin` shows a QR code. Scan it with your phone: it makes a passkey for that page, and the two Apps of GitHub, where you only say yes. The first one, which can write, is kept encrypted, and only that passkey opens it. The second one starts the pushes and is in the hub: it cannot write code. Install the first in the repositories that you choose, and the second in all.
-
-<details>
-<summary>By hand, without that page</summary>
-
-Add the rules to the policy of the host:
-
-```yaml
-  - id: bot-read
-    who: bot
-    can: git-read
-    repos: ["github:example/web"]
-    approval: never
-  - id: bot-push
-    who: bot
-    can: git-push
-    repos: ["github:example/web"]
-    branches: ["bot/*"]   # to make, move or delete them
-    tags: ["v*"]          # only new ones: nobody moves or deletes a tag
-    approval: required
-    approvers: [admin]
-```
-
-```bash
-sudo nedry key add bot github:example/web   # says where to register the key, without write access
-sudo nedry key gate github:example/web      # the workflow for .github/workflows/nedry.yml in the main branch of that repository
-nedry push --reason "New version" origin v1.2.0   # a tag, of a commit that GitHub already has
-```
-
-The hub needs its App: **Settings → Pushes to GitHub** on its page makes it. If you have one already, put `github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}` in `hub.yaml`; it has permission to write actions, deployments and pull requests, not contents.
-
-</details>
-
 **To ask on one host for another** (0.4.0), so that nobody needs SSH keys between them, add a rule on the host that will run it:
 
 ```yaml
@@ -325,6 +258,93 @@ It installs a small file that sends the agent to `nedry skill show`, so the guid
 For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
 
 For a second view of each pending request, add `view_dir: /run/nedry/view` to `nedryd.yaml` (in memory, and the service can write nowhere else outside `/etc/nedry`). The host writes a plain HTML page there while the request waits, and removes it when it is answered. Serve that folder only to the people who compare: it has no buttons and no script.
+
+## Git and GitHub, optional
+
+From 0.7.0 on, agents can use repositories of GitHub without having any credential that writes: they read without asking, and every push waits for your approval. It is a module, **off until you turn it on**. Without it, Nedry makes no connection to GitHub, loads no key and has nothing about Git on its page. An update never turns it on.
+
+### What an agent does
+
+As its own user, and always through Nedry (`nedry skill show` explains it to the agent):
+
+```bash
+nedry git setup                                                   # once: git clone, pull and push work as always
+nedry access --reason "To fix the login" github:example/web       # asks you for a repository, once
+nedry access --new --reason "For the notes" github:example/notes  # one that does not exist yet: private
+
+git clone git@github.com:example/web.git && cd web                # does not ask, and git pull neither
+git switch -c bot/login                                           # a branch of its own, and its commits
+nedry push --reason "Fixes the login" origin bot/login            # waits for your approval
+nedry push --reason "Fixes the login" --pr origin bot/login       # the same, and opens the pull request
+nedry push --reason "It is merged" origin --delete bot/login
+nedry push --reason "New version" origin v1.2.0                   # a tag, of a commit that GitHub already has
+```
+
+The phone shows the repository, the branch, the commits and the files before you approve. The main branch only changes through a pull request that you merge:
+
+```
+$ nedry push --reason "Quick fix" origin main
+nedry: main changes only through a pull request: push another branch, with --pr
+```
+
+### Choose the level
+
+One small program, the **keeper**, has the credentials that write. It does nothing without two signatures: the one of the host where the agent asked, and the one of your passkey. Where it runs decides who could go around that:
+
+| | Level 1: inside the hub | Level 2: on its own (recommended) |
+|---|---|---|
+| **The credentials are** | in the `data` folder of the hub | in a container without ports, with another user |
+| **Who could write without your approval** | whoever breaks into the hub, or becomes root on its machine | whoever becomes root on that machine. Breaking into the hub is not enough |
+| **What you run** | nothing more | one more container, of the same image |
+| **In `hub.yaml`** | `keeper: {level: inside, accept_risk: true}` | `keeper: {level: apart}` |
+
+In both, somebody who takes over the host of the agent finds no key that writes: they can read the repositories of that host, and ask. Nedry never writes to `main`, but whoever steals the credentials can, unless GitHub protects that branch: in private repositories that needs a paid plan.
+
+### Set it up
+
+1. In the folder of the hub, `examples/hub`, choose the level. The script says the risks and changes the files:
+
+   ```bash
+   sudo ./github-setup
+   docker compose up -d && docker compose restart hub
+   ```
+
+2. On each host where agents use Git, with [the policy from the phone](#install-on-a-host) already on, add this to `/etc/nedry/nedryd.yaml` and restart `nedryd`. The other hosts need nothing:
+
+   ```yaml
+   github: {}
+   ```
+
+3. Tell the keeper to believe that host. Run the first command on the host, and paste the line that it prints, and Ctrl-D, into the second, on the machine of the hub. That line has only public keys; do it again when you add or remove a passkey:
+
+   ```bash
+   sudo nedry keeper trust
+   docker compose exec -T keeper nedry-keeper trust    # level 1: docker compose exec -T hub nedry-hub keeper trust
+   ```
+
+4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. It gets into the repositories that it creates by itself; any other one you add once, at GitHub.
+
+Then the agent asks with `nedry access`, and your approval makes the keys and writes these rules in the policy of its host:
+
+```yaml
+  - id: bot-read
+    who: bot
+    can: git-read
+    repos: ["github:example/web"]
+    approval: never
+  - id: bot-push
+    who: bot
+    can: git-push
+    repos: ["github:example/web"]
+    branches: ["bot/*"]   # to make, move or delete them
+    tags: ["v*"]          # add it by hand if it may make tags: nobody moves or deletes one
+    approval: required
+    approvers: [admin]
+```
+
+**To turn it off:** remove `keeper` from `hub.yaml` (level 2: also `COMPOSE_FILE` from `.env`, and `docker compose up -d --remove-orphans`), and `github` from each `nedryd.yaml`. Uninstall the App at GitHub, and delete the keys called `nedry/…` in the settings of each repository.
+
+**Post-quantum:** reading and pushing go over SSH with a post-quantum key exchange, or not at all. The API of GitHub does not offer it. Only keys, permissions and the text of pull requests go that way, never your code.
 
 ## Publish a version
 

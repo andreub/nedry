@@ -1,5 +1,5 @@
 //! Deploy keys, that can only read: one for each requester and repository, made here and kept here. Nobody but root and the
-//! program that reads the repository ever has the private one. No key here can write: see `gate`.
+//! program that reads the repository ever has the private one. The keys that write are in the keeper.
 
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
@@ -8,13 +8,12 @@ use std::process::{Command, Stdio};
 
 use nedry_core::Repo;
 
-use crate::{config, gate};
+use crate::config;
 
 pub const USAGE: &str = "\
 nedry key add REQUESTER REPO      make a key to read that repository, and say where to register it
 nedry key list
 nedry key remove REQUESTER REPO
-nedry key gate REPO               print the workflow that does the approved pushes in that repository
 REPO is github:owner/name
 Options: --config DIR (default /etc/nedry)";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
@@ -36,13 +35,6 @@ pub fn main(args: &[String]) -> i32 {
         match words.as_slice() {
             ["add", who, repo] => repo.parse().and_then(|repo| add(dir, who, &repo)),
             ["remove", who, repo] => repo.parse().and_then(|repo| remove(dir, who, &repo)),
-            ["gate", repo] => repo.parse().and_then(|repo| {
-                let settings = config::load(dir)?;
-                let (policy, pinned) = (config::policy(dir)?, config::approvers(dir)?);
-                let text = gate::workflow(&policy, &pinned, &repo, &settings.origin, &settings.hub_name)?;
-                print!("{text}");
-                Ok(())
-            }),
             ["list"] => list(dir),
             _ => Err(USAGE.to_owned()),
         }

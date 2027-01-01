@@ -1,228 +1,208 @@
-//! The weak GitHub App, that the owner makes from the page of this hub. A host gets a token of it for one repository, only for a push that was approved here, and once.
-//!
-//! The token cannot write code: it starts the gate of the repository, which checks the approval again. See `docs/design.md`.
+//! The module of GitHub, which is off unless `keeper` is in `hub.yaml`. The hub only takes the orders of the hosts to the keeper,
+//! which believes nothing that the hub says. See `docs/design.md`.
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::fs::File;
+use std::io::{Seek, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use axum::Json;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
-use nedry_core::{Push, b64};
-use nedry_http::{Client, ClientTls};
+use nedry_core::{KeeperState, MAX_MESSAGE_BYTES, MAX_PACK, Order, OrderKind};
+use nedry_keeper::serve::{Answer, Ask, Place, Service, Settings};
+use nedry_keeper::ssh::Server;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
+use tokio::sync::Semaphore;
+use tokio_stream::StreamExt;
 
-use crate::push::write_private;
-use crate::{From, Phase, Shared, lock};
+use crate::{From, Shared};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_ANSWER: usize = 256 * 1024;
+/// An order has the signed bytes in base64, and two signatures.
+const MAX_ORDER: usize = MAX_MESSAGE_BYTES * 2;
+const AT_ONCE: usize = 2;
+/// The next bytes of a host.
+const PATIENCE: Duration = Duration::from_secs(30);
 
+/// Where the keeper runs. Whoever installs the hub chooses it: there is no usual value.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    /// With these two, the app is one that somebody made by hand. Without them, the one that was made from the page.
-    app_id: Option<u64>,
-    /// The private key that GitHub gives for the app, a PEM file.
-    key: Option<PathBuf>,
-    #[serde(default = "api")]
-    api: String,
-    #[serde(default = "crate::push::system_ca")]
-    ca: String,
+#[serde(tag = "level", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Config {
+    /// Inside of the hub: whoever breaks into the hub can write to the repositories.
+    Inside {
+        #[serde(default)]
+        accept_risk: bool,
+        #[serde(default)]
+        api: Option<String>,
+        #[serde(default)]
+        ca: Option<PathBuf>,
+        #[serde(default)]
+        ssh: Server,
+    },
+    /// A container of its own.
+    Apart {
+        #[serde(default = "socket")]
+        socket: PathBuf,
+    },
 }
 
-fn api() -> String {
-    "https://api.github.com".into()
+fn socket() -> PathBuf {
+    Settings::default().socket
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Config { app_id: None, key: None, api: api(), ca: crate::push::system_ca() }
-    }
+pub struct Module {
+    place: Place,
+    level: u8,
+    /// Where a pack waits, in a file without a name.
+    data: PathBuf,
+    room: Semaphore,
 }
 
-/// How to reach GitHub.
-#[derive(Clone)]
-struct Api {
-    tls: Arc<ClientTls>,
-    name: String,
-    address: String,
-    base: String,
+/// For the page of the settings.
+#[derive(Serialize)]
+pub struct Shown {
+    level: u8,
+    app: bool,
+    hosts: Vec<String>,
+    /// Why it does not work, if it does not.
+    error: Option<String>,
 }
 
-pub struct App {
-    id: u64,
-    key: RsaKeyPair,
-    api: Api,
+/// Its folder when it is inside.
+pub fn inside(data: &Path) -> PathBuf {
+    data.join("keeper")
 }
 
-/// What GitHub gives for a new app. It is kept in the data of this hub.
-#[derive(Serialize, Deserialize)]
-struct Made {
-    id: u64,
-    slug: String,
-    pem: String,
-}
-
-/// The app, if there is one, and where to make it.
-pub struct GitHub {
-    api: Option<Api>,
-    file: Option<PathBuf>,
-    now: Mutex<Option<Arc<App>>>,
-}
-
-fn read(path: &std::path::Path) -> Result<Vec<u8>> {
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-type Result<T> = std::result::Result<T, String>;
-
-impl GitHub {
-    pub fn load(config: Option<Config>, data: Option<&std::path::Path>) -> Result<GitHub> {
-        // A hub that never made an app starts all the same if the certificates of the system are not there.
-        let given = config.is_some();
-        let config = config.unwrap_or_default();
-        let api = match Api::load(&config) {
-            Ok(api) => Some(api),
-            Err(e) if given => return Err(e),
-            Err(_) => None,
-        };
-        let file = data.map(|d| d.join("github-app.json"));
-        let by_hand = match (config.app_id, &config.key) {
-            (Some(id), Some(key)) => Some((id, read(key)?)),
-            (None, None) => None,
-            _ => return Err("hub.yaml: `github` needs both `app_id` and `key`, or none of them".into()),
-        };
-        let made = || match file.as_deref().map(std::fs::read) {
-            Some(Ok(bytes)) => {
-                let made: Made = serde_json::from_slice(&bytes).map_err(|e| format!("github-app.json: {e}"))?;
-                Ok(Some((made.id, made.pem.into_bytes())))
+impl Module {
+    pub fn load(config: Option<Config>, data: Option<&Path>) -> Result<Option<Arc<Module>>, String> {
+        let Some(config) = config else { return Ok(None) };
+        let data = data.ok_or("`keeper` needs a `data` folder")?;
+        let (place, level) = match config {
+            Config::Apart { socket } => (Place::Apart(socket), 2),
+            Config::Inside { accept_risk: false, .. } => {
+                return Err("hub.yaml: with `level: inside`, whoever breaks into this hub can write to your repositories without an approval. \
+                            To run it like that, add `accept_risk: true`. Or use `level: apart`"
+                    .into());
             }
-            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("github-app.json: {e}")),
-            _ => Ok(None),
+            Config::Inside { api, ca, ssh, .. } => {
+                let usual = Settings::default();
+                let folder = inside(data);
+                std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+                let settings = Settings {
+                    data: folder,
+                    api: api.unwrap_or(usual.api),
+                    ca: ca.unwrap_or(usual.ca),
+                    ssh,
+                    socket: usual.socket,
+                };
+                (Place::Inside(Box::new(Service::load(&settings)?)), 1)
+            }
         };
-        let found = if by_hand.is_some() { by_hand } else { made()? };
-        let now = match (found, &api) {
-            (Some((id, pem)), Some(api)) => Some(Arc::new(App::new(id, pem, api.clone())?)),
-            (Some(_), None) => return Err("there is a GitHub App, but no certificates to talk to GitHub".into()),
-            (None, _) => None,
-        };
-        Ok(GitHub { api, file, now: Mutex::new(now) })
+        Ok(Some(Arc::new(Module { place, level, data: data.to_owned(), room: Semaphore::new(AT_ONCE) })))
     }
 
-    pub fn app(&self) -> Option<Arc<App>> {
-        lock(&self.now).clone()
+    async fn ask(self: &Arc<Self>, ask: Ask, pack: Option<File>) -> Result<Answer, String> {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.place.ask(ask, pack)).await.unwrap_or_else(|_| Err("the keeper failed".into()))
     }
 
-    /// `code` comes from GitHub, through the phone, and is good once. The key goes from GitHub to this hub and nowhere else.
-    fn make(&self, code: &str) -> Result<String> {
-        let api = self.api.as_ref().ok_or("this hub has no certificates to talk to GitHub")?;
-        let file = self.file.as_ref().ok_or("this hub has no `data` folder")?;
-        let made = api.call(None, "POST", &format!("/app-manifests/{code}/conversions"), b"")?;
-        let made: Made = serde_json::from_value(made).map_err(|_| "GitHub answered something else")?;
-        let app = App::new(made.id, made.pem.clone().into_bytes(), api.clone())?;
-        let mut now = lock(&self.now);
-        if now.is_some() {
-            return Err("there is an app already".into());
-        }
-        let bytes = serde_json::to_vec(&made).map_err(|e| e.to_string())?;
-        write_private(file, &bytes).map_err(|e| format!("{}: {e}", file.display()))?;
-        *now = Some(Arc::new(app));
-        Ok(made.slug)
+    pub async fn shown(self: &Arc<Self>) -> Shown {
+        let (app, hosts, error) = match self.ask(Ask::State, None).await {
+            Ok(Answer::State { app, hosts, .. }) => (app.is_some(), hosts, None),
+            Ok(Answer::Failed(why)) | Err(why) => (false, Vec::new(), Some(why)),
+            Ok(Answer::Done(_)) => (false, Vec::new(), Some("the keeper answered something else".into())),
+        };
+        Shown { level: self.level, app, hosts, error }
     }
 }
 
-impl App {
-    fn new(id: u64, pem: Vec<u8>, api: Api) -> Result<App> {
-        let text = String::from_utf8(pem).map_err(|_| "the key of the GitHub App is not a PEM file")?;
-        let inside: String = text.lines().map(str::trim).filter(|l| !l.starts_with("-----")).collect();
-        let der = base64::engine::general_purpose::STANDARD
-            .decode(inside)
-            .map_err(|_| "the key of the GitHub App is not a PEM file")?;
-        // GitHub gives the older form.
-        let key = RsaKeyPair::from_der(&der).or_else(|_| RsaKeyPair::from_pkcs8(&der));
-        let key = key.map_err(|_| "the key of the GitHub App is not an RSA key")?;
-        Ok(App { id, key, api })
-    }
-
-    /// What proves to GitHub that this is the app, for a few minutes.
-    fn proof(&self, now: u64) -> Result<String> {
-        let part = |v: Value| b64(v.to_string().as_bytes());
-        // A minute back, for a clock that is ahead of the one of GitHub.
-        let claims = json!({ "iat": now.saturating_sub(60), "exp": now.saturating_add(300), "iss": self.id.to_string() });
-        let text = format!("{}.{}", part(json!({ "alg": "RS256", "typ": "JWT" })), part(claims));
-        let mut signature = vec![0; self.key.public_modulus_len()];
-        let signed = self.key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), text.as_bytes(), &mut signature);
-        signed.map_err(|_| "the key of the GitHub App does not sign")?;
-        Ok(format!("{text}.{}", b64(&signature)))
-    }
-
-    /// For that repository only, and only for what a push needs.
-    fn token(&self, push: &Push) -> Result<String> {
-        let (owner, name) = (push.repo.owner(), push.repo.name());
-        let proof = self.proof(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))?;
-        let found = self.api.call(Some(&proof), "GET", &format!("/repos/{owner}/{name}/installation"), b"")?;
-        let id = found.get("id").and_then(Value::as_u64).ok_or("GitHub answered something else")?;
-        let mut permissions = json!({ "actions": "write", "deployments": "write" });
-        if let (true, Some(all)) = (push.pull_request, permissions.as_object_mut()) {
-            all.insert("pull_requests".into(), "write".into());
-        }
-        let wanted = json!({ "repositories": [name], "permissions": permissions });
-        let path = format!("/app/installations/{id}/access_tokens");
-        let made = self.api.call(Some(&proof), "POST", &path, wanted.to_string().as_bytes())?;
-        made.get("token").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "GitHub answered something else".into())
-    }
+/// Whether this host can use it, so that nobody is asked to approve what cannot be done.
+pub async fn state(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> Response {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status.into_response(),
+    };
+    let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
+    let Shown { app, hosts, error, .. } = module.shown().await;
+    Json(KeeperState { app, host: hosts.contains(&host), error }).into_response()
 }
 
-impl Api {
-    fn load(config: &Config) -> Result<Api> {
-        let (name, address, base) = nedry_http::parse_url(&config.api)?;
-        let tls = nedry_http::github_config(&read(config.ca.as_ref())?).map_err(|e| e.to_string())?;
-        Ok(Api { tls, name, address, base: base.trim_end_matches('/').into() })
-    }
-
-    fn call(&self, proof: Option<&str>, method: &str, path: &str, body: &[u8]) -> Result<Value> {
-        let client = Client {
-            tls: self.tls.clone(),
-            name: self.name.clone(),
-            address: self.address.clone(),
-            token: proof.map(Into::into),
-            says: Some(("User-Agent", "nedry".into())),
-        };
-        let path = format!("{}{path}", self.base);
-        let extra = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
-        let answer = client.send_reusing(&mut None, TIMEOUT, method, &path, &extra, body, MAX_ANSWER);
-        let answer = answer.map_err(|e| format!("GitHub cannot be reached: {e}"))?;
-        match answer.status {
-            200..=299 => serde_json::from_slice(&answer.body).map_err(|_| "GitHub answered something else".into()),
-            404 => Err("the GitHub App of Nedry has no access to that repository".into()),
-            status => Err(format!("GitHub answered {status}")),
+/// Takes an order to the keeper: the length of it, the order, and the pack.
+pub async fn order(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, body: Body) -> Response {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status.into_response(),
+    };
+    let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
+    let no = |status: StatusCode, why: String| (status, Json(json!({ "why": why }))).into_response();
+    let Ok(_room) = module.room.try_acquire() else {
+        return no(StatusCode::TOO_MANY_REQUESTS, "the hub has too many pushes now: try again in a minute".into());
+    };
+    let (order, pack) = match receive(body, &module.data).await {
+        Ok(got) => got,
+        Err(why) => return no(StatusCode::BAD_REQUEST, why),
+    };
+    let pack = match order.kind {
+        OrderKind::Push => Some(pack),
+        OrderKind::Access => None,
+    };
+    let (size, pack) = pack.map_or((None, None), |(file, size)| (Some(size), Some(file)));
+    match module.ask(Ask::Order { order, pack: size }, pack).await {
+        Ok(Answer::Done(said)) => Json(json!({ "said": said })).into_response(),
+        Ok(Answer::Failed(why)) => no(StatusCode::UNPROCESSABLE_ENTITY, why),
+        Ok(Answer::State { .. }) => no(StatusCode::BAD_GATEWAY, "the keeper answered something else".into()),
+        Err(why) => {
+            eprintln!("nedry-hub: an order of {host}: {why}");
+            no(StatusCode::BAD_GATEWAY, why)
         }
     }
 }
 
-/// Whether there is an app, so that nobody is asked to approve what cannot be done.
-pub async fn ready(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap) -> StatusCode {
-    match hub.host(&headers, peer).await {
-        Ok(_) if hub.github.app().is_some() => StatusCode::NO_CONTENT,
-        Ok(_) => StatusCode::NOT_FOUND,
-        Err(status) => status,
+/// The pack goes to the disk as it comes: this program has little memory.
+async fn receive(body: Body, folder: &Path) -> Result<(Order, (File, u64)), String> {
+    let disk = |e: std::io::Error| format!("the push could not be kept: {e}");
+    let name = folder.join(format!("pack-{}", nedry_core::random_id().ok_or("no randomness available")?));
+    let mut file = File::options().read(true).write(true).create_new(true).mode(0o600).open(&name).map_err(disk)?;
+    std::fs::remove_file(&name).map_err(disk)?;
+    let (mut start, mut order, mut size) = (Vec::new(), None, 0u64);
+    let mut parts = body.into_data_stream();
+    while let Some(part) = tokio::time::timeout(PATIENCE, parts.next()).await.map_err(|_| "the push took too long to arrive")? {
+        let part = part.map_err(|_| "the push did not arrive whole")?;
+        let mut rest: &[u8] = &part;
+        if order.is_none() {
+            start.extend_from_slice(rest);
+            let Some((length, after)) = start.split_first_chunk::<4>() else { continue };
+            let length =
+                usize::try_from(u32::from_be_bytes(*length)).ok().filter(|l| *l <= MAX_ORDER).ok_or("the order is too long")?;
+            let Some((text, more)) = after.split_at_checked(length) else { continue };
+            order = Some(serde_json::from_slice::<Order>(text).map_err(|_| "the order is not valid")?);
+            rest = more;
+        }
+        size = size.saturating_add(u64::try_from(rest.len()).unwrap_or(u64::MAX));
+        if size > MAX_PACK {
+            return Err("the push is too big".into());
+        }
+        file.write_all(rest).map_err(disk)?;
+        if order.is_some() {
+            start.clear();
+        }
     }
+    file.rewind().map_err(disk)?;
+    Ok((order.ok_or("the order did not arrive whole")?, (file, size)))
 }
 
-/// Where the owner makes the app. Only this page may send a form, and only to GitHub.
+/// Where the owner makes the App. Only this page may send a form, and only to GitHub.
 pub async fn page(State(hub): Shared, ConnectInfo(peer): From) -> Response {
-    let ready = hub.github.app().is_some();
-    match hub.viewer(peer).await {
-        Ok(_) => hub.page.render_form(&crate::list::Screen::Github { ready }),
-        Err(_) => hub.for_viewers(peer, crate::list::Screen::Github { ready }).await,
+    let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
+    if hub.viewer(peer).await.is_err() {
+        return hub.for_viewers(peer, crate::list::Screen::Github { ready: false }).await;
     }
+    hub.page.render_form(&crate::list::Screen::Github { ready: module.shown().await.app })
 }
 
 #[derive(Deserialize)]
@@ -235,85 +215,13 @@ pub async fn make(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMa
     if !crate::list::from_our_page(&headers) || hub.viewer(peer).await.is_err() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    // It goes in an address.
-    if code.is_empty() || code.len() > 200 || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    if hub.github.app().is_some() {
-        return StatusCode::CONFLICT.into_response();
-    }
-    let made = tokio::task::spawn_blocking(move || hub.github.make(&code)).await;
-    match made.unwrap_or_else(|_| Err("it failed".into())) {
-        Ok(slug) => Json(json!({ "slug": slug })).into_response(),
-        Err(why) => {
+    let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
+    match module.ask(Ask::App { code }, None).await {
+        Ok(Answer::Done(slug)) => Json(json!({ "slug": slug })).into_response(),
+        Ok(Answer::Failed(why)) | Err(why) => {
             eprintln!("nedry-hub: no GitHub App: {why}");
             (StatusCode::BAD_GATEWAY, Json(json!({ "why": why }))).into_response()
         }
-    }
-}
-
-/// The token for a push of that host. A second time there is none.
-pub async fn token(State(hub): Shared, ConnectInfo(peer): From, Path(id): Path<String>, headers: HeaderMap) -> Response {
-    let host = match hub.host(&headers, peer).await {
-        Ok((host, _)) => host,
-        Err(status) => return status.into_response(),
-    };
-    let Some(app) = hub.github.app() else { return StatusCode::NOT_FOUND.into_response() };
-    let push: Option<Push> = lock(&hub.requests).get_mut(&id).filter(|e| e.host == host).and_then(|e| {
-        let open = matches!(e.phase(), Phase::Answered | Phase::Running);
-        // Only what a push has. The mark goes with it, also if GitHub fails.
-        let push = serde_json::from_slice(&e.bytes).ok()?;
-        (std::mem::take(&mut e.approved) && open).then_some(push)
-    });
-    let Some(push) = push else { return StatusCode::FORBIDDEN.into_response() };
-    let made = tokio::task::spawn_blocking(move || app.token(&push)).await;
-    match made.unwrap_or_else(|_| Err("it failed".into())) {
-        Ok(token) => Json(json!({ "token": token })).into_response(),
-        Err(why) => {
-            eprintln!("nedry-hub: no token for a push: {why}");
-            (StatusCode::BAD_GATEWAY, Json(json!({ "why": why }))).into_response()
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use aws_lc_rs::encoding::AsDer;
-    use aws_lc_rs::rsa::KeySize;
-    use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
-
-    #[test]
-    fn github_can_check_who_asks() {
-        let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
-        let public = key.public_key().as_ref().to_vec();
-        let der = AsDer::<aws_lc_rs::encoding::Pkcs8V1Der>::as_der(&key).unwrap();
-        let dir = std::env::temp_dir().join(format!("nedry-app-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let pem = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
-        std::fs::write(dir.join("key"), format!("-----BEGIN PRIVATE KEY-----\n{pem}\n-----END PRIVATE KEY-----\n")).unwrap();
-        std::fs::write(dir.join("ca"), "").unwrap();
-        let config = |key: &str| Config {
-            app_id: Some(7),
-            key: Some(dir.join(key)),
-            api: "https://api.example/v3/".into(),
-            ca: dir.join("ca").display().to_string(),
-        };
-        let load = |config| GitHub::load(Some(config), None);
-        assert!(
-            load(config("ca")).is_err()
-                && load(config("nothing")).is_err()
-                && load(Config { key: None, ..config("key") }).is_err()
-        );
-        let app = load(config("key")).ok().unwrap().app().unwrap();
-        assert_eq!((app.api.base.as_str(), app.api.address.as_str()), ("/v3", "api.example:443"));
-        std::fs::remove_dir_all(&dir).unwrap();
-
-        let proof = app.proof(1000).unwrap();
-        let (text, signature) = proof.rsplit_once('.').unwrap();
-        let signature = nedry_core::unb64(signature).unwrap();
-        UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &public).verify(text.as_bytes(), &signature).unwrap();
-        let claims: Value = serde_json::from_slice(&nedry_core::unb64(text.split_once('.').unwrap().1).unwrap()).unwrap();
-        assert_eq!(claims, json!({ "iat": 940, "exp": 1300, "iss": "7" }));
+        Ok(Answer::State { .. }) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }

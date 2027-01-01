@@ -305,7 +305,7 @@ pub(crate) mod tests {
     pub fn access(create: bool) -> Access {
         serde_json::from_value(json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
             "repo": "github:example/web", "create": create, "branches": ["bot/*"], "reason": "", "key_title": "nedry/host-a/bot/read",
-            "read_key": "ssh-ed25519 READ nedry/host-a/bot/read", "gate": "", "replaces": "", "policy_sha256": "",
+            "read_key": "ssh-ed25519 READ nedry/host-a/bot/read", "view": "", "replaces": "", "policy_sha256": "",
             "created_at": 1000, "expires_at": 1600 }))
         .unwrap()
     }

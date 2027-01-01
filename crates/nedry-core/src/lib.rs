@@ -773,8 +773,8 @@ pub struct Access {
     /// The name and the public part of the key that reads.
     pub key_title: String,
     pub read_key: String,
-    /// Complete content of the workflow that does the approved pushes.
-    pub gate: String,
+    /// Address of the host's own page with the same, to compare. Empty if it has none.
+    pub view: String,
     /// Hash of the policy that was active when it was made, and of the one that comes with the approval.
     pub replaces: String,
     pub policy_sha256: String,
@@ -782,34 +782,9 @@ pub struct Access {
     pub expires_at: u64,
 }
 
-/// How an [`Access`] travels to the page that gives it. The hub is in between, and could change the key or the workflow: so the
-/// host signs the exact bytes, and that page knows the keys of each host.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SealedAccess {
-    /// The bytes of the [`Access`], and both signatures of the host over them. All base64url.
-    pub access: String,
-    pub es256: String,
-    pub mldsa65: String,
-    /// The public keys for them. The page believes them only if [`host_key_id`] is the one that it learned from the terminal.
-    pub host_es256: String,
-    pub host_mldsa65: String,
-    /// Address of the page.
-    pub page: String,
-}
-
-/// A short name for the two public keys of a host, in base64url, to put in the link of its terminal.
+/// A short name for the two public keys of a host, in base64url, to compare on two terminals.
 pub fn host_key_id(es256: &str, mldsa65: &str) -> String {
     b64(&sha256(&[b"nedry/v1/host-key", &[0], es256.as_bytes(), b"\n", mldsa65.as_bytes()]))
-}
-
-impl SealedAccess {
-    /// The bytes that were signed, and what they say. It does not check the signatures.
-    pub fn open(&self) -> Option<(Vec<u8>, Access)> {
-        let bytes = unb64(&self.access)?;
-        let access = serde_json::from_slice(&bytes).ok()?;
-        Some((bytes, access))
-    }
 }
 
 /// Both signatures of a host over the bytes of an order. Base64url.
@@ -846,6 +821,19 @@ pub struct TrustedKey {
     pub policy: bool,
 }
 
+/// The biggest push, for the host, the hub and the keeper.
+pub const MAX_PACK: u64 = 20 * 1024 * 1024;
+
+/// What the hub tells a host about the keeper, before somebody is asked to approve something that cannot be done.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeeperState {
+    /// It has its GitHub App.
+    pub app: bool,
+    /// It knows the keys of the host that asks.
+    pub host: bool,
+    pub error: Option<String>,
+}
+
 /// What a host sends to the keeper once it was approved. The pack of a push goes after it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -874,7 +862,7 @@ pub struct AccessFacts {
     pub reason: String,
     pub key_title: String,
     pub read_key: String,
-    pub gate: String,
+    pub view: String,
     /// Hashes from [`PolicyChange::hash`].
     pub replaces: String,
     pub policy_sha256: String,
@@ -904,7 +892,7 @@ impl PendingAccess {
             reason: facts.reason,
             key_title: facts.key_title,
             read_key: facts.read_key,
-            gate: facts.gate,
+            view: facts.view,
             replaces: facts.replaces,
             policy_sha256: facts.policy_sha256,
             created_at: facts.now,
@@ -956,9 +944,6 @@ pub struct Pairing {
     pub host: String,
     /// The name that the passkey will have on that host.
     pub approver: String,
-    /// It is the passkey of the page that gives access to repositories, which this hub does not know.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub page: bool,
 }
 
 /// The answer of the phone, on its way to the host.

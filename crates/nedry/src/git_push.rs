@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nedry_core::{AskPush, AskRead, Branch, CliEvent, Commit, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Repo, unb64};
 
-use crate::deliver::MAX_PACK;
 use crate::{cli, pushes};
+use nedry_core::MAX_PACK;
 
 pub const USAGE: &str = "\
 nedry push [--reason TEXT] [--pr] [ARGUMENTS OF GIT PUSH]

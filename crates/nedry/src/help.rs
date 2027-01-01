@@ -1,6 +1,6 @@
 //! `nedry help`, and the help of each command.
 
-use crate::{access, admin, approver, cli, git, git_push, install, keys, notifier, skill, status};
+use crate::{access, admin, approver, cli, git, git_push, host_key, install, keys, notifier, skill, status};
 
 /// Title of each group, and its commands with what they do.
 const GROUPS: [(&str, &[(&str, &str)]); 4] = [
@@ -27,6 +27,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 4] = [
             ("approver", "Choose who may approve"),
             ("policy", "Show or change what each requester may do"),
             ("key", "Manage the keys of repositories"),
+            ("keeper", "Say to the keeper who this host is"),
             ("lock", "Refuse everything at once, or one requester"),
             ("unlock", "Undo it"),
             ("host", "Print the code of this host, to accept it on the hub"),
@@ -61,6 +62,7 @@ fn of(command: &str) -> Option<&'static str> {
         "approver" => approver::USAGE,
         "policy" | "lock" | "unlock" => admin::USAGE,
         "key" => keys::USAGE,
+        "keeper" => host_key::USAGE,
         "host" => HOST,
         "notify" => notifier::USAGE,
         "version" => VERSION,

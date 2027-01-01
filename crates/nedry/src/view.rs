@@ -7,7 +7,9 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nedry_core::{PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push, Request, Requester, unb64};
+use nedry_core::{
+    Access, PendingAccess, PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push, Request, Requester, unb64,
+};
 use nedry_policy::{Change, What};
 
 /// Folder of the pages. Without one, nothing is written.
@@ -78,6 +80,10 @@ impl View {
 
     pub fn show_push(&self, pending: &PendingPush, code: &str) -> Shown {
         self.put(&pending.push().id, || push_page(pending.push(), code))
+    }
+
+    pub fn show_access(&self, pending: &PendingAccess, code: &str) -> Shown {
+        self.put(&pending.access().id, || access_page(pending.access(), code))
     }
 
     fn put(&self, id: &str, page: impl FnOnce() -> String) -> Shown {
@@ -157,6 +163,27 @@ fn policy_page(p: &PolicyChange, code: &str) -> String {
         }
     }
     row(&mut html, "Expires / Caduca", &utc(p.expires_at));
+    html.push_str("</dl>\n</body>\n</html>\n");
+    html
+}
+
+fn access_page(a: &Access, code: &str) -> String {
+    let mut html = start(&a.host);
+    row(&mut html, "Host / Host", &text(&a.host, ""));
+    row(&mut html, "Code / Código", &text(code, ""));
+    row(&mut html, "Requester / Solicitante", &who(&a.requester));
+    row(&mut html, "Repository / Repositorio", &format!("<b>{}</b>", text(&a.repo.to_string(), "")));
+    let new = if a.create { "<b>yes, private / sí, privado</b>" } else { "no / no" };
+    row(&mut html, "It is created / Se crea", new);
+    row(&mut html, "May read it / Puede leerlo", "always / siempre");
+    row(&mut html, "May ask to push to / Puede pedir subir a", &text(&a.branches.join(", "), ""));
+    row(
+        &mut html,
+        "Key that reads / Clave que lee",
+        &format!("<code>{}</code> {}", text(&a.read_key, ""), text(&a.key_title, "")),
+    );
+    row(&mut html, "Reason / Motivo", &text(&a.reason, ""));
+    row(&mut html, "Expires / Caduca", &utc(a.expires_at));
     html.push_str("</dl>\n</body>\n</html>\n");
     html
 }

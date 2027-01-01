@@ -11,15 +11,15 @@ use std::time::{Duration, Instant};
 
 use nedry_approval::{AuthorizedPush, Site, authorize_push};
 use nedry_core::{
-    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, Look, MAX_REASON_CHARS, PendingPush, PushFacts, Requester,
-    push_code, sha256_of,
+    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, Look, MAX_PACK, MAX_REASON_CHARS, OrderKind, PendingPush,
+    PushFacts, Requester, push_code, sha256_of,
 };
 
 use crate::config::{self, Runner};
 use crate::daemon::{Daemon, Out, Question, Reading, Stop, audit, now, state_of};
 use crate::hub::{Answer, Kind};
 use crate::look::{MAX_PACK_BYTES, Tag};
-use crate::{deliver, keys, runner};
+use crate::{host_key::HostKey, keys, runner};
 
 /// Of one requester, waiting or on its way. Each one takes room on the disk.
 const MAX_PUSHES: usize = 2;
@@ -58,6 +58,11 @@ impl Daemon {
         if pull_request && (branch.tag().is_some() || new.is_none()) {
             return Err(refuse("a pull request is for a branch that is pushed".into()));
         }
+        let github = self.config.github().map_err(missing)?;
+        // The keeper refuses it too, but nobody should be asked for that.
+        if ["main", "master"].iter().any(|name| branch.as_str().eq_ignore_ascii_case(name)) {
+            return Err(refuse(format!("{branch} changes only through a pull request: push another branch, with --pr")));
+        }
         // Policy first: nothing is read, and GitHub is not asked, for what it does not allow.
         let policy = self.policy_for(who).map_err(refuse)?;
         let rule = policy
@@ -73,14 +78,10 @@ impl Daemon {
         if !read_key.is_file() {
             return Err(missing(format!("there is no key for it yet: sudo nedry key add {} {repo}", who.name)));
         }
-        match self.hub.has_github() {
-            Ok(true) => {}
-            Ok(false) => return Err(missing("the hub has no GitHub App, and a push needs it".into())),
-            Err(e) => return Err(missing(format!("the hub cannot be reached: {e}"))),
-        }
+        self.hub.keeper_ready().map_err(missing)?;
         let credentials = self.credentials(&rule.approvers).map_err(refuse)?;
         let (folder, max) = self.packs();
-        let max = max.min(deliver::MAX_PACK);
+        let max = max.min(MAX_PACK);
         if pack_bytes > max {
             return Err(refuse(format!("the push is too big: {} MB at most", max / (1024 * 1024))));
         }
@@ -106,7 +107,7 @@ impl Daemon {
         // `runner` starts this same program, inside of its units.
         let nedry = std::env::current_exe().map_err(|e| missing(e.to_string()))?;
         let id = nedry_core::random_id().ok_or_else(|| missing("no randomness available".into()))?;
-        let how = runner::GitRead { id: &id, key: &read_key, github: &self.config.github, v2: true };
+        let how = runner::GitRead { id: &id, key: &read_key, github, v2: true };
         // `PACK`, the version and the number of objects.
         let mut head = [0u8; 12];
         let whole = pack.read_exact(&mut head).is_ok();
@@ -166,9 +167,6 @@ impl Daemon {
         };
         drop(theirs);
         let pending = PendingPush::new(facts).map_err(refuse)?;
-        if pending.bytes().len() > deliver::MAX_REQUEST {
-            return Err(refuse("the push has too many commits or files to show: do it in smaller ones".into()));
-        }
         let id = pending.push().id.clone();
         let code = push_code(pending.bytes());
         let event = self.event(&id, &code, pending.push().expires_at);
@@ -200,7 +198,9 @@ impl Daemon {
         cli.send(&CliEvent::Started);
         self.hub.report(&id, "running", None);
         self.tell(&event, EventKind::Running);
-        let sent = self.hub.github_token(&id).and_then(|token| runner::push(&nedry, &job, token, &self.config.github));
+        let sent = HostKey::load(&self.dir)
+            .and_then(|key| key.order(OrderKind::Push, job.proof().0, job.proof().1))
+            .and_then(|order| self.hub.order(&order, Some((job.pack(), push.pack_bytes))));
         let exit = i32::from(sent.is_err());
         audit(
             "push done",

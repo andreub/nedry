@@ -3,7 +3,7 @@ import { T } from './texts.js';
 import { choice } from './confirm.js';
 import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
+import { bar, card, command, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
 /** When this browser removes a notification that is closed. Safari on a phone ignores it in the first 30 seconds, and on a Mac
  * it always stays on the screen. An iPad says that it is a Mac, but one with a touch screen. */
@@ -88,6 +88,14 @@ async function notifications(key) {
   return [card('row', el('span', {}, T.pushOnThis), toggle), small(T.pushPrivate), test, say];
 }
 
+/** Only when the hub has the module of GitHub on. */
+function gitCard({ level, app, hosts, error }) {
+  const state = error ? [el('p', { class: 'status bad' }, `${T.gitError} `, ...safe(error))]
+    : [el('p', {}, app ? T.gitHas : T.gitNone), el('p', {}, el('a', { href: '/github' }, app ? T.gitSee : T.gitStart)),
+      ...(hosts.length ? [el('p', {}, `${T.gitHosts} `, ...safe(hosts.join(', ')))] : [el('p', {}, T.gitNoHosts), command(['sudo', 'nedry', 'keeper', 'trust'])])];
+  return card('', ...state, small(T.gitLevel[level]));
+}
+
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
   const lists = () => [hostList(data.hosts, data.passkeys, again, data.version), passkeyList(data.passkeys, data.removals, data.hosts, again)];
@@ -106,7 +114,7 @@ export async function settingsPage(app, data) {
   }
   let shown = lists();
   app.replaceChildren(bar(title(T.settings)), section(T.notifications, ...(await notifications(data.push_key))), choice(), ...shown,
-    section(T.gitTitle, card('', el('p', {}, data.github ? T.gitHas : T.gitNone), el('p', {}, el('a', { href: '/github' }, data.github ? T.gitSee : T.gitStart)))),
+    ...(data.keeper ? [section(T.gitTitle, gitCard(data.keeper))] : []),
     section(T.thisDevice, card('', el('p', {}, ...safe(data.device.name)), small(...safe(data.device.id)))),
     // The AGPL asks to offer the source to whoever uses this over the network. Whoever changes Nedry points it to their own.
     el('p', { class: 'small source' }, `${T.freeSoftware} `, el('a', { href: 'https://github.com/andreub/nedry', rel: 'noreferrer' }, T.source)));

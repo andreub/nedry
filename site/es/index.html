@@ -298,6 +298,41 @@
   </div>
 </section>
 
+<section class="block wrap" id="git" aria-labelledby="h-git">
+  <aside>
+    <h2 id="h-git">git, sin claves</h2>
+    <p>Un módulo opcional, apagado hasta que lo actives. Los agentes trabajan con tus repositorios de GitHub y no tienen nada que pueda escribir en ellos.</p>
+    <p>Nedry nunca escribe en <code>main</code>: solo cambia con una pull request que integras tú.</p>
+  </aside>
+  <div class="main">
+    <pre class="policy" tabindex="0"><code><span class="k"># una vez: acceso a un repositorio. Lo apruebas tú</span>
+nedry access --reason "Para arreglar el login" github:example/web
+<span class="k"># leer no pregunta</span>
+git clone git@github.com:example/web.git
+<span class="k"># un push te espera, y puede abrir la pull request</span>
+nedry push --reason "Arregla el login" --pr origin bot/login
+<span class="k"># un repositorio nuevo, privado</span>
+nedry access --new --reason "Para las notas" github:example/notes
+<span class="k"># ni con tu aprobación</span>
+nedry push --reason "Un arreglo rápido" origin main</code></pre>
+    <h3 class="subhead">dónde están las credenciales</h3>
+    <p>Un programa pequeño, el keeper, puede escribir en GitHub. Necesita la firma del servidor y la de tu passkey. Tú eliges dónde se ejecuta:</p>
+    <div class="table-wrap" tabindex="0">
+      <table>
+        <caption class="sr-only">dónde están las credenciales</caption>
+        <thead>
+          <tr><th scope="col">parte</th><th scope="col">dentro del hub</th><th scope="col">por separado (recomendado)</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">quién podría escribir sin ti</th><td data-label="dentro del hub">Quien entre en el hub, o sea root en su máquina.</td><td data-label="por separado (recomendado)">Solo quien sea root en esa máquina.</td></tr>
+          <tr><th scope="row">qué ejecutas</th><td data-label="dentro del hub">Nada más.</td><td data-label="por separado (recomendado)">Un contenedor más, sin puertos.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><a href="https://github.com/andreub/nedry#git-and-github-optional">Cómo activarlo</a> (en inglés)</p>
+  </div>
+</section>
+
 <section class="block wrap" id="status" aria-labelledby="h-status">
   <aside>
     <h2 id="h-status">estado</h2>
@@ -321,7 +356,7 @@
     <h3 class="subhead">todavía no</h3>
     <ul class="list">
       <li>Una auditoría de seguridad hecha por otra persona.</li>
-      <li>Crear repositorios con tu aprobación.</li>
+      <li>Comentarios y revisiones de pull requests. Un push ya puede abrir una.</li>
     </ul>
   </div>
 </section>

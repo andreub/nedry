@@ -6,12 +6,11 @@ mod approver;
 mod cli;
 mod config;
 mod daemon;
-mod deliver;
 mod far;
-mod gate;
 mod git;
 mod git_push;
 mod help;
+mod host_key;
 mod hub;
 mod install;
 mod keys;
@@ -53,11 +52,11 @@ fn main() -> ExitCode {
         Some(order @ ("install" | "verify" | "uninstall")) => install::main(order, args.get(1..).unwrap_or_default()),
         Some("skill") => skill::main(args.get(1..).unwrap_or_default()),
         Some("access") => access::main(args.get(1..).unwrap_or_default()),
+        Some("keeper") => host_key::main(args.get(1..).unwrap_or_default()),
         Some("key") => keys::main(args.get(1..).unwrap_or_default()),
         Some("git") => git::main(args.get(1..).unwrap_or_default()),
         Some("git-look") => look::main(args.get(1..).unwrap_or_default()),
         Some("push") => git_push::main(args.get(1..).unwrap_or_default()),
-        Some("gate-push") => deliver::main(args.get(1..).unwrap_or_default()),
         Some("git-ssh") => git::ssh(args.get(1..).unwrap_or_default()),
         Some("version" | "--version" | "-V") => {
             println!("{}", nedry_core::about("nedry"));

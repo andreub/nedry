@@ -1,4 +1,4 @@
-//! Reading repositories, with a real SSH server, real Git and real systemd:
+//! Repositories of GitHub, with a real SSH server, real Git and real systemd:
 //! `./dev.sh --systemd cargo test -p nedry-e2e --test git -- --ignored`.
 
 mod common;
@@ -63,15 +63,20 @@ fn server(dir: &Path, options: &str) -> Server {
     Server { process: process.unwrap(), port }
 }
 
+/// Where that server is, as the host and the keeper write it.
+fn address(w: &World, server: &Server) -> String {
+    let key = std::fs::read_to_string(w.dir.join("github/host.pub")).unwrap();
+    let key = key.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    format!("host: 127.0.0.1, port: {}, host_key: \"{key}\"", server.port)
+}
+
+/// One that only reads, without a keeper.
 fn world(options: &str) -> (World, Server) {
     let mut w = World::with(Setup { systemd: true, list: true, ..Setup::default() });
     let server = server(&w.dir, options);
-    let key = std::fs::read_to_string(w.dir.join("github/host.pub")).unwrap();
-    let key = key.split(' ').take(2).collect::<Vec<_>>().join(" ");
     w.restart_with("host-a", "policy.yaml", |t| t + READS);
-    w.restart_with("host-a", "nedryd.yaml", |t| {
-        format!("{t}github: {{host: 127.0.0.1, port: {}, host_key: \"{key}\"}}\n", server.port)
-    });
+    let address = address(&w, &server);
+    w.restart_with("host-a", "nedryd.yaml", |t| format!("{t}github: {{{address}}}\n"));
     w.connected();
     (w, server)
 }
@@ -88,7 +93,7 @@ fn key(w: &World, repo: &str) {
     assert!(out.status.success() && said.contains("/settings/keys/new"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     register(w, said.lines().find_map(|l| l.trim().strip_prefix("Key:")).unwrap().trim());
 }
-/// What the owner, or the page that gives access, does at GitHub.
+/// What the owner does at GitHub.
 fn register(w: &World, public: &str) {
     let at = w.dir.join("github");
     let line = format!(
@@ -267,8 +272,8 @@ fn a_reader_that_stays_open_does_not_stop_the_others() {
 
 #[test]
 #[ignore = "needs systemd"]
-fn the_keys_only_read_and_the_gate_comes_from_the_policy() {
-    let (mut w, _server) = world("");
+fn the_keys_of_the_host_only_read() {
+    let (w, _server) = world("");
     let dir = w.dir.join("host-a");
     let run = |args: &[&str]| {
         let out = Command::new(binary("nedry")).arg("key").args(args).arg("--config").arg(&dir).output().unwrap();
@@ -284,82 +289,113 @@ fn the_keys_only_read_and_the_gate_comes_from_the_policy() {
     assert_eq!(std::fs::metadata(folder.join("web.read")).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(run(&["list"]).1, "bot\tgithub:example/other\tread\nbot\tgithub:example/web\tread\n");
 
-    assert!(!run(&["gate", repo]).0);
-    w.restart_with("host-a", "policy.yaml", |t| t + PUSHES);
-    let (made, gate) = run(&["gate", repo]);
-    assert!(made && gate.contains("name: nedry") && gate.contains("bot/*") && !gate.contains(NAME), "{gate}");
-    assert!(!run(&["gate", "github:example/other"]).0);
-
     assert!(run(&["remove", "bot", repo]).0);
     assert_eq!(run(&["list"]).1, "bot\tgithub:example/other\tread\n");
     assert!(!folder.join("web.read.pub").exists() && !run(&["remove", "bot", repo]).0);
 }
 
-/// GitHub gives the key of the app to the hub, which keeps it. Nobody else can bring one.
+/// The rule that access gives, with tags too.
+fn with_tags(text: String) -> String {
+    let (branches, new) = (r#""branches":["bot/*"]"#, r#""branches":["bot/*"],"tags":["v*"]"#);
+    assert!(text.contains(branches), "{text}");
+    text.replace(branches, new)
+}
+
+/// Everything in place but the access to a repository: the module on both sides, the App, and a keeper that believes host A.
+fn ready(apart: bool) -> (World, Server, Api) {
+    let mut w = World::with(Setup { systemd: true, list: true, ..Setup::default() });
+    let server = server(&w.dir, "");
+    let api = Api::start(&w.dir.join("api"), &w.dir.join("github"), "localhost", 0);
+    w.sign_policies("host-a");
+    let address = address(&w, &server);
+    w.module(&api, &address, apart);
+    assert!(w.trust("host-a").contains("host-a"));
+    assert_eq!(w.post(ORIGIN, "/api/v1/github/app", &json!({ "code": "the-code" })), 200);
+    (w, server, api)
+}
+/// The same, with access to `example/web`, and a copy of it with one commit more.
+fn pushing_at(apart: bool) -> (World, Server, Api) {
+    let (w, server, api) = ready(apart);
+    let (asked, _) = ask_access(&w, &["github:example/web"]);
+    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert_eq!(ended.code, 0, "{}", ended.stderr);
+    assert!(git(&w, "bot", BOT, &["clone", "-q", "git@github.com:example/web.git"]).status.success());
+    commit(&w, "Adds a file", "new");
+    (w, server, api)
+}
+fn pushing() -> (World, Server, Api) {
+    pushing_at(false)
+}
+
+/// `bot` asks for access to a repository. What the phone gets.
+fn ask_access(w: &World, args: &[&str]) -> (Asked, Value) {
+    let asked = Asked::wait(access(w, args).spawn().unwrap());
+    let request = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    (asked, request)
+}
+fn access(w: &World, args: &[&str]) -> Command {
+    let mut command = Command::new(binary("nedry"));
+    command.arg("access").args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT);
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+}
+fn gives(w: &World, id: &str) -> nedry_core::Assertion {
+    w.key.prove(nedry_core::ACCESS_CONTEXT, &w.look(id).1, ORIGIN, NAME).assertion
+}
+
+/// GitHub gives the key of the app to the keeper, which keeps it. Nobody else can bring one.
 #[test]
 #[ignore = "needs systemd"]
-fn the_hub_gets_its_app_with_a_code_and_keeps_it() {
-    let (mut w, _server) = world("");
-    let api = Api::start(&w.dir.join("api"), &w.dir.join("github"), &w.dir.join("host-a"), &binary("nedry"), "localhost", 0);
-    let hub = w.dir.join("hub.yaml");
-    let text = std::fs::read_to_string(&hub).unwrap();
-    w.stop_hub();
-    std::fs::write(&hub, format!("{text}github: {{api: \"https://localhost:{}\", ca: {}}}\n", api.port, api.ca)).unwrap();
-    w.start_hub();
-    let bring = |w: &World, origin: &str, code: &str| w.post(origin, "/api/v1/github/app", &serde_json::json!({ "code": code }));
-    assert_eq!(bring(&w, "https://evil.example.com", "the-code"), 403);
-    for bad in ["", "../../app", "a?b", "a b", &"a".repeat(201)] {
-        assert_eq!(bring(&w, ORIGIN, bad), 400, "{bad}");
+fn the_keeper_gets_its_app_with_a_code_and_keeps_it() {
+    let mut w = World::with(Setup { systemd: true, list: true, ..Setup::default() });
+    let server = server(&w.dir, "");
+    let api = Api::start(&w.dir.join("api"), &w.dir.join("github"), "localhost", 0);
+    // Without the module there is nothing of it.
+    for (method, path) in [("GET", "/github"), ("GET", "/api/v1/keeper"), ("POST", "/api/v1/keeper"), ("POST", "/api/v1/pushes")]
+    {
+        assert_eq!(w.call(Some(w.token("host-a")), method, path, b"").0, 404, "{method} {path}");
     }
-    assert_eq!(bring(&w, ORIGIN, "another"), 502);
-    let file = w.dir.join("data/github-app.json");
+    assert!(!String::from_utf8_lossy(&w.call(None, "GET", "/settings", b"").1).contains("\"level\""));
+    let address = address(&w, &server);
+    w.module(&api, &address, false);
+    let bring = |w: &World, origin: &str, code: &str| w.post(origin, "/api/v1/github/app", &json!({ "code": code }));
+    assert_eq!(bring(&w, "https://evil.example.com", "the-code"), 403);
+    for bad in ["", "../../app", "a?b", "a b", &"a".repeat(201), "another"] {
+        assert_eq!(bring(&w, ORIGIN, bad), 502, "{bad}");
+    }
+    let file = w.dir.join("data/keeper/github-app.json");
     assert!(!file.exists());
     assert_eq!(bring(&w, ORIGIN, "the-code"), 200);
     let kept = std::fs::read_to_string(&file).unwrap();
     // Only what it needs: GitHub gives more secrets.
     assert!(kept.contains("PRIVATE KEY") && !kept.contains("client_secret"));
-    assert_eq!(std::os::unix::fs::MetadataExt::mode(&file.metadata().unwrap()) & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     w.stop_hub();
     w.start_hub();
-    assert_eq!(bring(&w, ORIGIN, "the-code"), 409);
+    assert_eq!(bring(&w, ORIGIN, "the-code"), 502);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+
+    // Only a host brings orders, and what is not one goes no further.
+    let bring = |token: Option<String>, body: &[u8]| w.call(token, "POST", "/api/v1/keeper", body);
+    assert_eq!(bring(None, b"").0, 401);
+    for (body, why) in [(&b""[..], "did not arrive whole"), (b"\xff\xff\xff\xff", "too long"), (b"\0\0\0\x02{}", "not valid")] {
+        let (status, said) = bring(Some(w.token("host-a")), body);
+        assert!(status == 400 && String::from_utf8_lossy(&said).contains(why), "{status} {}", String::from_utf8_lossy(&said));
+    }
 }
 
-const PUSHES: &str = "  - id: bot-push
-    who: bot
-    can: git-push
-    repos: [\"github:example/web\"]
-    branches: [\"bot/*\"]
-    tags: [\"v*\"]
-    approval: required
-    approvers: [admin]
-";
+/// The level without the risk accepted does not start.
+#[test]
+fn the_hub_does_not_have_the_keeper_inside_by_accident() {
+    let w = World::with(Setup { list: true, ..Setup::default() });
+    let text = std::fs::read_to_string(w.dir.join("hub.yaml")).unwrap();
+    let file = w.dir.join("other.yaml");
+    std::fs::write(&file, format!("{text}keeper: {{level: inside}}\n")).unwrap();
+    let out = Command::new(binary("nedry-hub")).arg(&file).output().unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("accept_risk: true"));
+}
 
-/// A copy of the repository with one commit more, the key that reads, and a hub with the app.
-fn pushing() -> (World, Server) {
-    let (w, server, _api) = pushing_with_api();
-    (w, server)
-}
-fn pushing_with_api() -> (World, Server, Api) {
-    let (mut w, server) = world("");
-    let api = Api::start(&w.dir.join("api"), &w.dir.join("github"), &w.dir.join("host-a"), &binary("nedry"), "localhost", 0);
-    let (address, dir) = (format!("https://localhost:{}", api.port), w.dir.display().to_string());
-    let hub = w.dir.join("hub.yaml");
-    let text = std::fs::read_to_string(&hub).unwrap();
-    w.stop_hub();
-    std::fs::write(&hub, format!("{text}github: {{app_id: 7, key: {dir}/api/app.pem, api: \"{address}\", ca: {}}}\n", api.ca))
-        .unwrap();
-    w.start_hub();
-    w.restart_with("host-a", "nedryd.yaml", |t| {
-        t.replace("github: {", &format!("github: {{api: \"{address}\", ca: {}, ", api.ca))
-    });
-    w.restart_with("host-a", "policy.yaml", |t| t + PUSHES);
-    w.connected();
-    key(&w, "github:example/web");
-    assert!(git(&w, "bot", BOT, &["clone", "-q", "git@github.com:example/web.git"]).status.success());
-    commit(&w, "Adds a file", "new");
-    (w, server, api)
-}
 fn commit(w: &World, subject: &str, file: &str) -> String {
     std::fs::write(w.home(BOT).join("web").join(file), file).unwrap();
     let out = git(w, "bot", BOT, &["-C", "web", "add", "."]);
@@ -393,7 +429,7 @@ fn at(w: &World, branch: &str) -> String {
 #[test]
 #[ignore = "needs systemd"]
 fn a_push_reaches_the_repository_once_it_is_approved() {
-    let (w, _server) = pushing();
+    let (w, _server, _api) = pushing();
     let new = commit(&w, "And <b>another</b>", "dir-less");
     let start = Instant::now();
     let asked = asked(&w, &["origin", "HEAD:bot/x"]);
@@ -462,13 +498,17 @@ fn a_push_reaches_the_repository_once_it_is_approved() {
 #[test]
 #[ignore = "needs systemd"]
 fn nothing_is_pushed_without_the_right_approval() {
-    let (mut w, _server) = pushing();
+    let (mut w, _server, _api) = pushing();
+    w.restart_with("host-a", "policy.yaml", with_tags);
+    w.connected();
     let refused = |args: &[&str], why: &str| fails(&push(&w, args).output().unwrap(), why);
-    refused(&["origin", "HEAD:main"], "the policy does not let bot push to main of github:example/web");
+    refused(&["origin", "HEAD:main"], "main changes only through a pull request");
+    refused(&["origin", "HEAD:refs/heads/Master"], "Master changes only through a pull request");
+    refused(&["origin", "HEAD:other"], "the policy does not let bot push to other of github:example/web");
     refused(&["origin", "HEAD:refs/tags/x1"], "the policy does not let bot push to refs/tags/x1 of github:example/web");
     refused(&["origin", "HEAD:refs/notes/v1"], "only branches and tags can be pushed through Nedry");
     refused(&["origin", "HEAD:bot/a", "HEAD:bot/b"], "push one branch or tag at a time");
-    refused(&["origin", ":main"], "the policy does not let bot push to main of github:example/web");
+    refused(&["origin", ":main"], "main changes only through a pull request");
 
     // No.
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
@@ -515,11 +555,7 @@ fn nothing_is_pushed_without_the_right_approval() {
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
     let id = asked.id.clone();
     let ended = asked.end();
-    assert!(
-        ended.code != 0 && ended.stderr.contains("look at the branch and at why: https://github.example/run"),
-        "{}",
-        ended.stderr
-    );
+    assert!(ended.code != 0 && ended.stderr.contains("the server refused it"), "{}", ended.stderr);
     w.reaches(&id, "failed");
     assert_eq!(at(&w, "bot/x"), at_main);
 
@@ -539,146 +575,75 @@ fn nothing_is_pushed_without_the_right_approval() {
         (ask("null", 50).replace("bot/new", "refs/tags/v7") + "\n" + &garbage, "push its branch first"),
         // Without the word, it is not a deletion.
         (ask("null", 50).replace(&format!(",\"new\":\"{new}\""), ""), "request not understood"),
-        (ask("null", 50).replace("bot/new", "main"), "the policy does not let bot push to main"),
+        (ask("null", 50).replace("bot/new", "main"), "main changes only through a pull request"),
         (ask("null", 50).replace("bot/new", "bot/../x"), "request not understood"),
     ] {
         let said = raw(&w, &line);
         assert!(said.contains(why), "{why}: {said}");
     }
 
-    // Without the app, nobody is even asked.
+    // Without the module on the hub, or on the host, nobody is even asked.
     let hub = w.dir.join("hub.yaml");
     let text = std::fs::read_to_string(&hub).unwrap();
     w.stop_hub();
-    std::fs::write(&hub, text.lines().filter(|l| !l.starts_with("github:")).collect::<Vec<_>>().join("\n")).unwrap();
+    std::fs::write(&hub, text.lines().filter(|l| !l.starts_with("keeper:")).collect::<Vec<_>>().join("\n")).unwrap();
     w.start_hub();
     w.connected();
-    fails(&push(&w, &["origin", "HEAD:bot/new"]).output().unwrap(), "the hub has no GitHub App");
+    fails(&push(&w, &["origin", "HEAD:bot/new"]).output().unwrap(), "the hub does not have the GitHub module on");
+    let without = |t: String| t.lines().filter(|l| !l.starts_with("github:")).map(|l| format!("{l}\n")).collect();
+    w.restart_with("host-a", "nedryd.yaml", without);
+    w.connected();
+    let off = "this host does not have the GitHub module on";
+    fails(&push(&w, &["origin", "HEAD:bot/new"]).output().unwrap(), off);
+    fails(&git(&w, "bot", BOT, &["ls-remote", "git@github.com:example/web.git"]), off);
+    fails(&access(&w, &["github:example/secret"]).output().unwrap(), off);
 }
 
+/// The keeper in its own process, and a push that is bigger than what the hub keeps in memory.
 #[test]
 #[ignore = "needs systemd"]
-fn the_token_is_for_one_approved_push_and_a_big_one_leaves_nothing_behind() {
-    let (w, _server, api) = pushing_with_api();
-    let token = |host: &str, id: &str| w.call(Some(w.token(host)), "POST", &format!("/api/v1/requests/{id}/github"), b"").0;
-    let asks = || api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with("POST /app/")).count();
-
-    // Before the answer, after a no, for a command, for another host, and without being a host.
-    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
-    assert_eq!((token("host-a", &asked.id), token("host-b", &asked.id)), (403, 403));
-    assert_eq!(w.call(None, "POST", &format!("/api/v1/requests/{}/github", asked.id), b"").0, 401);
-    w.deny(&asked.id);
-    assert_eq!(token("host-a", &asked.id), 403);
-    assert_ne!(asked.end().code, 0);
-    let command = w.ask("host-a", &["--", "/bin/sleep", "3"]);
-    w.approve(&command.id);
-    assert_eq!(token("host-a", &command.id), 403);
-    assert_eq!((command.end().code, asks()), (0, 0));
-
-    // Too big for the start of the workflow, and it does not compress.
-    let copy = w.home(BOT).join("web/random");
-    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));
+fn the_keeper_apart_does_the_same_and_without_it_nobody_is_asked() {
+    let (mut w, _server, api) = pushing_at(true);
+    let big = w.home(BOT).join("web/random");
+    sh(&format!("head -c 6000000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", big.display()));
     let new = commit(&w, "Something big", "small");
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
-    let id = asked.id.clone();
-    let ended = asked.end();
-    assert_eq!(ended.code, 0, "{}", ended.stderr);
-    assert_eq!(at(&w, "bot/x"), new);
-    assert_eq!((token("host-a", &id), asks()), (403, 1));
-    let seen = api.seen.lock().unwrap().clone();
-    let asked_for =
-        |start: &str| seen.iter().filter(|(what, _)| what.starts_with(start)).map(|(_, body)| body.clone()).collect::<Vec<_>>();
-    let wanted = json!({ "repositories": ["web"], "permissions": { "actions": "write", "deployments": "write" } });
-    assert_eq!(asked_for("POST /app/"), [wanted]);
-    let parts = asked_for("POST /repos/example/web/deployments");
-    assert!(parts.len() > 7 && parts.len() == asked_for("DELETE ").len(), "{}", parts.len());
-    assert_eq!(std::fs::read_dir(w.dir.join("api/parts")).unwrap().count(), 0);
-    assert!(!w.log("host-a").contains("ghs_") && !w.hub_log().contains("ghs_"));
-
-    // One that was deleted and nobody heard about it: the second try says that it is not there, which is what was wanted.
-    std::fs::write(w.dir.join("api/lost-delete"), "").unwrap();
-    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));
-    commit(&w, "Big, once more", "small, once more");
-    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert!(
-        ended.code == 0 && !ended.stderr.contains("deployments") && !w.dir.join("api/lost-delete").exists(),
-        "{}",
-        ended.stderr
-    );
-    assert_eq!(std::fs::read_dir(w.dir.join("api/parts")).unwrap().count(), 0);
-
-    // If GitHub does not delete them, the push is done and the requester knows that they are there.
-    std::fs::write(w.dir.join("api/keeps"), "").unwrap();
-    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", copy.display()));
-    let new = commit(&w, "Something else that is big", "small again");
-    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert!(ended.code == 0 && ended.stderr.contains("deployments of the repository still have parts"), "{}", ended.stderr);
-    assert_eq!(at(&w, "bot/x"), new);
-}
-
-#[test]
-#[ignore = "needs systemd"]
-fn an_answer_of_github_that_is_lost_is_not_told_as_a_push_that_failed() {
-    let (w, _server, api) = pushing_with_api();
-    std::fs::write(w.dir.join("api/lost-start"), "").unwrap();
-    let new = String::from_utf8(git(&w, "bot", BOT, &["-C", "web", "rev-parse", "HEAD"]).stdout).unwrap().trim().to_owned();
-    let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let signed = signed(&w, &asked.id);
+    assert_eq!(w.answer(&asked.id, &signed), 200);
     let ended = asked.end();
     assert_eq!((ended.code, at(&w, "bot/x")), (0, new), "{}", ended.stderr);
-    let starts = api.seen.lock().unwrap().iter().filter(|(what, _)| what.ends_with("/dispatches")).count();
-    assert_eq!(starts, 1);
+    // The key that writes is only in the folder of the keeper, and nothing of it is in the hub.
+    assert!(w.dir.join("keeper/keys/example/web.write").is_file() && !w.dir.join("data/keeper").exists());
+    assert!(!sh(&format!("grep -rl 'PRIVATE KEY' {}/data || true", w.dir.display())).contains("data"));
+    // The token of GitHub is for that repository.
+    let seen = api.seen.lock().unwrap().clone();
+    let tokens: Vec<_> = seen.iter().filter(|(what, _)| what.starts_with("POST /app/")).collect();
+    assert!(!tokens.is_empty() && tokens.iter().all(|(_, body)| body["repositories"] == json!(["web"])), "{tokens:?}");
 
-    // Somebody stopped the run after it had pushed.
-    std::fs::write(w.dir.join("api/stopped"), "").unwrap();
-    let new = commit(&w, "Another one", "another");
-    let asked = self::asked(&w, &["origin", "HEAD:bot/z"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert!(ended.code != 0 && ended.stderr.contains("the gate was stopped, and it is not known"), "{}", ended.stderr);
-    assert_eq!(at(&w, "bot/z"), new);
-    std::fs::remove_file(w.dir.join("api/stopped")).unwrap();
-
-    // A part that may be there: nothing is pushed, the others are deleted, and the requester hears about it.
-    std::fs::write(w.dir.join("api/lost-part"), "").unwrap();
-    let big = w.home(BOT).join("web/big");
-    sh(&format!("head -c 400000 /dev/urandom > {0}; chown {BOT}:{BOT} {0}", big.display()));
-    commit(&w, "Something big", "small");
-    let asked = self::asked(&w, &["origin", "HEAD:bot/y"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert!(ended.code != 0 && ended.stderr.contains("did not say if it made 1 more deployments"), "{}", ended.stderr);
-    assert_eq!((at(&w, "bot/y"), std::fs::read_dir(w.dir.join("api/parts")).unwrap().count()), (String::new(), 1));
-}
-
-#[test]
-#[ignore = "needs systemd"]
-fn a_gate_that_takes_too_long_is_stopped_before_the_push_is_told_as_failed() {
-    let (mut w, _server, api) = pushing_with_api();
-    w.restart_with("host-a", "nedryd.yaml", |t| t.replace("github: {", "github: {gate_seconds: 2, "));
-    w.connected();
-    std::fs::write(w.dir.join("api/slow"), "").unwrap();
+    // A host that the keeper does not believe any more, and a keeper that is not there.
+    commit(&w, "Another one", "another");
+    let refused = |w: &World, why: &str| fails(&push(w, &["origin", "HEAD:bot/x"]).output().unwrap(), why);
+    let forget = Command::new(binary("nedry-keeper"))
+        .args(["forget", "host-a"])
+        .env("NEDRY_KEEPER_CONFIG", w.dir.join("keeper.yaml"))
+        .status();
+    assert!(forget.unwrap().success());
+    refused(&w, "the keeper does not know this host yet");
+    w.trust("host-a");
+    w.stop_keeper();
+    refused(&w, "the keeper is not running");
+    w.start_keeper();
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
-    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
-    let ended = asked.end();
-    assert!(
-        ended.code != 0 && ended.stderr.contains("It is not known if it pushed: https://github.example/run"),
-        "{}",
-        ended.stderr
-    );
-    let stopped = api.seen.lock().unwrap().iter().filter(|(what, _)| what.ends_with("/actions/runs/41/cancel")).count();
-    assert_eq!((stopped, at(&w, "bot/x")), (1, String::new()));
+    w.deny(&asked.id);
+    assert_ne!(asked.end().code, 0);
 }
 
 #[test]
 #[ignore = "needs systemd"]
 fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
-    let (w, _server) = pushing();
+    let (mut w, _server, _api) = pushing();
+    w.restart_with("host-a", "policy.yaml", with_tags);
+    w.connected();
     let web = w.dir.join("github/example/web.git");
     let there = |name: &str| sh(&format!("git -c safe.directory='*' -C {} rev-parse -q --verify {name} || true", web.display()));
     let seen = |asked: &Asked| -> serde_json::Value { serde_json::from_slice(&w.look(&asked.id).1).unwrap() };
@@ -751,11 +716,7 @@ fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
     sh(&format!("git -c safe.directory='*' -C {0} update-ref refs/heads/bot/x main && chown -R git {0}", web.display()));
     assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
     let ended = asked.end();
-    assert!(
-        ended.code != 0 && ended.stderr.contains("look at the branch and at why: https://github.example/run"),
-        "{}",
-        ended.stderr
-    );
+    assert!(ended.code != 0 && ended.stderr.contains("the server refused it"), "{}", ended.stderr);
     assert_eq!(at(&w, "bot/x"), at(&w, "main"));
 
     assert!(git(&w, "bot", BOT, &["-C", "web", "fetch", "-q"]).status.success());
@@ -767,7 +728,7 @@ fn a_branch_is_deleted_and_a_tag_is_made_only_with_approval() {
 #[test]
 #[ignore = "needs systemd"]
 fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
-    let (w, _server, api) = pushing_with_api();
+    let (w, _server, api) = pushing();
     let seen = |start: &str| -> Vec<Value> {
         api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with(start)).map(|(_, body)| body.clone()).collect()
     };
@@ -780,27 +741,25 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     };
     let request = |asked: &Asked| -> Value { serde_json::from_slice(&w.look(&asked.id).1).unwrap() };
 
-    // Without asking for it there is none, and the token cannot open one.
+    // Without asking for it there is none, and no token can open one.
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
     assert_eq!(request(&asked).get("pull_request"), None);
-    assert!(!yes(asked).contains("pull request"));
-    assert!(seen("POST /app/")[0]["permissions"].get("pull_requests").is_none());
+    assert!(!yes(asked).contains("/pull/"));
+    assert!(seen("POST /app/").iter().all(|t| t["permissions"].get("pull_requests").is_none()));
 
     // The branch is there even if the pull request is not, and Git has to know.
-    std::fs::write(w.dir.join("api/nopulls"), "").unwrap();
+    std::fs::write(w.dir.join("api/fails"), "POST /repos/example/web/pulls").unwrap();
     let new = commit(&w, "Without it", "without");
-    assert!(
-        yes(with(&["origin", "HEAD:bot/x"])).contains("it is pushed, but the pull request was not opened: GitHub answered 422")
-    );
+    let said = yes(with(&["origin", "HEAD:bot/x"]));
+    assert!(said.contains("it is pushed, but there is no pull request") && said.contains("422"), "{said}");
     assert_eq!(at(&w, "bot/x"), new);
-    std::fs::remove_file(w.dir.join("api/nopulls")).unwrap();
+    std::fs::remove_file(w.dir.join("api/fails")).unwrap();
     let before = seen("POST /repos/example/web/pulls").len();
 
     commit(&w, "Another one", "another");
     let asked = with(&["origin", "HEAD:bot/x"]);
     assert_eq!(request(&asked)["pull_request"], true);
-    assert!(yes(asked).contains("the pull request: https://github.example/pull/1"));
-    assert_eq!(seen("POST /app/")[2]["permissions"]["pull_requests"], "write");
+    assert!(yes(asked).contains("https://github.example/pull/1"));
     let wanted = json!({ "title": "Another one", "head": "bot/x", "base": "main", "body": "Please" });
     assert_eq!(seen("POST /repos/example/web/pulls")[before..], [wanted]);
 
@@ -808,118 +767,94 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     commit(&w, "One more", "more");
     assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("https://github.example/pull/1"));
     assert_eq!(seen("POST /repos/example/web/pulls").len(), before + 1);
-    // GitHub made its workflows wait for somebody, and this approval was enough.
-    assert_eq!(seen("POST /repos/example/web/actions/runs/31/approve").len(), 1);
-    // If GitHub does not let it, the push is done all the same and the requester knows what is left.
-    std::fs::write(w.dir.join("api/stuck"), "").unwrap();
-    commit(&w, "And one more", "last");
-    assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("/pull/1 (its workflows wait: press"));
-    // The workflows of the main branch that want to know about each push.
-    let told = std::fs::read_to_string(w.dir.join("api/told")).unwrap();
-    let told: Vec<Value> = told.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(told.len(), 5);
-    assert_eq!((&told[3]["event_type"], &told[3]["client_payload"]["ref"]), (&json!("nedry-push"), &json!("refs/heads/bot/x")));
 
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
     fails(&out, "a pull request is for a branch that is pushed");
 }
 
-const PAGE: (&str, &str) = ("https://access.example.com", "access.example.com");
-
-/// `bot` asks for access to a repository. The request that the page gets, once the signatures of the host are checked.
-fn ask_access(w: &World, host_key: &Value, args: &[&str]) -> (Asked, Vec<u8>, Value) {
-    let mut command = Command::new(binary("nedry"));
-    command.arg("access").args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT);
-    let asked = Asked::wait(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-    let sealed: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
-    let part = |name: &str| nedry_core::unb64(sealed[name].as_str().unwrap()).unwrap();
-    let bytes = part("access");
-    // The page learned from the terminal which keys are the ones of the host.
-    let text = |name: &str| sealed[name].as_str().unwrap();
-    assert_eq!(nedry_core::host_key_id(text("host_es256"), text("host_mldsa65")), host_key.as_str().unwrap());
-    use aws_lc_rs::signature::*;
-    let signed = nedry_core::challenge(nedry_core::ACCESS_CONTEXT, &bytes);
-    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, part("host_es256")).verify(&signed, &part("es256")).unwrap();
-    PqdsaVerifier::new(&ParsedPublicKey::new(&ML_DSA_65, part("host_mldsa65")).unwrap())
-        .unwrap()
-        .verify_with_context(&bytes, b"nedry/v1/access-host", &part("mldsa65"))
-        .unwrap();
-    assert_eq!(sealed["page"], "https://access.example.com/nedry");
-    let access = serde_json::from_slice(&bytes).unwrap();
-    (asked, bytes, access)
-}
-
 #[test]
 #[ignore = "needs systemd"]
-fn access_to_a_repository_takes_one_approval_of_the_page_that_gives_it() {
-    let (mut w, _server) = world("");
+fn access_to_a_repository_takes_one_approval() {
+    let (w, _server, api) = ready(false);
     let (repo, url) = ("github:example/secret", "git@github.com:example/secret.git");
-    let plain = |w: &World| {
-        let mut command = Command::new(binary("nedry"));
-        command.args(["access", repo]).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT).output().unwrap()
-    };
-    fails(&plain(&w), "this host does not give access from the phone");
-    w.sign_policies("host-a");
-    w.restart_with("host-a", "nedryd.yaml", |t| t + "access_page: https://access.example.com/nedry\n");
-    w.connected();
-    fails(&plain(&w), "no passkey may give access");
-    let giver = nedry_testkey::SoftKey::new();
-    let terminal = Terminal::access(&w, "host-a", &[]);
-    let (path, answer, tells) = answer_access(&giver, &terminal.secret, |_| ());
-    assert_eq!(w.post(ORIGIN, &path, &answer), 200);
-    assert!(terminal.end().0);
-
-    let policy = |w: &World| std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
+    let policy = || std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap();
     let key = w.dir.join("host-a/keys/bot/github/example/secret.read");
-    let before = policy(&w);
-    let sign = |bytes: &[u8]| giver.prove(nedry_core::ACCESS_CONTEXT, bytes, PAGE.0, PAGE.1).assertion;
+    let before = policy();
+    let calls = || api.seen.lock().unwrap().len();
+    let start = calls();
 
-    // Denied, signed with the passkey of the hub, or with the policy changed in between: nothing stays.
-    let (asked, ..) = ask_access(&w, &tells["host_key"], &[repo]);
-    fails(&plain(&w), "another access is waiting");
+    // Denied, signed for something else, or with the policy changed in between: nothing stays, and GitHub hears nothing.
+    let (asked, _) = ask_access(&w, &[repo]);
+    fails(&access(&w, &[repo]).output().unwrap(), "another access is waiting");
     w.deny(&asked.id);
     assert_eq!(asked.end().code, 120);
-    let (asked, bytes, _) = ask_access(&w, &tells["host_key"], &[repo]);
-    let hub = w.key.prove(nedry_core::ACCESS_CONTEXT, &bytes, ORIGIN, NAME).assertion;
-    assert_eq!(w.answer(&asked.id, &hub), 200);
+    let (asked, _) = ask_access(&w, &[repo]);
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
     assert_ne!(asked.end().code, 0);
     w.logged("host-a", "ALERT bad approval");
-    let (asked, bytes, _) = ask_access(&w, &tells["host_key"], &[repo]);
+    let (asked, _) = ask_access(&w, &[repo]);
     std::fs::write(w.dir.join("host-a/policy.yaml"), format!("{before}# changed\n")).unwrap();
-    assert_eq!(w.answer(&asked.id, &sign(&bytes)), 200);
+    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
     let ended = asked.end();
     assert!(ended.code != 0 && ended.stderr.contains("the policy changed"), "{}", ended.stderr);
     std::fs::write(w.dir.join("host-a/policy.yaml"), &before).unwrap();
-    assert!(!key.exists() && policy(&w) == before);
+    assert_eq!((key.exists(), policy() == before, calls()), (false, true, start));
     fails(&git(&w, "bot", BOT, &["ls-remote", url]), "the policy does not let bot read");
 
-    let (asked, bytes, access) = ask_access(&w, &tells["host_key"], &["--reason", "To fix the title", repo]);
-    let is = |place: &str, value: Value| assert_eq!(access.pointer(place), Some(&value), "{place}");
+    // GitHub says no at the last step: no key stays there, nor here, and the policy is the one of before.
+    std::fs::write(w.dir.join("api/fails"), "POST /repos/example/secret/keys").unwrap();
+    let (asked, _) = ask_access(&w, &[repo]);
+    let id = asked.id.clone();
+    assert_eq!(w.answer(&id, &gives(&w, &id)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("GitHub answered 422"), "{}", ended.stderr);
+    w.reaches(&id, "failed");
+    assert!(!key.exists() && policy() == before);
+    std::fs::remove_file(w.dir.join("api/fails")).unwrap();
+
+    let (asked, request) = ask_access(&w, &["--reason", "To fix the title", repo]);
+    let is = |place: &str, value: Value| assert_eq!(request.pointer(place), Some(&value), "{place}");
     is("/repo", repo.into());
     is("/create", false.into());
     is("/branches", json!(["bot/*"]));
     is("/reason", "To fix the title".into());
     is("/key_title", "nedry/host-a/bot/read".into());
-    assert!(access["gate"].as_str().unwrap().contains("bot/*"));
-    assert!(!access.to_string().contains("PRIVATE KEY") && access["read_key"].as_str().unwrap().starts_with("ssh-ed25519 "));
-    register(&w, access["read_key"].as_str().unwrap());
-    let id = asked.id.clone();
-    assert_eq!(w.answer(&asked.id, &sign(&bytes)), 200);
+    is("/view", "https://view.example.com".into());
+    assert!(!request.to_string().contains("PRIVATE KEY") && request["read_key"].as_str().unwrap().starts_with("ssh-ed25519 "));
+    // The same on the page of the host, which a hub that lies cannot change.
+    let page = w.dir.join(format!("view-host-a/{}.html", asked.id));
+    let shown = std::fs::read_to_string(&page).unwrap();
+    assert!(shown.contains(repo) && shown.contains("bot/*") && shown.contains("To fix the title"), "{shown}");
+    let (id, answer) = (asked.id.clone(), gives(&w, &asked.id));
+    assert_eq!(w.answer(&id, &answer), 200);
     let ended = asked.end();
     assert!(ended.code == 0 && ended.stderr.contains("ask to push to bot/*"), "{}", ended.stderr);
     w.reaches(&id, "succeeded");
-    assert!(policy(&w).starts_with(before.trim_end()));
-    w.logged("host-a", r#""audit":"access""#);
+    assert!(!page.exists() && policy().starts_with(before.trim_end()));
+    w.logged("host-a", r#""audit":"access done""#);
 
     // At once, without anything by hand.
     let out = git(&w, "bot", BOT, &["clone", "-q", url]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let push = |to: &str| git(&w, "bot", BOT, &["-C", "secret", "push", "origin", to]);
     fails(&push("main:other"), "the policy does not let bot push to other");
-    // This one gets as far as this hub, that has no app.
-    fails(&push("main:refs/heads/bot/x"), "the hub has no GitHub App");
     fails(&git(&w, "reviewer", REVIEWER, &["ls-remote", url]), "the policy does not let reviewer read");
-    fails(&plain(&w), "already");
+    fails(&access(&w, &[repo]).output().unwrap(), "already");
     // The same answer again is for nobody.
-    assert_ne!(w.answer(&id, &sign(&bytes)), 200);
+    assert_ne!(w.answer(&id, &answer), 200);
+
+    // One that does not exist yet, and one that does and was asked as new.
+    let (asked, request) = ask_access(&w, &["--new", "github:example/fresh"]);
+    assert_eq!(request["create"], true);
+    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert_eq!(ended.code, 0, "{}", ended.stderr);
+    let made = api.seen.lock().unwrap().iter().find(|(what, _)| what == "POST /user/repos").unwrap().1.clone();
+    assert_eq!((&made["name"], &made["private"]), (&json!("fresh"), &json!(true)));
+    let out = git(&w, "bot", BOT, &["clone", "-q", "git@github.com:example/fresh.git"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (asked, _) = ask_access(&w, &["--new", "github:example/web"]);
+    assert_eq!(w.answer(&asked.id, &gives(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code != 0 && ended.stderr.contains("with that name already"), "{}", ended.stderr);
 }

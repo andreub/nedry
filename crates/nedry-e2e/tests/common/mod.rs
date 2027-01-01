@@ -60,6 +60,7 @@ pub struct World {
     hub: Option<Process>,
     hosts: BTreeMap<&'static str, Process>,
     notify: Option<Process>,
+    keeper: Option<Process>,
     /// Stable id of the device that the pretend Tailscale daemon answers with.
     pub device: Arc<Mutex<Option<&'static str>>>,
     pub push: Option<Platform>,
@@ -277,7 +278,7 @@ impl World {
                 "listen: 127.0.0.1:{hub_port}\ncertificate: {certificate}\ncertificate_check_seconds: 1\nhosts:\n{hub_hosts}{extra}"
             ),
         );
-        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None, device, push };
+        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None, keeper: None, device, push };
         world.start_hub();
         for host in ["host-a", "host-b"] {
             let etc = world.dir.join(host);
@@ -350,6 +351,56 @@ impl World {
             assert!(start.elapsed() < PATIENCE, "{text:?} is not in the log of {host}: {}", self.log(host));
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Turns on the module of GitHub: on the hub with that keeper, and on host A, which the keeper believes after this. `ssh`
+    /// is where the pushes go, as the YAML of both.
+    pub fn module(&mut self, api: &nedry_testkey::github::Api, ssh: &str, apart: bool) {
+        let dir = self.dir.display().to_string();
+        let common = format!("api: \"https://localhost:{}\", ca: {}, ssh: {{{ssh}}}", api.port, api.ca);
+        let keeper = if apart {
+            std::fs::create_dir(self.dir.join("keeper")).unwrap();
+            private(&self.dir.join("keeper.yaml"), &format!("{{data: {dir}/keeper, socket: {dir}/keeper.sock, {common}}}\n"));
+            self.start_keeper();
+            format!("keeper: {{level: apart, socket: {dir}/keeper.sock}}\n")
+        } else {
+            format!("keeper: {{level: inside, accept_risk: true, {common}}}\n")
+        };
+        self.stop_hub();
+        let file = self.dir.join("hub.yaml");
+        std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + &keeper).unwrap();
+        self.start_hub();
+        self.restart_with("host-a", "nedryd.yaml", |t| format!("{t}github: {{{ssh}}}\n"));
+        self.connected();
+    }
+    /// What the owner does in two terminals. What the keeper says.
+    pub fn trust(&self, host: &str) -> String {
+        let says = Command::new(binary("nedry")).args(["keeper", "trust", "--config"]).arg(self.dir.join(host)).output().unwrap();
+        assert!(says.status.success(), "{}", String::from_utf8_lossy(&says.stderr));
+        let mut command = if self.keeper.is_some() {
+            Command::new(binary("nedry-keeper"))
+        } else {
+            let mut command = Command::new(binary("nedry-hub"));
+            command.arg("keeper");
+            command
+        };
+        command.arg("trust").env("NEDRY_HUB_CONFIG", self.dir.join("hub.yaml"));
+        command.env("NEDRY_KEEPER_CONFIG", self.dir.join("keeper.yaml"));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&says.stdout).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+    pub fn start_keeper(&mut self) {
+        let config = self.dir.join("keeper.yaml");
+        let child = Command::new(binary("nedry-keeper")).env("NEDRY_KEEPER_CONFIG", config).spawn().unwrap();
+        self.keeper = Some(Process(child, Log::default()));
+        let socket = self.dir.join("keeper.sock");
+        soon("the keeper did not start", || std::os::unix::net::UnixStream::connect(&socket).is_ok());
+    }
+    pub fn stop_keeper(&mut self) {
+        self.keeper = None;
     }
 
     pub fn hub_log(&self) -> String {
@@ -538,7 +589,7 @@ impl World {
         }
         let asked: serde_json::Value = serde_json::from_slice(&body).unwrap();
         let field = |name: &str| asked[name].as_str().unwrap().to_owned();
-        let mut pairing = Pairing { id: field("id"), host: field("host"), approver: field("approver"), page: false };
+        let mut pairing = Pairing { id: field("id"), host: field("host"), approver: field("approver") };
         signed(&mut pairing);
         let mut paired = answer_pairing(key, &secret, &pairing, NAME, ORIGIN, &field("token"));
         sent(&mut paired);
@@ -772,24 +823,17 @@ impl Terminal {
     pub fn another(w: &World, host: &str) -> Terminal {
         Terminal::start(&binary("nedry"), &w.dir.join(host), &["--another"])
     }
-    /// For the page that gives access to repositories. The secret has behind it what that page has to know.
-    pub fn access(w: &World, host: &str, options: &[&str]) -> Terminal {
-        Terminal::ask("access", "https://access.example.com/nedry/#add.", &binary("nedry"), &w.dir.join(host), options)
-    }
-    pub fn start(program: &Path, etc: &Path, options: &[&str]) -> Terminal {
-        Terminal::ask("add", "/pair#", program, etc, options)
-    }
     #[expect(clippy::zombie_processes, reason = "the test ends right there if there is no link")]
-    fn ask(what: &str, link: &str, program: &Path, etc: &Path, options: &[&str]) -> Terminal {
+    pub fn start(program: &Path, etc: &Path, options: &[&str]) -> Terminal {
         let mut command = Command::new(program);
-        command.args(["approver", what, "admin", "--config", etc.to_str().unwrap()]).args(options);
+        command.args(["approver", "add", "admin", "--config", etc.to_str().unwrap()]).args(options);
         let mut process = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut output = BufReader::new(process.stdout.take().unwrap());
         let mut seen = String::new();
         loop {
             let from = seen.len();
             assert!(output.read_line(&mut seen).unwrap() > 0, "no link: {seen}");
-            if let Some((_, secret)) = seen[from..].trim().split_once(link) {
+            if let Some((_, secret)) = seen[from..].trim().split_once("/pair#") {
                 assert!(seen.contains('█'), "no QR code: {seen}");
                 return Terminal { process, output, secret: secret.into(), screen: seen.clone() };
             }
@@ -810,19 +854,6 @@ impl Drop for Terminal {
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
-}
-
-/// What the page that gives access does with the link of a terminal: the answer, and what it learns.
-pub fn answer_access(key: &SoftKey, link: &str, change: impl FnOnce(&mut Pairing)) -> (String, Paired, serde_json::Value) {
-    let (page, name) = ("https://access.example.com", "access.example.com");
-    let (secret, tells) = link.split_once('.').unwrap();
-    let (secret, tells) = (unb64(secret).unwrap(), unb64(tells).unwrap());
-    let tells: serde_json::Value = serde_json::from_slice(&tells).unwrap();
-    let field = |name: &str| tells[name].as_str().unwrap().to_owned();
-    let mut pairing = Pairing { id: Pairing::id_of(&secret), host: field("host"), approver: field("approver"), page: true };
-    let path = format!("/api/v1/pairings/{}", pairing.id);
-    change(&mut pairing);
-    (path, answer_pairing(key, &secret, &pairing, name, page, &field("host_key")), tells)
 }
 
 /// How long a test waits for something that must happen. Only a test that fails takes this long, so it is generous: a slow

@@ -175,7 +175,7 @@ pub enum Screen {
         device: Device,
         push_key: Option<String>,
         /// Of this hub.
-        github: bool,
+        keeper: Option<crate::github::Shown>,
         version: &'static str,
         hosts: Vec<hosts::Shown>,
         passkeys: Vec<passkeys::Shown>,
@@ -186,8 +186,6 @@ pub enum Screen {
     Passkey { passkeys: Vec<passkeys::Shown> },
     /// Where this person adds a host. The secret of its link never gets here.
     Pair { passkeys: Vec<passkeys::Shown> },
-    /// Where the page that gives access sends the person back. What it brings is after the `#`, so it never gets here.
-    Back { github: bool },
     /// Where the owner makes the GitHub App that starts the pushes.
     Github { ready: bool },
     /// The policy of a host, and the ones that it had.
@@ -253,11 +251,15 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
     match hub.viewer(peer).await {
         Ok(device) => {
             let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
+            let keeper = match &hub.keeper {
+                Some(module) => Some(module.shown().await),
+                None => None,
+            };
             hub.page.render(Some(&Screen::Settings {
                 device,
                 push_key,
                 version: env!("CARGO_PKG_VERSION"),
-                github: hub.github.app().is_some(),
+                keeper,
                 hosts: hub.known_hosts(),
                 passkeys: hub.passkeys.shown(),
                 removals: hub.removals.shown(),
@@ -273,10 +275,6 @@ pub async fn passkey(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -
 
 pub async fn pair(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
     hub.for_viewers(peer, Screen::Pair { passkeys: hub.passkeys.shown() }).await
-}
-
-pub async fn back(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) -> Response {
-    hub.for_viewers(peer, Screen::Back { github: hub.github.app().is_some() }).await
 }
 
 /// The device is known by its address, so another web page open on it must not be able to ask in its name.

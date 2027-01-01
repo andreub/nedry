@@ -150,7 +150,7 @@ impl AuthorizedAccess {
     }
 }
 
-/// `site` is the page that gives access, which is not the one of the hub, and `pinned` its passkeys. `active` and `new` are the
+/// Like [`authorize_policy`], because it changes the policy. `active` and `new` are the
 /// hashes of the policy in force now and of the one that will be written.
 pub fn authorize_access(
     pending: PendingAccess,
@@ -190,7 +190,7 @@ impl<P> AuthorizedPush<P> {
     pub fn push(&self) -> &Push {
         &self.push
     }
-    /// What was signed, and the answer: the gate of the repository checks them again.
+    /// What was signed, and the answer: the keeper checks them again.
     pub fn proof(&self) -> (&[u8], &Assertion) {
         (&self.signed, &self.answer)
     }
@@ -518,8 +518,8 @@ mod tests {
     }
 
     #[test]
-    fn access_is_given_only_by_the_passkey_of_its_own_page_and_for_one_policy() {
-        const PAGE: (&str, &str) = ("https://access.example", "access.example");
+    fn access_is_given_only_by_a_passkey_that_may_change_the_policy_and_for_one_policy() {
+        const PAGE: (&str, &str) = (ORIGIN, RP);
         let (key, hub) = (SoftKey::new(), SoftKey::new());
         let admin = PinnedKey { policy: true, ..pin(&key, "admin") };
         let pending = || {
@@ -532,7 +532,7 @@ mod tests {
                 reason: "to fix the title".into(),
                 key_title: "nedry/host-a/bot/read".into(),
                 read_key: "ssh-ed25519 AAAA".into(),
-                gate: "name: Nedry".into(),
+                view: String::new(),
                 replaces: "old".into(),
                 policy_sha256: "new".into(),
                 now: 1000,
@@ -556,12 +556,12 @@ mod tests {
         assert_eq!(refused(&admin, now_and_new, 1000 + nedry_core::POLICY_SECONDS, &good), Reject::Expired);
         assert_eq!(refused(&admin, ("changed", "new"), 1001, &good), Reject::Outdated);
         assert_eq!(refused(&admin, ("old", "wider"), 1001, &good), Reject::Outdated);
-        // The passkey of the hub, the same one used on the page of the hub, another access, and another kind of signature.
+        // A passkey that nobody knows here, a good one on another page, another access, and another kind of signature.
         let by = |k: &SoftKey, context, bytes: &[u8], site: (&str, &str)| k.prove(context, bytes, site.0, site.1).assertion;
-        let hub_key = |p: &PendingAccess| by(&hub, ACCESS_CONTEXT, p.bytes(), PAGE);
-        assert_eq!(refused(&admin, now_and_new, 1001, &hub_key), Reject::UnknownCredential);
-        let on_the_hub = |p: &PendingAccess| by(&key, ACCESS_CONTEXT, p.bytes(), (ORIGIN, RP));
-        assert_eq!(refused(&admin, now_and_new, 1001, &on_the_hub), Reject::ClientData);
+        let unknown = |p: &PendingAccess| by(&hub, ACCESS_CONTEXT, p.bytes(), PAGE);
+        assert_eq!(refused(&admin, now_and_new, 1001, &unknown), Reject::UnknownCredential);
+        let elsewhere = |p: &PendingAccess| by(&key, ACCESS_CONTEXT, p.bytes(), ("https://evil.example", "evil.example"));
+        assert_eq!(refused(&admin, now_and_new, 1001, &elsewhere), Reject::ClientData);
         assert_eq!(refused(&admin, now_and_new, 1001, &|_| good(&pending())), Reject::ClientData);
         for context in [PUSH_CONTEXT, POLICY_CONTEXT, APPROVE_CONTEXT] {
             assert_eq!(refused(&admin, now_and_new, 1001, &|p| by(&key, context, p.bytes(), PAGE)), Reject::ClientData);

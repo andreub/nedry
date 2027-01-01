@@ -1,0 +1,51 @@
+#!/bin/sh
+# Turns on the module of GitHub in this folder, which has the compose.yaml of the hub: sudo ./github-setup
+# It asks which level, changes hub.yaml and, for level 2, .env. It starts nothing. Without an answer it changes nothing.
+set -eu
+cd "$(dirname "$0")"
+no() { echo "github-setup: $*. Nothing was changed" >&2; exit 2; }
+[ -f hub.yaml ] && [ -f compose.yaml ] || no "hub.yaml and compose.yaml have to be here"
+! grep -q '^keeper:' hub.yaml || no "hub.yaml already has a keeper"
+cat <<'T'
+With this module, agents read the repositories that you allow, and push to them only after you approve.
+One program, the keeper, holds the credentials that can write. Where should it run?
+
+  1  Inside the hub. Nothing more to run.
+     Risk: whoever breaks into the hub can write to your repositories without your approval, and to the main
+     branch too if GitHub does not protect it.
+
+  2  In a container of its own, without ports (recommended).
+     Risk: whoever becomes root on this machine can do the same. Breaking into the hub is not enough.
+
+T
+printf 'Level (1 or 2, anything else cancels): '
+read -r level || level=
+case $level in
+  1)
+    printf 'Type "I accept the risk" to go on: '
+    read -r said || said=
+    [ "$said" = "I accept the risk" ] || no "the risk was not accepted"
+    printf '\n# The module of GitHub: whoever breaks into this hub can write to the repositories.\nkeeper: {level: inside, accept_risk: true}\n' >> hub.yaml
+    command='docker compose exec -T hub nedry-hub keeper trust'
+    ;;
+  2)
+    [ -f compose.keeper.yaml ] || no "compose.keeper.yaml has to be here"
+    ! grep -qs '^COMPOSE_FILE=' .env || no ".env already has COMPOSE_FILE: add compose.keeper.yaml to it, and \`keeper: {level: apart}\` to hub.yaml"
+    [ "$(id -u)" = 0 ] || no "level 2 needs root, to give the folder of the keeper to its user"
+    mkdir -p keeper
+    chown 65533:65533 keeper
+    chmod 700 keeper
+    echo 'COMPOSE_FILE=compose.yaml:compose.keeper.yaml' >> .env
+    printf '\n# The module of GitHub: the keeper is in compose.keeper.yaml.\nkeeper: {level: apart}\n' >> hub.yaml
+    command='docker compose exec -T keeper nedry-keeper trust'
+    ;;
+  *) no "no level was chosen" ;;
+esac
+cat <<T
+
+Level $level is ready. Now:
+  1. docker compose up -d && docker compose restart hub
+  2. On each host that will use it, \`github: {}\` in /etc/nedry/nedryd.yaml, and restart nedryd.
+  3. sudo nedry keeper trust   on that host, and give what it prints to: $command
+  4. On your phone, Settings: make the GitHub App, and choose its repositories.
+T

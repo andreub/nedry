@@ -14,9 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nedry_approval::{AuthorizedRequest, Reject, Site, authorize};
 use nedry_core::{
-    Ask, AskRead, AskReport, Assertion, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind,
-    HostFacts, MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, Push, REQUEST_SECONDS, Report, Request, Requester,
-    SealedAccess, WaitingReport, access_code, b64, build, check, code, policy_code, push_code,
+    Access, Ask, AskRead, AskReport, Assertion, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event,
+    EventKind, HostFacts, MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, Push, REQUEST_SECONDS, Report, Request,
+    Requester, WaitingReport, access_code, b64, build, check, code, policy_code, push_code,
 };
 use nedry_policy::{Decision, Policy, Wish, can_enter, flags, refused_program};
 
@@ -507,11 +507,9 @@ impl Daemon {
                 Kind::Push => {
                     serde_json::from_slice::<Push>(&bytes).map(|p| one(Some(p.requester), push_code(&bytes), p.expires_at))
                 }
-                Kind::Access => serde_json::from_slice::<SealedAccess>(&bytes).map(|s| {
-                    let (id, access) = s.open().map_or((String::new(), None), |(b, a)| (access_code(&b), Some(a)));
-                    let expires_at = access.as_ref().map_or(0, |a| a.expires_at);
-                    one(access.map(|a| a.requester), id, expires_at)
-                }),
+                Kind::Access => {
+                    serde_json::from_slice::<Access>(&bytes).map(|a| one(Some(a.requester), access_code(&bytes), a.expires_at))
+                }
                 Kind::Run => {
                     serde_json::from_slice::<Request>(&bytes).map(|r| one(Some(r.requester), code(&bytes), r.expires_at))
                 }
@@ -550,6 +548,7 @@ impl Daemon {
     fn read(&self, stream: &UnixStream, cli: &Arc<Out>, who: &Requester, ask: &AskRead) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let repo = &ask.git_read;
+        let github = self.config.github().map_err(|e| (EXIT_UNAVAILABLE, e))?;
         let allowed = self.policy_for(who).map_err(refuse)?.read(&who.name, repo);
         let allowed = allowed.ok_or_else(|| refuse(format!("the policy does not let {} read {repo}", who.name)))?;
         if self.config.runner != Runner::Systemd {
@@ -569,7 +568,7 @@ impl Daemon {
         let _ = stream.set_read_timeout(None);
         let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
         cli.send(&CliEvent::Started);
-        let how = runner::GitRead { id: &id, key: &key, github: &self.config.github, v2: ask.v2 };
+        let how = runner::GitRead { id: &id, key: &key, github, v2: ask.v2 };
         let limit = Duration::from_secs(self.config.limits.command_seconds);
         let exit = runner::read(&allowed, &how, limit, from, |err, bytes| {
             cli.send(&CliEvent::Output { err, data: b64(bytes) });

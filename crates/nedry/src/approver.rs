@@ -8,35 +8,31 @@ use nedry_core::{
     Endorsement, MAX_MESSAGE_BYTES, NewPasskey, Paired, Pairing, Removal, b64, fingerprint, random_id, unb64, valid_name,
 };
 
-use crate::access::HostKey;
 use crate::config::{self, KeyEntry};
 
 pub const USAGE: &str = "\
 nedry approver add NAME              show a link to add this host, or a passkey, from the phone
 nedry approver list                  with their fingerprints
-nedry approver remove NAME DEVICE    with --access, one that gives access
+nedry approver remove NAME DEVICE
 nedry approver policy NAME DEVICE on|off   it may also sign new policies for this host
-nedry approver access NAME           show a link to let a person who approves here give access to repositories
 Options: --config DIR (default /etc/nedry)
          --another (for add: a different passkey for somebody who has one here)";
 const PATIENCE: Duration = Duration::from_secs(900);
 
 pub fn main(args: &[String]) -> i32 {
-    let (mut dir, mut words, mut another, mut file) = ("/etc/nedry".to_owned(), Vec::new(), false, config::APPROVERS);
+    let (mut dir, mut words, mut another) = ("/etc/nedry".to_owned(), Vec::new(), false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match (arg.as_str(), arg == "--config") {
             (_, true) => dir = args.next().cloned().unwrap_or_default(),
             ("--another", _) => another = true,
-            ("--access", _) => file = config::ACCESS_KEYS,
             (word, _) => words.push(word),
         }
     }
     let dir = Path::new(&dir);
     let result = match words.as_slice() {
         ["add", name] => add(dir, name, another),
-        ["access", name] => give_access(dir, name, another),
-        ["remove", name, device] => remove(dir, file, name, device),
+        ["remove", name, device] => remove(dir, name, device),
         ["policy", name, device, on @ ("on" | "off")] => may_sign_policies(dir, name, device, *on == "on"),
         ["list"] => list(dir),
         _ => Err(USAGE.to_owned()),
@@ -60,84 +56,28 @@ fn device_name(raw: &str, taken: &[KeyEntry]) -> String {
     std::iter::once(plain.to_owned()).chain(more).find(free).unwrap_or_default()
 }
 
-/// The page that a passkey belongs to, and where this host keeps it.
-struct Target {
-    file: &'static str,
-    origin: String,
-    rp_id: String,
-    /// How this host is called in what the passkey signs: the hash of its token, or the one of its keys.
-    known_as: String,
-    link: String,
-    /// What the link has after the secret, for the page that gives access.
-    tells: Option<serde_json::Value>,
-}
-
 /// Shows a link with a secret and waits until somebody opens it on the phone and says yes with their passkey. The secret
 /// goes after `#`, so it does not travel to the hub, and the answer comes with a proof made from it.
 ///
 /// One passkey is for all the devices that share it, so a second one is only added when it is asked for.
 pub fn add(dir: &Path, name: &str, another: bool) -> Result<(), String> {
-    let config = config::load(dir)?;
-    let target = Target {
-        file: config::APPROVERS,
-        known_as: config::token_hash(dir)?,
-        link: format!("{}/pair", config.origin),
-        origin: config.origin.clone(),
-        rp_id: config.hub_name.clone(),
-        tells: None,
-    };
-    join(dir, &config, name, another, &target)
-}
-
-/// The same for the passkey of the page that gives access to repositories. The page is not of the hub, so everything that it
-/// has to know, to not believe the hub later, is in the link: the keys of this host, and the ones that approve pushes.
-fn give_access(dir: &Path, name: &str, another: bool) -> Result<(), String> {
-    let config = config::load(dir)?;
-    let (origin, rp_id) = config.access_site()?.ok_or("this host has no `access_page` in nedryd.yaml")?;
-    if config.policy != config::PolicySource::Signed {
-        return Err("to give access changes the policy: this host needs `policy: signed` in nedryd.yaml first".into());
-    }
-    // Of everybody who approves here: a rule may name another person, and the gate has every rule of the repository.
-    let pinned = config::approvers(dir)?;
-    let keys: std::collections::BTreeSet<String> = pinned.iter().map(|k| b64(&k.es256)).collect();
-    if !pinned.iter().any(|k| k.approver == name) {
-        return Err(format!("{name} does not approve here yet: nedry approver add {name}"));
-    }
-    let known_as = HostKey::load(dir)?.id();
-    let tells = serde_json::json!({ "v": 1, "host": config.host, "approver": name, "hub": config.origin, "keys": keys,
-        "host_key": known_as });
-    let link = format!("{}/", config.access_page.as_deref().unwrap_or_default());
-    let (origin, rp_id) = (origin.to_owned(), rp_id.to_owned());
-    let target = Target { file: config::ACCESS_KEYS, origin, rp_id, known_as, link, tells: Some(tells) };
-    join(dir, &config, name, another, &target)
-}
-
-fn join(dir: &Path, config: &config::Config, name: &str, another: bool, target: &Target) -> Result<(), String> {
     if !valid_name(name) {
         return Err("names use lowercase letters, digits and hyphens".into());
     }
-    let client = config::hub_client(config, dir)?;
+    let config = config::load(dir)?;
+    let client = config::hub_client(&config, dir)?;
     let secret = random_id().ok_or("no randomness available")?;
     let secret_bytes = unb64(&secret).unwrap_or_default();
-    let page = target.tells.is_some();
-    let pairing = Pairing { id: Pairing::id_of(&secret_bytes), host: config.host.clone(), approver: name.to_owned(), page };
+    let pairing = Pairing { id: Pairing::id_of(&secret_bytes), host: config.host.clone(), approver: name.to_owned() };
     let mut conn = None;
     let mut call = |method: &str, path: &str, body: &[u8]| {
         client
             .send_reusing(&mut conn, Duration::from_secs(10), method, path, &[], body, MAX_MESSAGE_BYTES)
             .map_err(|e| format!("hub not available: {e}"))
     };
-    let known: Vec<String> =
-        config::keys_in(dir, target.file)?.remove(name).unwrap_or_default().into_iter().map(|k| k.name).collect();
-    if page && !another && !known.is_empty() {
-        return Err(format!(
-            "{name} can give access here already, with the passkey of {}. Nothing changed.\n\
-             To show the link again, or for a different passkey: nedry approver access {name} --another",
-            known.join(", ")
-        ));
-    }
+    let known: Vec<String> = config::key_file(dir)?.remove(name).unwrap_or_default().into_iter().map(|k| k.name).collect();
     // A host that the hub does not know needs the link, also if it has the passkey.
-    if !page && !another && !known.is_empty() && call("POST", "/api/v1/ping", b"")?.status == 200 {
+    if !another && !known.is_empty() && call("POST", "/api/v1/ping", b"")?.status == 200 {
         return Err(format!(
             "{} is added already, and {name} can approve on it with the passkey of {}. Nothing changed.\n\
              To accept a different passkey too: nedry approver add {name} --another",
@@ -148,15 +88,10 @@ fn join(dir: &Path, config: &config::Config, name: &str, another: bool, target: 
     let body = serde_json::to_vec(&pairing).map_err(|e| e.to_string())?;
     match call("POST", "/api/v1/pairings", &body)?.status {
         202 => {}
-        404 | 400 | 422 => return Err("the hub is older than this program: update it first".into()),
-        403 if page => return Err(format!("the hub has not accepted this host yet: nedry approver add {name}")),
+        404 => return Err("the hub is older than this program: update it first".into()),
         status => return Err(format!("the hub answered {status}")),
     }
-    let link = match &target.tells {
-        None => format!("{}#{secret}", target.link),
-        // The secret is only for the page and this terminal: the hub does not get the part after `#` of another site.
-        Some(tells) => format!("{}#add.{secret}.{}", target.link, b64(tells.to_string().as_bytes())),
-    };
+    let link = format!("{}/pair#{secret}", config.origin);
     println!();
     if let Ok(code) = qrcode::QrCode::new(&link) {
         // Always black on white: in a dark terminal the colours would be the other way round, and some readers fail.
@@ -165,8 +100,7 @@ fn join(dir: &Path, config: &config::Config, name: &str, another: bool, target: 
         }
     }
     println!("Scan it with the phone, or open this link there (15 minutes):\n\n  {link}\n");
-    let can = if page { format!("give access to repositories as {name}") } else { format!("become {name}") };
-    println!("Do not share it: whoever opens it can {can} on {}.", config.host);
+    println!("Do not share it: whoever opens it can become {name} on {}.", config.host);
 
     let start = Instant::now();
     let mut told = false;
@@ -198,7 +132,7 @@ fn join(dir: &Path, config: &config::Config, name: &str, another: bool, target: 
             status => return Err(format!("the hub answered {status}")),
         }
     };
-    let pinned = pin(dir, name, target, &pairing, &paired, &secret_bytes);
+    let pinned = pin(dir, name, &config, &pairing, &paired, &secret_bytes);
     // The phone waits for this, so it never says that something was added when it was not.
     let outcome = match &pinned {
         Ok((_, true)) => "added",
@@ -208,9 +142,6 @@ fn join(dir: &Path, config: &config::Config, name: &str, another: bool, target: 
     let body = serde_json::json!({ "outcome": outcome }).to_string();
     let told = call("POST", &format!("/api/v1/pairings/{}/outcome", pairing.id), body.as_bytes());
     println!("{}", pinned?.0);
-    if page {
-        return told.map(|_| ());
-    }
     if let Ok(ids) = held(dir).and_then(|ids| serde_json::to_vec(&ids).map_err(|e| e.to_string())) {
         let _ = call("POST", "/api/v1/passkeys/held", &ids);
     }
@@ -225,7 +156,7 @@ fn join(dir: &Path, config: &config::Config, name: &str, another: bool, target: 
 fn pin(
     dir: &Path,
     name: &str,
-    target: &Target,
+    config: &config::Config,
     pairing: &Pairing,
     paired: &Paired,
     secret: &[u8],
@@ -233,13 +164,13 @@ fn pin(
     if !paired.is_from(secret) {
         return Err("ALERT: the answer was not made with this link. Nothing was added. Check the hub before you go on".into());
     }
-    let site = Site { origin: &target.origin, rp_id: &target.rp_id };
-    let text = pairing.text(&target.rp_id, &target.known_as);
+    let site = Site { origin: &config.origin, rp_id: &config.hub_name };
+    let text = pairing.text(&config.hub_name, &config::token_hash(dir)?);
     let key = check_pairing(&text, &paired.passkey, name, &site)
         .map_err(|e| format!("the passkey did not verify ({e:?}). Nothing was added"))?;
 
     let _lock = config::lock_keys(dir)?;
-    let mut keys = config::keys_in(dir, target.file)?;
+    let mut keys = config::key_file(dir)?;
     if let Some((owner, k)) =
         keys.iter().flat_map(|(n, l)| l.iter().map(move |k| (n, k))).find(|(_, k)| k.credential_id == key.credential_id)
     {
@@ -247,11 +178,9 @@ fn pin(
     }
     let list = keys.entry(name.to_owned()).or_default();
     let device = device_name(&paired.device, list);
-    // The other one is only for this, and root has just said so here.
-    list.push(KeyEntry { policy: pairing.page, ..entry(device.clone(), key) });
-    config::write_keys(dir, target.file, &keys)?;
-    let what = if pairing.page { "give access to repositories" } else { "approve" };
-    Ok((format!("Added. {name} can {what} on {} with the passkey of {device}.", pairing.host), true))
+    list.push(entry(device.clone(), key));
+    config::write_key_file(dir, &keys)?;
+    Ok((format!("Added. {name} can approve on {} with the passkey of {device}.", config.host), true))
 }
 
 /// The passkeys of this host, for the orders that somebody signed on the phone. The hub only carries them, so each one is
@@ -342,24 +271,11 @@ fn entry(name: String, key: PinnedKey) -> KeyEntry {
 }
 
 fn list(dir: &Path) -> Result<(), String> {
-    let access = config::keys_in(dir, config::ACCESS_KEYS)?;
-    for (name, list, access) in
-        config::key_file(dir)?.into_iter().map(|(n, l)| (n, l, false)).chain(access.into_iter().map(|(n, l)| (n, l, true)))
-    {
+    for (name, list) in config::key_file(dir)? {
         for k in list {
             let bytes = |text: &str| unb64(text).unwrap_or_default();
             let print = fingerprint(&k.credential_id, &bytes(&k.es256_public_key), &bytes(&k.mldsa65_public_key));
-            println!(
-                "{name}\t{}\t{print}{}",
-                k.name,
-                if access {
-                    "\taccess"
-                } else if k.policy {
-                    "\tpolicy"
-                } else {
-                    ""
-                }
-            );
+            println!("{name}\t{}\t{print}{}", k.name, if k.policy { "\tpolicy" } else { "" });
         }
     }
     Ok(())
@@ -379,18 +295,18 @@ fn may_sign_policies(dir: &Path, name: &str, device: &str, on: bool) -> Result<(
     Ok(())
 }
 
-fn remove(dir: &Path, file: &str, name: &str, device: &str) -> Result<(), String> {
+fn remove(dir: &Path, name: &str, device: &str) -> Result<(), String> {
     let _lock = config::lock_keys(dir)?;
-    let mut keys = config::keys_in(dir, file)?;
+    let mut keys = config::key_file(dir)?;
     let list = keys.get_mut(name).ok_or("no such approver")?;
     let before = list.len();
     list.retain(|k| k.name != device);
     if list.len() == before {
         return Err("no such device".into());
     }
-    config::write_keys(dir, file, &keys)?;
+    config::write_key_file(dir, &keys)?;
     println!("Removed. It takes effect at once on this host; repeat it on the others.");
-    if file == config::APPROVERS && keys.values().all(Vec::is_empty) {
+    if keys.values().all(Vec::is_empty) {
         println!("It was the last one: nobody can approve anything here until you run nedry approver add {name}");
     }
     Ok(())

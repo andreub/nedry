@@ -2,8 +2,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 use std::time::Duration;
 
 use common::*;
@@ -222,7 +220,7 @@ fn a_host_does_not_believe_the_hub_about_the_passkey() {
         let terminal = Terminal::add(&w, "host-a");
         secrets.borrow_mut().push(terminal.secret.clone());
         let secret = unb64(&terminal.secret).unwrap();
-        let pairing = Pairing { id: Pairing::id_of(&secret), host: "host-a".into(), approver: "admin".into(), page: false };
+        let pairing = Pairing { id: Pairing::id_of(&secret), host: "host-a".into(), approver: "admin".into() };
         let mut sent = answer_pairing(&good, &secret, &pairing, "localhost", &origin, &token);
         spoil(&secret, &pairing, &mut sent);
         hub.answers.lock().unwrap().push_back((200, serde_json::to_string(&sent).unwrap()));
@@ -553,7 +551,7 @@ fn a_host_that_answers_late_gets_in() {
     let w = world();
     assert_eq!(w.register(&w.key), 200);
     let secret = [7u8; 32];
-    let pairing = Pairing { id: Pairing::id_of(&secret), host: "slow".into(), approver: "admin".into(), page: false };
+    let pairing = Pairing { id: Pairing::id_of(&secret), host: "slow".into(), approver: "admin".into() };
     let path = format!("/api/v1/pairings/{}", pairing.id);
     let host = |method: &str, path: &str, body: &[u8]| w.call(Some("s".repeat(43)), method, path, body).0;
     assert_eq!(host("POST", "/api/v1/pairings", &serde_json::to_vec(&pairing).unwrap()), 202);
@@ -772,97 +770,4 @@ fn a_host_does_not_believe_the_hub_about_removals() {
     let order = good(&w.key.id, &w.key);
     send(&mut w, &order);
     assert!(screen(&w, "/settings").contains(r#""refused":["host-a"]"#) && pinned(&w, "host-a").contains(&w.key.id));
-}
-
-/// The page that gives access to repositories is not of the hub, and its passkey is another one.
-#[test]
-fn the_passkey_of_the_access_page_joins_with_the_link_of_a_terminal() {
-    let mut w = World::with(Setup { list: true, ..Setup::default() });
-    let run = |w: &World, args: &[&str]| {
-        let out = Command::new(binary("nedry")).arg("approver").args(args).arg("--config").arg(w.dir.join("host-a")).output();
-        let out = out.unwrap();
-        (out.status.success(), String::from_utf8(if out.status.success() { out.stdout } else { out.stderr }).unwrap())
-    };
-    let file = w.dir.join("host-a/access.yaml");
-    let refused = |w: &World, why: &str| {
-        let (done, said) = run(w, &["access", "admin"]);
-        assert!(!done && said.contains(why), "{said}");
-    };
-    refused(&w, "no `access_page`");
-    w.restart_with("host-a", "nedryd.yaml", |t| t + "access_page: https://access.example.com/nedry\n");
-    refused(&w, "`policy: signed`");
-    w.sign_policies("host-a");
-    assert!(run(&w, &["access", "guest"]).1.contains("guest does not approve here yet"));
-
-    // Somebody else who approves here: a rule may name them, so the page has to know their passkey too.
-    let guest = SoftKey::new();
-    let (old, new) = ([w.key.id.clone(), b64(&w.key.es256_public())], [guest.id.clone(), b64(&guest.es256_public())]);
-    w.restart_with("host-a", "approvers.yaml", |t| {
-        let theirs =
-            t.split_once("admin:").unwrap_or_else(|| panic!("{t}")).1.replace(&old[0], &new[0]).replace(&old[1], &new[1]);
-        format!("{}\nguest:{theirs}", t.trim_end())
-    });
-    let good = SoftKey::new();
-    let terminal = Terminal::access(&w, "host-a", &[]);
-    let (path, sent, tells) = answer_access(&good, &terminal.secret, |_| ());
-    // Everything that the page has to know to not believe the hub later.
-    assert_eq!((tells["host"].as_str(), tells["hub"].as_str()), (Some("host-a"), Some(ORIGIN)));
-    let mut both = [b64(&w.key.es256_public()), b64(&guest.es256_public())];
-    both.sort();
-    assert_eq!(tells["keys"], serde_json::json!(both));
-    // The list does not offer to scan it, because the page of the hub is not the one for it.
-    let home = String::from_utf8(w.call(None, "GET", "/", b"").1).unwrap();
-    assert!(home.contains(r#""joining":[]"#), "{home}");
-    assert_eq!(w.post(ORIGIN, &path, &sent), 200);
-    let (added, said) = terminal.end();
-    assert!(added && said.contains("admin can give access to repositories on host-a"), "{said}");
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains(&good.id) && text.contains("policy: true"), "{text}");
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-    // It approves nothing else.
-    assert!(!std::fs::read_to_string(w.dir.join("host-a/approvers.yaml")).unwrap().contains(&good.id));
-    assert!(run(&w, &["list"]).1.lines().any(|l| l.starts_with("admin\t") && l.ends_with("\taccess")));
-    refused(&w, "already");
-
-    // The hub in the middle: other keys, a passkey of the hub, or signed for another host or by another page.
-    let before = std::fs::read_to_string(&file).unwrap();
-    let thief = SoftKey::new();
-    for bad in 0..4 {
-        let terminal = Terminal::access(&w, "host-a", &["--another"]);
-        let (path, mut sent, tells) = answer_access(&thief, &terminal.secret, |p| {
-            if bad == 0 {
-                p.host = "host-b".into();
-            }
-        });
-        let secret = unb64(terminal.secret.split_once('.').unwrap().0).unwrap();
-        let pairing = Pairing { id: Pairing::id_of(&secret), host: "host-a".into(), approver: "admin".into(), page: true };
-        let id = tells["host_key"].as_str().unwrap();
-        match bad {
-            1 => sent.mac = Paired::mac_of(b"a guess", &sent.passkey),
-            2 => sent = answer_pairing(&thief, &secret, &pairing, NAME, ORIGIN, id),
-            3 => sent = answer_pairing(&thief, &secret, &pairing, "access.example.com", "https://evil.example.com", id),
-            _ => {}
-        }
-        assert_eq!(w.post(ORIGIN, &path, &sent), 422, "{bad}");
-        let (added, said) = terminal.end();
-        assert!(!added && said.contains("Nothing was added"), "{bad}: {said}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{bad}");
-    }
-
-    let device = run(&w, &["list"]).1.lines().find(|l| l.ends_with("access")).unwrap().split('\t').nth(1).unwrap().to_owned();
-    let (done, said) = run(&w, &["remove", "admin", &device, "--access"]);
-    assert!(done && !said.contains("the last one"), "{said}");
-    assert!(!std::fs::read_to_string(&file).unwrap().contains(&good.id));
-}
-
-/// The hub cannot check the passkey of another page, so a stranger cannot start one of those.
-#[test]
-fn a_host_that_is_not_in_cannot_ask_for_the_access_page() {
-    let w = World::with(Setup { list: true, ..Setup::default() });
-    let pairing = Pairing { id: Pairing::id_of(b"x"), host: "host-a".into(), approver: "admin".into(), page: true };
-    let body = serde_json::to_vec(&pairing).unwrap();
-    let start = |token: String| w.call(Some(token), "POST", "/api/v1/pairings", &body).0;
-    assert_eq!(start("a token that the hub does not know, long enough".into()), 403);
-    assert_eq!(start(w.token("host-b")), 403);
-    assert_eq!(start(w.token("host-a")), 202);
 }
