@@ -12,18 +12,19 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use nedry_approval::{AuthorizedRequest, Site, authorize};
+use nedry_approval::{AuthorizedRequest, Reject, Site, authorize};
 use nedry_core::{
-    Ask, AskReport, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event, EventKind, HostFacts,
-    MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, REQUEST_SECONDS, Report, Request, Requester, WaitingReport,
-    b64, build, check, code, policy_code,
+    Access, Ask, AskRead, AskReport, Assertion, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event,
+    EventKind, HostFacts, MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, Push, REQUEST_SECONDS, Report, Request,
+    Requester, WaitingReport, access_code, b64, build, check, code, policy_code, push_code,
 };
 use nedry_policy::{Decision, Policy, Wish, can_enter, flags, refused_program};
 
 use crate::approver::Trusted;
 use crate::config::{self, Config, Runner};
 use crate::far::{Far, Outbox};
-use crate::hub::{Answer, Hub};
+use crate::hub::{Answer, Hub, Kind};
+use crate::keys;
 use crate::limiter::{Limiter, lock};
 use crate::notifier::Notifier;
 use crate::runner;
@@ -32,6 +33,8 @@ use crate::view::View;
 
 /// Of one requester: the ones that wait and the ones that run.
 const MAX_CONNECTIONS: usize = 32;
+/// Repositories that one requester reads at the same time.
+const MAX_READS: usize = 4;
 const BAD_APPROVAL: &str = "the approval did not verify";
 const CANCELLED: &str = "cancelled";
 
@@ -40,13 +43,17 @@ pub struct Daemon {
     pub config: Config,
     pub hub: Hub,
     notifier: Notifier,
-    limiter: Limiter,
+    pub limiter: Limiter,
     pub view: View,
     /// Taken to write when the policy changes: its requesters may be a second file.
     pub rules: RwLock<()>,
     /// A new policy waits for an answer.
     pub proposing: AtomicBool,
+    /// Somebody is being asked for access to a repository. One at a time, because each one changes the policy.
+    pub giving: AtomicBool,
     sockets: Mutex<BTreeMap<String, Socket>>,
+    reading: Mutex<BTreeMap<String, usize>>,
+    pub pushing: Mutex<BTreeMap<String, usize>>,
     /// What other hosts ask for here.
     pub far: Far,
 }
@@ -54,6 +61,49 @@ pub struct Daemon {
 struct Socket {
     uid: u32,
     closed: Arc<AtomicBool>,
+}
+
+/// One repository being read, or one push, until dropped.
+pub struct Reading<'a>(&'a Mutex<BTreeMap<String, usize>>, String);
+
+impl<'a> Reading<'a> {
+    pub fn begin(all: &'a Mutex<BTreeMap<String, usize>>, who: &str, max: usize) -> Option<Self> {
+        let mut open = lock(all);
+        let count = open.entry(who.to_owned()).or_default();
+        if *count >= max {
+            return None;
+        }
+        *count = count.saturating_add(1);
+        Some(Reading(all, who.to_owned()))
+    }
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        if let Some(count) = lock(self.0).get_mut(&self.1) {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// What waits for the answer of a person.
+pub struct Question<'a> {
+    pub id: &'a str,
+    pub kind: Kind,
+    pub bytes: &'a [u8],
+    pub expires_at: u64,
+    pub event: &'a Event,
+}
+
+/// How a request that did not run is told to the hub and to the notifications.
+pub fn state_of((exit, why): &Stop) -> (&'static str, EventKind) {
+    match *exit {
+        EXIT_DENIED if why == CANCELLED => ("cancelled", EventKind::Denied),
+        EXIT_DENIED => ("denied", EventKind::Denied),
+        EXIT_EXPIRED => ("expired", EventKind::Expired),
+        _ if why == BAD_APPROVAL => ("rejected", EventKind::Rejected),
+        _ => ("rejected", EventKind::Denied),
+    }
 }
 
 /// A finished request: exit code for the CLI, and why it did not run.
@@ -124,7 +174,10 @@ fn start(dir: &Path) -> Result<(), String> {
         view,
         rules: RwLock::default(),
         proposing: AtomicBool::default(),
+        giving: AtomicBool::default(),
         sockets: Mutex::default(),
+        reading: Mutex::default(),
+        pushing: Mutex::default(),
         far: Far::default(),
     });
     daemon.open_sockets(requesters)?;
@@ -312,7 +365,18 @@ impl Daemon {
 
     fn handle(self: &Arc<Self>, stream: &UnixStream, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
-        let line = nedry_http::read_line(&mut BufReader::new(stream), MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
+        let mut from = BufReader::new(stream);
+        let line = nedry_http::read_line(&mut from, MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
+        if let Ok(read) = serde_json::from_str(&line) {
+            return self.read(stream, cli, who, &read);
+        }
+        if let Ok(push) = serde_json::from_str(&line) {
+            // With what may have come already of the pack.
+            return self.push(&mut from, cli, who, push);
+        }
+        if let Ok(ask) = serde_json::from_str(&line) {
+            return self.access(cli, who, ask);
+        }
         if let Ok(ask) = serde_json::from_str::<AskReport>(&line) {
             cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who), ask.hosts)) });
             return Ok(0);
@@ -346,12 +410,7 @@ impl Daemon {
         if let Some(why) = ask.steps.iter().find_map(refused_program) {
             return Err(refuse(why));
         }
-        let pinned = config::approvers(&self.dir).map_err(refuse)?;
-        let credentials: Vec<String> =
-            pinned.into_iter().filter(|k| approvers.contains(&k.approver)).map(|k| k.credential_id).collect();
-        if credentials.is_empty() {
-            return Err(refuse("no approver has a passkey on this host yet".into()));
-        }
+        let credentials = self.credentials(&approvers).map_err(refuse)?;
         let limits = self.config.limits;
         let slot = self.limiter.begin(&who.label(), &limits, Instant::now()).map_err(refuse)?;
         // An agent with the same name here is probably the same one.
@@ -361,38 +420,25 @@ impl Daemon {
             HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now(), seconds };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
-        let event = Event {
-            v: 1,
-            kind: EventKind::Pending,
-            id: id.clone(),
-            host: self.config.host.clone(),
-            code: code(pending.bytes()),
-            expires_at: pending.request().expires_at,
-            approve_url: format!("{}/r/{id}", self.config.origin),
-            only: None,
-        };
-        let tell = |kind| self.notifier.send(Event { kind, ..event.clone() }, |_| {});
+        let event = self.event(&id, &code(pending.bytes()), pending.request().expires_at);
+        let tell = |kind| self.tell(&event, kind);
 
         // The second view exists while the request waits, and is gone as soon as it is answered.
         let shown = self.view.show(&pending, &event.code);
-        let answer = self.wait_answer(cli, &pending, &credentials, &event);
+        let expires_at = pending.request().expires_at;
+        let question = Question { id: &id, kind: Kind::Run, bytes: pending.bytes(), expires_at, event: &event };
+        let answer = self.wait_answer(cli, &question, &credentials);
         self.hub.forget(&id);
         drop(shown);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
         drop(slot);
         let (job, return_output) = match authorized {
             Ok(both) => both,
-            Err((exit, why)) => {
-                let (state, kind) = match exit {
-                    EXIT_DENIED if why == CANCELLED => ("cancelled", EventKind::Denied),
-                    EXIT_DENIED => ("denied", EventKind::Denied),
-                    EXIT_EXPIRED => ("expired", EventKind::Expired),
-                    _ if why == BAD_APPROVAL => ("rejected", EventKind::Rejected),
-                    _ => ("rejected", EventKind::Denied),
-                };
+            Err(stop) => {
+                let (state, kind) = state_of(&stop);
                 tell(kind);
                 self.hub.report(&id, state, None);
-                return Err((exit, why));
+                return Err(stop);
             }
         };
 
@@ -428,6 +474,7 @@ impl Daemon {
             hub: self.hub.link(),
             undelivered: if who.is_none() { self.far.undelivered() } else { 0 },
             requester: who.cloned(),
+            github: self.config.github.is_some(),
             ..Report::default()
         };
         let rules = config::lock_shared(&self.dir).and_then(|_lock| {
@@ -448,23 +495,25 @@ impl Daemon {
             (Ok(_), None) => {}
             (Err(e), _) => report.policy_error = Some(e),
         }
-        for (bytes, policy) in self.hub.waiting() {
+        for (bytes, kind) in self.hub.waiting() {
             let mut mine = who.is_none();
-            let one = if policy {
-                serde_json::from_slice::<PolicyChange>(&bytes).map(|c| WaitingReport {
-                    requester: None,
-                    code: policy_code(&bytes),
-                    expires_at: c.expires_at,
-                })
-            } else {
-                serde_json::from_slice::<Request>(&bytes).map(|r| WaitingReport {
-                    requester: {
-                        mine |= who == Some(&r.requester);
-                        Some(r.requester.label())
-                    },
-                    code: code(&bytes),
-                    expires_at: r.expires_at,
-                })
+            let mut one = |requester: Option<Requester>, code: String, expires_at| {
+                mine |= requester.is_some() && requester.as_ref() == who;
+                WaitingReport { requester: requester.map(|r| r.label()), code, expires_at }
+            };
+            let one = match kind {
+                Kind::Policy => {
+                    serde_json::from_slice::<PolicyChange>(&bytes).map(|c| one(None, policy_code(&bytes), c.expires_at))
+                }
+                Kind::Push => {
+                    serde_json::from_slice::<Push>(&bytes).map(|p| one(Some(p.requester), push_code(&bytes), p.expires_at))
+                }
+                Kind::Access => {
+                    serde_json::from_slice::<Access>(&bytes).map(|a| one(Some(a.requester), access_code(&bytes), a.expires_at))
+                }
+                Kind::Run => {
+                    serde_json::from_slice::<Request>(&bytes).map(|r| one(Some(r.requester), code(&bytes), r.expires_at))
+                }
             };
             report.waiting.extend(one.ok().filter(|_| mine));
         }
@@ -495,24 +544,76 @@ impl Daemon {
         }
     }
 
-    fn wait_answer(
-        &self,
-        cli: &Arc<Out>,
-        pending: &PendingRequest,
-        credentials: &[String],
-        event: &Event,
-    ) -> Result<Answer, Stop> {
-        let request = pending.request();
+    /// Reads a repository for a requester. Nobody is asked, so the policy and the lock are all there is, and the key can
+    /// only read.
+    fn read(&self, stream: &UnixStream, cli: &Arc<Out>, who: &Requester, ask: &AskRead) -> Result<i32, Stop> {
+        let refuse = |why: String| (EXIT_REFUSED, why);
+        let repo = &ask.git_read;
+        let github = self.config.github().map_err(|e| (EXIT_UNAVAILABLE, e))?;
+        let allowed = self.policy_for(who).map_err(refuse)?.read(&who.name, repo);
+        let allowed = allowed.ok_or_else(|| refuse(format!("the policy does not let {} read {repo}", who.name)))?;
+        if self.config.runner != Runner::Systemd {
+            return Err((EXIT_UNAVAILABLE, "reading repositories needs a host with systemd".into()));
+        }
+        let key = keys::read_key(&self.dir, &who.name, repo);
+        if !key.is_file() {
+            return Err((EXIT_UNAVAILABLE, format!("there is no key for it yet: sudo nedry key add {} {repo}", who.name)));
+        }
+        let _slot = Reading::begin(&self.reading, &who.name, MAX_READS)
+            .ok_or_else(|| refuse(format!("{} is already reading {MAX_READS} repositories: wait for one to end", who.name)))?;
+        let id = nedry_core::random_id().ok_or_else(|| (EXIT_UNAVAILABLE, "no randomness available".to_owned()))?;
+        let detail = |exit: Option<i32>| serde_json::json!({ "id": id, "by": format!("never:{}", allowed.rule()), "repo": repo, "exit": exit });
+        audit("read", &self.config.host, who, detail(None));
+        let from = stream.try_clone().map_err(|e| (EXIT_UNAVAILABLE, e.to_string()))?;
+        // Git may think for a while before it asks for more, or write slowly to the disk.
+        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
+        cli.send(&CliEvent::Started);
+        let how = runner::GitRead { id: &id, key: &key, github, v2: ask.v2 };
+        let limit = Duration::from_secs(self.config.limits.command_seconds);
+        let exit = runner::read(&allowed, &how, limit, from, |err, bytes| {
+            cli.send(&CliEvent::Output { err, data: b64(bytes) });
+        });
+        audit("read done", &self.config.host, who, detail(Some(exit)));
+        Ok(exit)
+    }
+
+    /// The passkeys of those approvers here.
+    pub fn credentials(&self, approvers: &[String]) -> Result<Vec<String>, String> {
+        let pinned = config::approvers(&self.dir)?;
+        let found: Vec<_> = pinned.into_iter().filter(|k| approvers.contains(&k.approver)).map(|k| k.credential_id).collect();
+        if found.is_empty() { Err("no approver has a passkey on this host yet".into()) } else { Ok(found) }
+    }
+
+    pub fn event(&self, id: &str, code: &str, expires_at: u64) -> Event {
+        Event {
+            v: 1,
+            kind: EventKind::Pending,
+            id: id.to_owned(),
+            host: self.config.host.clone(),
+            code: code.to_owned(),
+            expires_at,
+            approve_url: format!("{}/r/{id}", self.config.origin),
+            only: None,
+        }
+    }
+
+    pub fn tell(&self, event: &Event, kind: EventKind) {
+        self.notifier.send(Event { kind, ..event.clone() }, |_| {});
+    }
+
+    pub fn wait_answer(&self, cli: &Arc<Out>, question: &Question, credentials: &[String]) -> Result<Answer, Stop> {
+        let Question { id, kind, bytes, expires_at, event } = question;
         let (tx, rx) = channel();
         self.hub
-            .publish(&request.id, pending.bytes(), credentials, tx.clone())
+            .publish(*kind, id, bytes, credentials, tx.clone())
             .map_err(|e| (EXIT_UNAVAILABLE, format!("hub not available: {e}")))?;
-        cli.send(&CliEvent::Pending { id: request.id.clone(), code: event.code.clone(), url: event.approve_url.clone() });
+        cli.send(&CliEvent::Pending { id: (*id).to_owned(), code: event.code.clone(), url: event.approve_url.clone() });
         let to = cli.clone();
-        self.notifier.send(event.clone(), move |r| to.send(&CliEvent::Notified { channel: r.channel, ok: r.ok }));
+        self.notifier.send((*event).clone(), move |r| to.send(&CliEvent::Notified { channel: r.channel, ok: r.ok }));
 
         cli.when_gone(tx);
-        let left = Duration::from_secs(request.expires_at.saturating_sub(now()));
+        let left = Duration::from_secs(expires_at.saturating_sub(now()));
         rx.recv_timeout(left).map_err(|e| match e {
             RecvTimeoutError::Timeout => (EXIT_EXPIRED, "nobody answered in time".to_owned()),
             RecvTimeoutError::Disconnected => (EXIT_UNAVAILABLE, "the hub link stopped".to_owned()),
@@ -522,14 +623,7 @@ impl Daemon {
     /// Checks the answer against the files in force now, not those of when it was asked. Also says if the output may go
     /// back to another host.
     fn decide(&self, pending: PendingRequest, answer: Answer, who: &Requester) -> Result<(AuthorizedRequest, bool), Stop> {
-        let assertion = match answer {
-            Answer::Assertion(a) => a,
-            Answer::Cancelled => return Err((EXIT_DENIED, CANCELLED.into())),
-            Answer::Denied => {
-                self.limiter.denied(&who.label(), &self.config.limits, Instant::now());
-                return Err((EXIT_DENIED, "denied".into()));
-            }
-        };
+        let assertion = self.assertion(answer, who)?;
         let unavailable = |e| (EXIT_UNAVAILABLE, e);
         let asked = pending.request();
         let wish = Wish::of(&asked.steps, asked.files.len(), &asked.env);
@@ -544,18 +638,32 @@ impl Daemon {
         let pinned = config::approvers(&self.dir).map_err(unavailable)?;
         let site = Site { origin: &self.config.origin, rp_id: &self.config.hub_name };
         let id = pending.request().id.clone();
-        match authorize(pending, &assertion, &site, &pinned, &approvers, now()) {
+        let done = authorize(pending, &assertion, &site, &pinned, &approvers, now());
+        self.checked(done, &id, who).map(|job| (job, return_output))
+    }
+
+    /// The signature, or why there is none.
+    pub fn assertion(&self, answer: Answer, who: &Requester) -> Result<Assertion, Stop> {
+        match answer {
+            Answer::Assertion(a) => Ok(*a),
+            Answer::Cancelled => Err((EXIT_DENIED, CANCELLED.into())),
+            Answer::Denied => {
+                self.limiter.denied(&who.label(), &self.config.limits, Instant::now());
+                Err((EXIT_DENIED, "denied".into()))
+            }
+        }
+    }
+
+    /// What the check of a signature said.
+    pub fn checked<T>(&self, done: Result<T, Reject>, id: &str, who: &Requester) -> Result<T, Stop> {
+        match done {
             Ok(job) => {
                 self.limiter.approved(&who.label());
-                Ok((job, return_output))
+                Ok(job)
             }
             Err(reject) => {
-                audit(
-                    "ALERT bad approval",
-                    &self.config.host,
-                    who,
-                    serde_json::json!({ "id": id, "why": format!("{reject:?}") }),
-                );
+                let detail = serde_json::json!({ "id": id, "why": format!("{reject:?}") });
+                audit("ALERT bad approval", &self.config.host, who, detail);
                 Err((EXIT_UNAVAILABLE, BAD_APPROVAL.into()))
             }
         }

@@ -298,6 +298,39 @@
   </div>
 </section>
 
+<section class="block wrap" id="git" aria-labelledby="h-git">
+  <aside>
+    <h2 id="h-git">git, sin claves</h2>
+    <p>Un módulo opcional, apagado hasta que lo actives. Los agentes trabajan con tus repositorios de GitHub y no tienen nada que pueda escribir en ellos.</p>
+    <p>Nedry nunca escribe en <code>main</code>: solo cambia con una pull request que integras tú.</p>
+  </aside>
+  <div class="main">
+    <pre class="policy" tabindex="0"><code><span class="k"># una vez: acceso a un repositorio. Lo apruebas tú</span>
+nedry access --reason "Para arreglar el login" github:example/web
+<span class="k"># leer no pregunta</span>
+git clone git@github.com:example/web.git
+<span class="k"># un push te espera, y puede abrir la pull request</span>
+nedry push --reason "Arregla el login" --pr origin bot/login
+<span class="k"># ni con tu aprobación</span>
+nedry push --reason "Un arreglo rápido" origin main</code></pre>
+    <h3 class="subhead">dónde están las credenciales</h3>
+    <p>Un programa pequeño, el keeper, puede escribir en GitHub. Necesita la firma del servidor y la de tu passkey. Tú eliges dónde se ejecuta:</p>
+    <div class="table-wrap" tabindex="0">
+      <table>
+        <caption class="sr-only">dónde están las credenciales</caption>
+        <thead>
+          <tr><th scope="col">parte</th><th scope="col">dentro del hub</th><th scope="col">por separado (recomendado)</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">quién podría escribir sin ti</th><td data-label="dentro del hub">Quien entre en el hub, o sea root en su máquina.</td><td data-label="por separado (recomendado)">Solo quien sea root en esa máquina.</td></tr>
+          <tr><th scope="row">qué ejecutas</th><td data-label="dentro del hub">Nada más.</td><td data-label="por separado (recomendado)">Un contenedor más, sin puertos.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><a href="https://github.com/andreub/nedry#git-and-github-optional">Cómo activarlo</a> (en inglés)</p>
+  </div>
+</section>
+
 <section class="block wrap" id="status" aria-labelledby="h-status">
   <aside>
     <h2 id="h-status">estado</h2>
@@ -311,6 +344,8 @@
       <li>Un script se ejecuta tal como lo aprobaste, aunque alguien cambie el fichero después.</li>
       <li>Avisos por push web, Telegram o un webhook, todos opcionales. Ninguno le cuenta el comando a Apple ni a Google.</li>
       <li>La política se cambia desde el móvil, con tu firma. El hub no puede cambiarla solo.</li>
+      <li>Un agente pide un repositorio de GitHub. Lo apruebas una vez: lee siempre, y nunca tiene la clave.</li>
+      <li>Un <code>git push</code> espera tu respuesta. El móvil enseña la rama, los commits y los archivos.</li>
       <li>Una petición hecha en un host puede ejecutarse en otro, con <code>--on</code>. Nadie necesita claves SSH entre ellos, y el otro host decide con su propia política.</li>
       <li>Los hosts y el hub se actualizan con una petición aprobada. Si la versión nueva no funciona, vuelve la anterior.</li>
       <li><code>nedry lock</code> lo rechaza todo de golpe.</li>
@@ -319,8 +354,7 @@
     <h3 class="subhead">todavía no</h3>
     <ul class="list">
       <li>Una auditoría de seguridad hecha por otra persona.</li>
-      <li>Leer repositorios privados sin preguntarte.</li>
-      <li>Subir a git con tu aprobación, con una clave que solo tenga Nedry.</li>
+      <li>Comentarios y revisiones de pull requests. Un push ya puede abrir una.</li>
     </ul>
   </div>
 </section>

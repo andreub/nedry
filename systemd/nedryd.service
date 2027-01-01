@@ -12,6 +12,9 @@ RuntimeDirectory=nedry
 RuntimeDirectoryMode=0711
 # A command that is still running needs the approved copies of its files.
 RuntimeDirectoryPreserve=yes
+# The packs of the pushes, while they wait.
+CacheDirectory=nedry
+CacheDirectoryMode=0700
 MemoryMax=64M
 TasksMax=128
 

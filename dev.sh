@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs a command in the pinned Rust image, with this checkout mounted. Nothing is installed on the machine.
 #   ./dev.sh cargo test
-#   ./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install -- --ignored --test-threads 1
+#   ./dev.sh --systemd cargo test -p nedry-e2e --test systemd --test install --test git -- --ignored --test-threads 1
 #   ./dev.sh --browser cargo test -p nedry-e2e --test browser -- --ignored
 # Another checkout at the same time needs its own build volume: NEDRY_TARGET=nedry-target-2 ./dev.sh ...
 set -eu
@@ -15,6 +15,8 @@ if [ "$1" = --systemd ]; then
   box=$(docker run -d --rm --privileged --cgroupns private --tmpfs /run --tmpfs /tmp:exec -v "$src:/src" $common nedry-systemd)
   trap 'docker rm -f "$box" >/dev/null 2>&1' EXIT INT TERM
   until docker exec "$box" systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded'; do sleep 0.2; done
+  # As on a real host. Without it systemd cannot give credentials to a unit.
+  docker exec "$box" mount --make-rshared /
   docker exec -i -w /src "$box" "$@"
   exit
 fi

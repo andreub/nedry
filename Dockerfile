@@ -17,9 +17,15 @@ ARG NEDRY_COMMIT=
 ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target,id=nedry-release-$TARGETARCH \
-    t=$(cat /target) && cargo build --release --locked --target "$t" -p nedry -p nedry-hub -p nedry-notify \
-    && mkdir /out && cp "target/$t/release/nedry" "target/$t/release/nedry-hub" "target/$t/release/nedry-notify" /out/ \
+    t=$(cat /target) && cargo build --release --locked --target "$t" -p nedry -p nedry-hub -p nedry-keeper -p nedry-notify \
+    && mkdir /out && cp "target/$t/release/nedry" "target/$t/release/nedry-hub" "target/$t/release/nedry-keeper" "target/$t/release/nedry-notify" /out/ \
     && ./licenses.sh "$t" > /out/THIRD-PARTY.txt && cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /out/THIRD-PARTY-RUST.html
+
+# What the module of GitHub needs: `ssh` and `ssh-keygen` of Debian, with their libraries and licences, and nothing else of it.
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS ssh
+ARG TARGETARCH
+COPY ssh-files.sh /
+RUN /ssh-files.sh "$TARGETARCH" /out
 
 FROM scratch AS host
 LABEL org.opencontainers.image.source="https://github.com/andreub/nedry" org.opencontainers.image.licenses="AGPL-3.0-or-later" \
@@ -31,10 +37,12 @@ COPY --from=build /out/THIRD-PARTY.txt /out/THIRD-PARTY-RUST.html /
 COPY LICENSE /
 
 # Distroless: no shell. It has the certificate authorities that push notifications need.
+# The keeper is in the same image, so both always have the same version: it is the same service with another entrypoint.
 FROM gcr.io/distroless/cc-debian13:nonroot AS hub
 LABEL org.opencontainers.image.source="https://github.com/andreub/nedry" org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.description="The hub of Nedry: approve privileged commands from your phone."
-COPY --from=build /out/nedry-hub /usr/local/bin/nedry-hub
+COPY --from=ssh /out /
+COPY --from=build /out/nedry-hub /out/nedry-keeper /usr/local/bin/
 COPY --from=build /out/THIRD-PARTY.txt /out/THIRD-PARTY-RUST.html /
 COPY LICENSE /
 ENTRYPOINT ["/usr/local/bin/nedry-hub"]

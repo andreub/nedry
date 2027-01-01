@@ -1,6 +1,7 @@
 //! Link with the hub: one connection that sends, and one stream that receives. Both stay open.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
@@ -8,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nedry_core::{
-    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, PROTOCOL_HEADER, PROTOCOL_LONG,
-    PolicyRefused, Speaks,
+    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, KeeperState, Order, PROTOCOL_HEADER,
+    PROTOCOL_LONG, PolicyRefused, Speaks,
 };
 use nedry_http::{Client, Connection, Head};
 
@@ -21,7 +22,20 @@ use crate::signed::{self, Proposal};
 /// The hub sends an empty line every 10 s, so a longer silence means a dead connection.
 const SILENCE: Duration = Duration::from_secs(25);
 const MAX_ANSWER: usize = 64 * 1024;
+/// Longer than what the hub waits for the keeper.
+const KEEPER: Duration = Duration::from_secs(330);
 const REQUESTS: &str = "/api/v1/requests";
+const PUSHES: &str = "/api/v1/pushes";
+const ACCESSES: &str = "/api/v1/accesses";
+
+/// What a person is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Run,
+    Policy,
+    Push,
+    Access,
+}
 
 pub enum Answer {
     Assertion(Box<Assertion>),
@@ -32,6 +46,7 @@ pub enum Answer {
 
 #[derive(Clone)]
 struct Waiting {
+    kind: Kind,
     /// Where it is published.
     path: String,
     bytes: Vec<u8>,
@@ -70,6 +85,22 @@ pub struct Hub {
     reports: Sender<Report>,
     /// How the link is, for `nedry status`.
     link: Arc<Mutex<HubReport>>,
+}
+
+/// What the hub answers about the keeper, if this host can use it, or why not.
+pub fn keeper_says(status: u16, body: &[u8]) -> std::result::Result<KeeperState, String> {
+    if status != 200 {
+        return Err("the hub does not have the GitHub module on".into());
+    }
+    let state: KeeperState = serde_json::from_slice(body).map_err(|_| "the hub did not say how the keeper is")?;
+    match state {
+        KeeperState { error: Some(why), .. } => Err(format!("the keeper does not work: {why}")),
+        KeeperState { host: false, .. } => {
+            Err("the keeper does not know this host yet. The admin has to give it what `sudo nedry keeper trust` prints".into())
+        }
+        KeeperState { app: false, .. } => Err("the keeper has no GitHub App yet: create it in the settings of the hub".into()),
+        good => Ok(good),
+    }
 }
 
 impl Hub {
@@ -114,8 +145,13 @@ impl Hub {
 
     /// Publishes a request. The answer, if any, arrives through `answer`. `credentials` are the ids of the passkeys
     /// that may approve it, so that the phone offers the right one.
-    pub fn publish(&self, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        self.publish_at(REQUESTS.into(), id, bytes, credentials, answer)
+    pub fn publish(&self, kind: Kind, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
+        let path = match kind {
+            Kind::Push => PUSHES,
+            Kind::Access => ACCESSES,
+            Kind::Run | Kind::Policy => REQUESTS,
+        };
+        self.publish_at(kind, path.into(), id, bytes, credentials, answer)
     }
 
     /// The same for a new policy. `proposal` is the one that the phone waits for.
@@ -130,15 +166,23 @@ impl Hub {
         // It comes from the hub, and goes into the first line of a request.
         let plain = proposal.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         let proposal = if plain { proposal } else { "" };
-        self.publish_at(format!("/api/v1/policies?proposal={proposal}"), id, bytes, credentials, answer)
+        self.publish_at(Kind::Policy, format!("/api/v1/policies?proposal={proposal}"), id, bytes, credentials, answer)
     }
 
     pub fn refuse_policy(&self, why: PolicyRefused) {
         let _ = self.reports.send(Report::PolicyRefused(why));
     }
 
-    fn publish_at(&self, path: String, id: &str, bytes: &[u8], credentials: &[String], answer: Sender<Answer>) -> Result<()> {
-        let waiting = Waiting { path, bytes: bytes.to_vec(), credentials: credentials.join(","), answer };
+    fn publish_at(
+        &self,
+        kind: Kind,
+        path: String,
+        id: &str,
+        bytes: &[u8],
+        credentials: &[String],
+        answer: Sender<Answer>,
+    ) -> Result<()> {
+        let waiting = Waiting { kind, path, bytes: bytes.to_vec(), credentials: credentials.join(","), answer };
         lock(&self.waiting).insert(id.to_owned(), waiting.clone());
         self.send_request(&waiting)
     }
@@ -147,9 +191,9 @@ impl Hub {
         lock(&self.link).clone()
     }
 
-    /// What waits for an answer: the bytes of each one, and whether it is a policy.
-    pub fn waiting(&self) -> Vec<(Vec<u8>, bool)> {
-        lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.path != REQUESTS)).collect()
+    /// What waits for an answer: the bytes of each one, and what it is.
+    pub fn waiting(&self) -> Vec<(Vec<u8>, Kind)> {
+        lock(&self.waiting).values().map(|w| (w.bytes.clone(), w.kind)).collect()
     }
 
     fn send_request(&self, w: &Waiting) -> Result<()> {
@@ -159,6 +203,9 @@ impl Hub {
         }
         match post(&self.client, &self.sending, &w.path, &[(CREDENTIALS_HEADER, &w.credentials)], &w.bytes)? {
             200 => Ok(()),
+            404 if matches!(w.kind, Kind::Push | Kind::Access) => {
+                Err(Error::other("it is older than this host and does not know this kind of request: update it"))
+            }
             status => Err(Error::other(format!("the hub answered {status}"))),
         }
     }
@@ -241,6 +288,31 @@ impl Hub {
         // Room for what the hub adds.
         let max = nedry_core::MAX_MESSAGE_BYTES.saturating_add(1024);
         self.client.send_reusing(&mut slot, Duration::from_secs(10), "GET", path, &[], b"", max).map(|a| (a.status, a.body))
+    }
+
+    /// Whether the keeper can do something for this host. Asked before anybody has to approve it.
+    pub fn keeper_ready(&self) -> std::result::Result<KeeperState, String> {
+        let (status, body) = self.get_now("/api/v1/keeper").map_err(|e| format!("the hub cannot be reached: {e}"))?;
+        keeper_says(status, &body)
+    }
+
+    /// Gives the keeper something that was approved, and waits until it is done. What it says, which may be nothing.
+    pub fn order(&self, order: &Order, pack: Option<(&File, u64)>) -> std::result::Result<String, String> {
+        let text = serde_json::to_vec(order).map_err(|e| e.to_string())?;
+        let size = u32::try_from(text.len()).map_err(|_| "the order is too long")?;
+        let start = [&size.to_be_bytes()[..], &text].concat();
+        let mut conn = self.client.connect(KEEPER).map_err(|e| format!("the hub cannot be reached: {e}"))?;
+        let answer = match pack {
+            Some(pack) => self.client.send_long(&mut conn, "/api/v1/keeper", &start, pack, MAX_ANSWER),
+            None => self.client.send(&mut conn, "POST", "/api/v1/keeper", &start, MAX_ANSWER),
+        };
+        let answer = answer.map_err(|e| format!("the hub did not answer, so look at GitHub to see if it was done: {e}"))?;
+        let said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+        let text = |field: &str| said.get(field).and_then(|v| v.as_str()).map(str::to_owned);
+        match answer.status {
+            200 => Ok(text("said").unwrap_or_default()),
+            status => Err(text("why").unwrap_or_else(|| format!("the hub did not take it to the keeper ({status})"))),
+        }
     }
 
     /// The hosts that the hub has. Nothing if it does not say it, as an older one.

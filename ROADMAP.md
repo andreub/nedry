@@ -8,7 +8,7 @@ What is done and what comes next. The [technical design](docs/design.md) says ho
 | 1 | First version | 🔶 In use on a real host, first real package pending |
 | 2 | Push and live list | ✅ Done |
 | 3 | Central policy | 🔶 Built, not used on a real host yet |
-| 4 | External services | ⬜ Next |
+| 4 | External services | 🔶 Built in part, no trial with a real repository yet |
 | 5 | Timed permissions | ⬜ |
 | 6 | More hosts and people | ⬜ Partly built |
 | 7 | Native app | ⬜ Only if push falls short |
@@ -37,9 +37,9 @@ Small things ([#45](https://github.com/andreub/nedry/pull/45)):
 
 On the servers of the owner since 2026-12-31, updated from the phone.
 
-## Next: 0.6.0, Updates
+## Done: 0.6.0, Updates
 
-New versions ask by themselves, optional, so that nobody has to look for them:
+New versions ask by themselves, optional, so that nobody has to look for them ([#51](https://github.com/andreub/nedry/pull/51)):
 
 1. Once a day, one host looks if there is a new version of Nedry. It asks for the hub first, then for each host, and stops if one does not work. The phone shows the version and its digest, and nothing is installed without an approval.
 2. **A rule only for updates**: whoever asks can ask for nothing else. Today a rule for commands is for any command.
@@ -50,30 +50,28 @@ New versions ask by themselves, optional, so that nobody has to look for them:
 
 GitHub and its registry do not accept post-quantum TLS. What goes over it is public, and the digest that was approved is the one that is installed.
 
-**Done when** a new version arrives on the servers of the owner without anybody asking for it: only by approving on the phone.
+On the servers of the owner since 2026-12-31. What is still to be seen there: the next version arriving without anybody asking for it.
 
-## Then: 0.7.0, Git
+## Done: 0.7.0, Git
 
-All the daily work with Git and GitHub, without credentials in the hands of the requesters (phase 4):
+The daily work with Git and GitHub, without credentials that write in the hands of the requesters (phase 4). Tried with the real GitHub and a phone ([#47](https://github.com/andreub/nedry/pull/47)):
 
-1. **Read private repositories without asking**, only the ones in the policy. Written, in [#47](https://github.com/andreub/nedry/pull/47): it needs a trial with a real private repository.
-2. **`git push` with approval**, with the commits on the page. Written, in the same pull request.
-3. **Branches and tags**: create, move and delete branches, and create tags, with approval. Rewriting or deleting a branch is a red warning, and nobody moves or deletes a tag. Written, in the same pull request.
-4. **Create a repository**, with approval: its owner, name and whether it is public are on the page. Then it can be read and pushed to by the same rules.
-5. **Nedry creates the key of each repository**, so nobody makes them by hand.
+1. **An optional module**, off by default in the hub and in each host.
+2. **Read without asking**, only the repositories in the policy.
+3. **Push with approval**, with the commits on the page, to the allowed branches and never to `main`. Deleting branches, new tags and opening a pull request go the same way.
+4. **Access to a repository, with one approval.** Nobody makes keys by hand.
+5. **Levels**: the keeper, which has the credentials, inside the hub (1) or on its own (2).
 
-**To decide first**: which credential creates the repositories. Reading and pushing go over SSH with keys that open only one repository, one to read and another one to write, for each requester. SSH to GitHub is post-quantum.
+How it works and what it protects from: [the design](docs/design.md#writing-to-github-the-keeper).
 
-| | Creates repositories | Adds their keys | If somebody steals it |
-|---|---|---|---|
-| **A GitHub App of the owner, only for selected repositories** (proposed) | Yes. GitHub gives it access to the ones that it creates | Yes, only there | They can delete or publish those repositories, and create more. The others are safe |
-| A token that can only create | Yes | No, by hand on GitHub | They can create repositories |
-| A token for the whole account | Yes | Yes | They can delete or publish everything |
+**Done when** a requester reads a private repository, pushes a branch and opens its pull request, each write after an approval, and it has no other way to do it.
 
-- The API of GitHub does not accept post-quantum TLS (tested on 2026-12-30), and there is no other way to create a repository. What goes over it is short-lived tokens, names and public keys; never code, nor the private key of the app.
-- To try before building it: that an app can create a repository in a personal account and add a key to it.
+## After it
 
-**Done when** a requester creates a private repository, pushes a branch and reads it back, each write after an approval, and it has no other way to do it.
+- **0.8.0, the rest of the pull requests**: read them, their checks and their logs without asking; comment, review, edit and close with approval. Merging always asks a person.
+- **Create a repository** with one approval, also in a personal account, where the App has to act for its owner.
+- **Level 3**: the credentials in a private control repository, so that breaking into the servers is not enough.
+- **Automatic rules**: some agents push to some branches without asking each time, after you sign that rule once. Never `main`.
 
 ## 1. First version
 
@@ -109,11 +107,15 @@ Nedry keeps the credentials, so a requester has none of its own. [Design](docs/d
 
 **Done when** `git pull` of a private repository works without asking, a push only after Face ID, and the requester has no other way to push.
 
-- [ ] Reads that never ask, only from the repositories in the policy
-- [ ] `git-push`, with the commits on the page
-- [ ] Branches and tags, and a red warning for what rewrites or deletes
-- [ ] Create a repository, with approval
-- [ ] Keys created on demand from the phone, one for each requester
+- [x] Reads that never ask, only from the repositories in the policy
+- [ ] The first `git pull` of a real private repository, on a real host
+- [x] `git-push`, with the commits on the page
+- [x] New tags, and deleting a branch
+- [x] The first approved push to a real repository
+- [x] The keeper, the only part that can write
+- [x] Access to a repository, with one approval
+- [ ] Create a repository. In a personal account GitHub refuses it to an App that acts for itself (tried 2027-01-01, `403`): it needs one that acts for its owner
+- [x] Keys created on demand from the phone, one for each requester
 - [ ] `ssh` to machines without Nedry
 - [ ] The old credentials removed and revoked
 

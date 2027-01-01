@@ -232,7 +232,8 @@ fn a_change_that_cannot_be_written_whole_changes_nothing() {
     assert_eq!(w.answer(&id, &w.sign_policy(&id, &w.key)), 200);
     w.reaches(&id, "rejected");
     assert_eq!(files(&w), (POLICY.into(), REQUESTERS.into()));
-    assert!(w.log("host-a").contains("The old policy stays") && !w.dir.join("host-a/policy.next").exists());
+    w.logged("host-a", "The old policy stays");
+    assert!(!w.dir.join("host-a/policy.next").exists());
     let asked = w.ask("host-a", &["--", "true"]);
     w.approve(&asked.id);
     assert_eq!(asked.end().code, 0);

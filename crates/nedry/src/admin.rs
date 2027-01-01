@@ -153,6 +153,10 @@ fn line(change: &Change) -> String {
             format!("what {requester} asks as {user} waits {hours} h for an answer, instead of the usual minutes")
         }
         What::Account { requester, account } => format!("{requester} is the account {account}"),
+        What::Read { requester, repo } => format!("{requester} may read {repo} without asking"),
+        What::Push { requester, repo, branches, approver } => {
+            format!("{requester} may ask to push to {branches} of {repo}, and {approver} may approve it")
+        }
         What::Output { requester, user } => format!("{requester} gets the output of what it runs as {user}, through the hub"),
         What::Approver { requester, user, approver } => format!("{approver} may approve {requester} as {user}"),
     };

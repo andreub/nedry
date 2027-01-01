@@ -28,21 +28,30 @@ const MARK: &str = "\n  managed-by: nedry\n";
 const STUB: &str = "\
 ---
 name: nedry
-description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files.
+description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files. Use it also before any git clone, pull or push to GitHub, and to open a pull request or get access to a repository, because Nedry may have the only keys.
 metadata:
   managed-by: nedry
-  version: \"1\"
+  version: \"2\"
 ---
 
-Run `nedry skill show` and follow that guide before you ask for anything. It is the one for the installed version.
+Run `nedry skill show` and follow that guide before you ask for anything, or use GitHub. It is the one for the installed version.
 
 If the command does not exist, Nedry is not on this host: tell the person, and do not look for another way to get privileges.
 ";
+/// The part that is only for a host with the module of GitHub.
+const GITHUB: (&str, &str) = ("## GitHub\n", "## It waits for a person\n");
+const NO_GITHUB: &str = "## GitHub\n\nNedry has nothing to do with Git on this host: use it as you would without Nedry.\n\n";
 /// Longer than any skill that Nedry wrote, and short enough to read whatever is there.
 const MAX_SKILL_BYTES: u64 = 256 * 1024;
 
-pub fn guide() -> String {
+pub fn guide(github: bool) -> String {
     let mut text = GUIDE.to_owned();
+    if !github
+        && let Some((before, rest)) = text.split_once(GITHUB.0)
+        && let Some((_, after)) = rest.split_once(GITHUB.1)
+    {
+        text = format!("{before}{NO_GITHUB}{}{after}", GITHUB.1);
+    }
     for (name, value) in [
         ("{version}", env!("CARGO_PKG_VERSION").to_owned()),
         ("{minutes}", REQUEST_SECONDS.div_euclid(60).to_string()),
@@ -272,8 +281,9 @@ pub fn main(args: &[String]) -> i32 {
     };
     match order {
         "show" if rest.is_empty() => {
+            // If Nedry does not answer, the whole guide: with less, an agent could look for another way to push.
             // Not `println`, which panics if somebody closes the pipe.
-            let _ = std::io::stdout().write_all(guide().as_bytes());
+            let _ = std::io::stdout().write_all(guide(crate::status::github().unwrap_or(true)).as_bytes());
             0
         }
         "setup" | "status" | "remove" => match go(order, rest) {
@@ -301,7 +311,7 @@ mod tests {
 
     #[test]
     fn the_guide_is_complete_and_only_names_what_exists() {
-        let text = guide();
+        let text = guide(true);
         assert!(!text.contains('{') && !text.contains('}'), "something was not filled in");
         for code in [EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE] {
             assert!(text.contains(&format!("| {code} |")), "{code}");
@@ -309,18 +319,61 @@ mod tests {
         assert!(text.contains("Up to 5 minutes"));
         assert!(text.contains(crate::far::OUTPUT_STAYS), "what the program says and what the guide explains");
         for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|w| w.starts_with("--")) {
-            assert!(word.trim_matches('-').is_empty() || word == "--help" || crate::cli::USAGE.contains(word), "{word}");
+            // `--delete` goes to Git.
+            assert!(
+                word.trim_matches('-').is_empty()
+                    || ["--help", "--delete"].contains(&word)
+                    || crate::cli::USAGE.contains(word)
+                    || crate::access::USAGE.contains(word),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_the_module_the_guide_says_nothing_else_about_github() {
+        let (with, without) = (guide(true), guide(false));
+        assert!(with.contains("nedry push") && with.contains("nedry access"));
+        for word in ["nedry push", "nedry access", "nedry git", "pull request", "git@"] {
+            assert!(!without.contains(word), "{word}");
+        }
+        assert!(without.contains("nothing to do with Git on this host"));
+        // Nothing else is lost.
+        for part in ["## It waits for a person", "## How it ended", "| Exit code |"] {
+            assert!(without.contains(part) && with.contains(part), "{part}");
         }
     }
 
     #[test]
     fn every_example_of_the_guide_is_a_valid_request() {
-        let text = guide();
+        let text = guide(true);
         let examples: Vec<_> = text.lines().filter(|l| l.starts_with("nedry run")).collect();
         assert!(examples.len() >= 3);
         for line in examples {
             let words = shlex::split(line).unwrap();
             crate::cli::parse(words.get(2..).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_agent_learns_that_git_goes_through_nedry() {
+        // The description is all that an agent sees before it opens the guide.
+        let description = STUB.lines().find(|l| l.starts_with("description: ")).unwrap();
+        for word in ["clone", "pull", "push", "pull request", "GitHub", "root"] {
+            assert!(description.contains(word), "{word}");
+        }
+        // Two dots and a space would make it something else for a YAML parser.
+        let value = description.trim_start_matches("description: ");
+        assert!(value.len() < 1024 && !value.contains(": ") && !value.contains(" #"));
+        let text = guide(true);
+        for what in [
+            "nedry git setup",
+            "nedry push --reason",
+            "nedry access --reason",
+            "Nedry cannot create one",
+            "Never the main branch",
+        ] {
+            assert!(text.contains(what), "{what}");
         }
     }
 
@@ -333,7 +386,7 @@ mod tests {
             state(&dir)
         };
         assert_eq!(seen(STUB), State::Current);
-        assert_eq!(seen(&STUB.replace("\"1\"", "\"0\"")), State::Outdated);
+        assert_eq!(seen(&STUB.replace("\"2\"", "\"1\"")), State::Outdated);
         assert_eq!(seen("---\nname: nedry\n---\nmine\n"), State::Foreign);
         assert_eq!(seen("---\nname: nedry\n---\nThe other one says\n  managed-by: nedry\n"), State::Foreign);
         assert_eq!(seen(""), State::Foreign);

@@ -25,6 +25,31 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 - **No secrets** in the command, the reason or a script. All of it is shown and logged.
 - `nedry run --help` has every option, and `nedry whoami` says what you may ask for on this host.
 
+## GitHub
+
+First run `nedry whoami`. If it lists repositories, or you need one that it does not list, clone, pull and push go **through Nedry**, always. You need no key or token.
+
+| To | Do | Does it ask? |
+|---|---|---|
+| Start, once | `nedry git setup` | No |
+| See your repositories and branches | `nedry whoami` | No |
+| Clone, fetch or pull | `git clone git@github.com:owner/name.git`, and `git pull` as always | No |
+| Push a branch | `nedry push --reason "Fixes the login, as you asked" origin bot/login` | Yes, each time |
+| Push and open a pull request | `nedry push --reason "Fixes the login" --pr origin bot/login` | Yes, once for both |
+| Delete a branch of yours | `nedry push --reason "It is merged" origin --delete bot/login` | Yes |
+| Tag a commit that is on GitHub | `nedry push --reason "New version" origin v1.2.0` | Yes |
+| Use a repository that is not in your list | `nedry access --reason "To fix the login, as you asked" github:owner/name` | Yes, once |
+
+- **Addresses start with `git@github.com:`.** For a clone that has an `https://` one: `git remote set-url origin git@github.com:owner/name.git`.
+- **Never the main branch.** Work in a branch of yours, such as `bot/login`, and open a pull request. A person merges it.
+- **No other way to push**: not `gh`, a token, an SSH key or the API, even if you find one. If Nedry does not let you, or is not set up for GitHub here, tell the person.
+- **Not `nedry run` before `git`**: the files would belong to root.
+- **Push when the work is ready**, not after each commit: a person looks at the commits and the files each time. One branch or tag at a time.
+- **Pull requests**: the title is the subject of your last commit, and the text is the reason. The address comes back. Push again to the same branch to update it.
+- **A new repository**: Nedry cannot create one. Ask the person to create it at GitHub with a first commit, and to choose it in the page of the App; then ask for access.
+- **Ask for a repository only for the work that you were given**: one approval lets you read it from then on.
+- **If it fails**, read the message: Git ends with its own code. After "denied", **stop**, as below. After "fetch and try again", somebody else pushed: do that, and do not force yours over it.
+
 ## It waits for a person
 
 - Up to {minutes} minutes, or the hours that the policy gives to that rule (`nedry whoami` says them). Give the call a longer time limit than that, or run it in the background.

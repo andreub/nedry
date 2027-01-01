@@ -3,7 +3,7 @@ import { T } from './texts.js';
 import { choice } from './confirm.js';
 import { hostList, passkeyList } from './passkey.js';
 import { unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
+import { bar, card, command, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
 /** When this browser removes a notification that is closed. Safari on a phone ignores it in the first 30 seconds, and on a Mac
  * it always stays on the screen. An iPad says that it is a Mac, but one with a touch screen. */
@@ -88,9 +88,18 @@ async function notifications(key) {
   return [card('row', el('span', {}, T.pushOnThis), toggle), small(T.pushPrivate), test, say];
 }
 
+/** Only when the hub has the module of GitHub on. */
+function gitCard({ level, app, hosts, error }) {
+  const state = error ? [el('p', { class: 'status bad' }, `${T.gitError} `, ...safe(error))]
+    : [el('p', {}, app ? T.gitHas : T.gitNone), el('p', {}, el('a', { class: 'more', href: '/github' }, app ? T.gitSee : T.gitStart)),
+      ...(hosts.length ? [el('p', {}, `${T.gitHosts} `, ...safe(hosts.join(', ')))] : [el('p', {}, T.gitNoHosts), command(['sudo', 'nedry', 'keeper', 'trust'])])];
+  return card('', ...state, small(T.gitLevel[level]));
+}
+
 export async function settingsPage(app, data) {
   document.title = `Nedry: ${T.settings}`;
-  const lists = () => [hostList(data.hosts, data.passkeys, again, data.version), passkeyList(data.passkeys, data.removals, data.hosts, again)];
+  const lists = () => [hostList(data.hosts, data.passkeys, again, data.version), passkeyList(data.passkeys, data.removals, data.hosts, again),
+    ...(data.keeper ? [section(T.gitTitle, gitCard(data.keeper))] : [])];
   const draw = () => {
     const open = [...document.querySelectorAll('.host[open]')].map((h) => h.dataset.name);
     const fresh = lists();

@@ -10,6 +10,7 @@ const browser = await puppeteer.launch({
 });
 const page = await browser.newPage();
 const problems = [];
+let asked;
 page.on('pageerror', (e) => problems.push(String(e.message)));
 page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
 page.on('dialog', (d) => { problems.push('dialog'); d.dismiss(); });
@@ -72,6 +73,19 @@ const operations = {
     };
   }, after),
   has: async ({ at, text }) => { await page.waitForFunction((a, t) => document.querySelector(a)?.innerText.includes(t), { timeout: 5000 }, at, text); },
+  // GitHub, as much as the page that makes the App needs: it sends the person back with a code. What the page asked for.
+  app: async () => {
+    await page.setRequestInterception(true);
+    page.on('request', async (r) => {
+      const url = new URL(r.url());
+      if (url.href.startsWith('https://github.com/settings/apps/new?') && r.method() === 'POST') {
+        asked = JSON.parse(new URLSearchParams(r.postData() ?? await r.fetchPostData()).get('manifest'));
+        return r.respond({ status: 302, headers: { location: `${asked.redirect_url}?code=the-code&state=${url.searchParams.get('state')}` } });
+      }
+      return r.continue();
+    });
+  },
+  manifest: async () => asked,
   focus: async ({ at }) => { await page.focus(at); },
   focused: async () => page.evaluate(() => `${document.activeElement.dataset.filter ?? document.activeElement.getAttribute('href')} ${Math.round(scrollY)}`),
   gone: async ({ at }) => { await page.waitForFunction((a) => !document.querySelector(a), { timeout: 5000 }, at); },

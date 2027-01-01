@@ -4,6 +4,7 @@
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use common::*;
@@ -240,7 +241,7 @@ fn from_a_new_passkey_to_an_approved_command() {
     std::fs::write(w.home(BOT).join("deploy.sh"), "#!/bin/bash\nset -eu\necho \"Desplegando $1\"\n").unwrap();
     let asked = w.ask("host-a", &["--reason", "Publicar la corrección", "--", "bash", "deploy.sh", "web app"]);
     let page = b.open(&format!("/r/{}", asked.id));
-    assert!(page["bytes"].as_u64().unwrap() < 110_000, "{page}");
+    assert!(page["bytes"].as_u64().unwrap() < 130_000, "{page}");
     assert_eq!(b.text("h1"), "Petición");
     let seen = b.text("main");
     for part in [
@@ -1331,4 +1332,286 @@ fn the_settings_show_the_version_of_each_host() {
     assert!(broken.contains("host-b") && broken.contains("Not compatible") && broken.contains("Nedry 9.0.0"), "{broken}");
     assert!(broken.contains("Update the hub"), "{broken}");
     b.shot("B-versions");
+}
+
+/// A hub that takes pushes. The keeper is not needed to show them.
+fn with_github() -> World {
+    let mut w = with_list();
+    w.stop_hub();
+    let file = w.dir.join("hub.yaml");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "keeper: {level: apart}\n").unwrap();
+    w.start_hub();
+    w
+}
+
+/// In the name of a host that has no systemd here: a request of a push for the page.
+fn show_push(w: &World, passkey: &str, branch: &str, change: impl FnOnce(&mut Value)) -> String {
+    let id = |n: &str| n.repeat(40);
+    let mut push = json!({
+        "v": 1, "id": nedry_core::random_id().unwrap(), "host": "host-b", "requester": { "uid": BOT, "name": "bot" },
+        "repo": "github:example/web", "branch": branch, "old": id("1"), "new": id("2"), "pack_sha256": "00", "pack_bytes": 900,
+        "look": {
+            "commits": [{ "id": id("2"), "author": "Bot", "subject": "Corrige el acceso" }, { "id": id("3"), "author": "Bot", "subject": "Añade una prueba" }],
+            "commits_total": 2,
+            "files": [{ "change": "M", "path": "src/login.js" }, { "change": "A", "path": "test/login.js" }, { "change": "D", "path": "old.js" }],
+            "files_total": 3, "advances": true, "older_missing": false, "workflows": false
+        },
+        "reason": "El acceso falla con espacios", "rule": "bot-push", "created_at": now(), "expires_at": now() + 200
+    });
+    change(&mut push);
+    let client = w.client(Some(w.token("host-b")));
+    let mut conn = client.connect(std::time::Duration::from_secs(5)).unwrap();
+    let credentials = [(nedry_core::CREDENTIALS_HEADER, passkey)];
+    let body = serde_json::to_vec(&push).unwrap();
+    let answer = client.send_with(&mut conn, "POST", "/api/v1/pushes", &credentials, &body, 1024).unwrap();
+    assert_eq!(answer.status, 200);
+    push["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "needs the browser image"]
+fn a_push_shows_its_commits_and_files() {
+    let mut w = with_github();
+    w.connected();
+    w.stop_host("host-b");
+    // What a host does all the time: without it there is nobody to give the answer to.
+    let client = w.client(Some(w.token("host-b")));
+    let (_, mut stream) =
+        client.open_stream(client.connect(std::time::Duration::from_secs(30)).unwrap(), "/api/v1/stream?started=true").unwrap();
+    let mut b = Browser::new(&w, "es-ES", true);
+
+    let token = w.token("host-b");
+    let end = |id: &str| {
+        w.deny(id);
+        let said =
+            w.call(Some(token.clone()), "POST", &format!("/api/v1/requests/{id}/result"), br#"{"state":"denied","exit":null}"#);
+        assert_eq!(said.0, 200);
+    };
+
+    let id = show_push(&w, &w.key.id, "bot/acceso", |_| {});
+    b.open("/");
+    let seen = b.text(".item.ask");
+    for part in ["Subir a GitHub", "bot@host-b", "example/web", "bot/acceso", "El acceso falla con espacios"] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    b.shot("g-list");
+    b.click(".item.ask");
+    b.phase("pending");
+    let seen = b.text("main");
+    for part in [
+        "Subir a GitHub",
+        "2 commits",
+        "Corrige el acceso",
+        "Añade una prueba",
+        "src/login.js",
+        "borrado",
+        "example/web",
+        "bot/acceso",
+    ] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    assert!(!seen.contains("github:") && !seen.contains("La rama es nueva"), "{seen}");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".warn, .hold" })), json!(0), "nothing special, so a tap is enough");
+    b.shot("g-push");
+    end(&id);
+    b.phase("denied");
+    assert!(b.text(".status").contains("No se ha subido nada"));
+
+    // What deserves a second look is red, and has to be held.
+    let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
+        p["look"]["advances"] = json!(false);
+        p["look"]["workflows"] = json!(true);
+        p["look"]["files_total"] = json!(1500);
+        p["look"]["commits"][0]["subject"] = json!("<img src=x onerror=alert(1)> a\u{202e}b");
+        p["reason"] = json!("");
+    });
+    b.open(&format!("/r/{id}"));
+    let warned = b.text(".warn");
+    for part in ["puede perderse parte de la rama", "workflows de GitHub", "demasiado grande", "caracteres invisibles"] {
+        assert!(warned.contains(part), "{part:?} is not in {warned}");
+    }
+    assert!(b.text(".commits").contains("<img src=x onerror=alert(1)> aU+202Eb"));
+    assert_eq!(b.act(json!({ "op": "elements", "at": "main img:not([alt])" })), json!(0));
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(1));
+    b.shot("g-warnings");
+    end(&id);
+    b.phase("denied");
+
+    let id = show_push(&w, &w.key.id, "bot/nueva", |p| {
+        p["old"] = Value::Null;
+        p["look"]["advances"] = json!(false);
+    });
+    b.open(&format!("/r/{id}"));
+    assert!(b.text(".target").contains("La rama es nueva") && b.text(".warn").contains("No parte de la rama principal"));
+    end(&id);
+    b.phase("denied");
+    // A branch that goes away, and a tag: with a branch at that commit, and without one.
+    let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
+        p["new"] = Value::Null;
+        p["look"]["advances"] = json!(false);
+        p["look"]["files"] = json!([]);
+        p["look"]["files_total"] = json!(0);
+        p["look"]["commits_total"] = json!(1);
+        p["look"]["commits"].as_array_mut().unwrap().truncate(1);
+    });
+    b.open("/");
+    assert!(b.text(".item.ask").contains("Borrar una rama en GitHub"));
+    b.click(".item.ask");
+    b.phase("pending");
+    let seen = b.text("main");
+    for part in ["Borrar una rama en GitHub", "bot/acceso", "Su último commit", "La rama desaparece"] {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    assert!(!seen.contains("Archivos cambiados") && !seen.contains("No solo añade commits"), "{seen}");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(1));
+    b.shot("g-delete");
+    end(&id);
+    b.phase("denied");
+    assert!(b.text(".status").contains("La rama sigue ahí"));
+    for tip in [json!("main"), Value::Null] {
+        let id = show_push(&w, &w.key.id, "refs/tags/v1.2.0", |p| {
+            p["old"] = Value::Null;
+            p["look"]["commits_total"] = json!(1);
+            p["look"]["commits"].as_array_mut().unwrap().truncate(1);
+            p["look"]["message"] = json!("Primera <b>versión</b>");
+            if !tip.is_null() {
+                p["look"]["tip"] = tip.clone();
+            }
+        });
+        b.open(&format!("/r/{id}"));
+        b.phase("pending");
+        let seen = b.text("main");
+        for part in ["Etiqueta nueva en GitHub", "v1.2.0", "El commit de la etiqueta", "Primera <b>versión</b>"] {
+            assert!(seen.contains(part), "{part:?} is not in {seen}");
+        }
+        assert!(!seen.contains("refs/tags") && !seen.contains("La rama es nueva"), "{seen}");
+        assert_eq!(seen.contains("Es el último commit de main"), !tip.is_null(), "{seen}");
+        assert_eq!(seen.contains("No es el último commit de ninguna rama"), tip.is_null(), "{seen}");
+        assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(u8::from(tip.is_null())));
+        b.shot(if tip.is_null() { "g-tag-old" } else { "g-tag" });
+        end(&id);
+        b.phase("denied");
+    }
+    b.open("/");
+    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(6));
+    b.shot("g-history");
+
+    // The signature of the page, with the passkey of this browser, is the one that the host asks for.
+    enroll(&w, &mut b);
+    let asked = w.ask("host-a", &["--", "id"]);
+    let view: Value = serde_json::from_slice(&w.call(None, "GET", &format!("/api/v1/requests/{}", asked.id), b"").1).unwrap();
+    let known: Vec<_> = view["credentials"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+    w.deny(&asked.id);
+    asked.end();
+    let id = show_push(&w, &known.join(","), "bot/acceso", |_| {});
+    b.open(&format!("/r/{id}"));
+    b.click("button.go");
+    b.phase("answered");
+    let answer = loop {
+        let line = stream.read_line().unwrap();
+        if line.contains("es256") && line.contains(&id) {
+            break line;
+        }
+    };
+    let bytes = w.look(&id).1;
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    let client_data = nedry_core::unb64(answer.pointer("/assertion/client_data").unwrap().as_str().unwrap()).unwrap();
+    let challenge = serde_json::from_slice::<Value>(&client_data).unwrap()["challenge"].clone();
+    assert_eq!(challenge, json!(nedry_core::b64(&nedry_core::challenge(nedry_core::PUSH_CONTEXT, &bytes))));
+    b.no_problems();
+}
+
+/// The module of GitHub, from turning it on to a repository that the agent can use, with one approval on the usual page.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_module_of_github_from_the_phone() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    enroll(&w, &mut b);
+    b.open("/settings");
+    assert!(!b.text("main").contains("GitHub App"), "it is off, so nothing of it is there");
+
+    w.sign_policies("host-a");
+    let args = ["approver", "policy", "admin", "my-phone", "on", "--config"];
+    assert!(Command::new(binary("nedry")).args(args).arg(w.dir.join("host-a")).output().unwrap().status.success());
+    let git = w.dir.join("github");
+    std::fs::create_dir_all(git.join("example/web.git")).unwrap();
+    let api = nedry_testkey::github::Api::start(&w.dir.join("api"), &git, "localhost", 0);
+    w.module(&api, "port: 9", false);
+    b.open("/settings");
+    for part in ["Nivel 1", "podría escribir sin tu aprobación", "no conoce ningún servidor", "sudo nedry keeper trust"] {
+        assert!(b.text("main").contains(part), "{part:?} is not in {}", b.text("main"));
+    }
+    w.trust("host-a");
+    b.open("/settings");
+    b.act(json!({ "op": "has", "at": "main", "text": "Servidores en los que confía el keeper: host-a" }));
+    b.shot("G1-settings");
+
+    // The App: its key goes to the keeper, and the phone never sees it.
+    b.act(json!({ "op": "app" }));
+    b.click("a[href='/github']");
+    b.phase("make");
+    b.shot("G2-app");
+    b.click("button.go");
+    b.phase("ready");
+    b.shot("G3-ready");
+    let asked = b.act(json!({ "op": "manifest" }));
+    let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read" });
+    assert_eq!((&asked["default_permissions"], &asked["public"]), (&wanted, &json!(false)));
+    let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
+    assert_eq!(to, "https://github.com/apps/nedry-x/installations/new");
+    // What comes back without having started here is not used.
+    b.open("/github?code=the-code&state=other");
+    b.phase("there");
+    // Whoever left before choosing the repositories can go on.
+    let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));
+    assert_eq!(to, "https://github.com/apps/nedry-x/installations/new");
+    assert_eq!(api.seen.lock().unwrap().len(), 1);
+
+    let ask = || {
+        Command::new(binary("nedry"))
+            .args(["access", "--reason", "Para arreglar el título", "github:example/web"])
+            .env("NEDRY_SOCKET", w.socket("host-a", "bot"))
+            .uid(BOT)
+            .gid(BOT)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let open = |b: &mut Browser| {
+        b.open("/");
+        b.act(json!({ "op": "waiting", "is": 1 }));
+        let seen = b.text(".item.ask");
+        for part in ["Acceso a un repositorio", "example/web", "bot@host-a", "arreglar el título"] {
+            assert!(seen.contains(part), "{part:?} is not in {seen}");
+        }
+        b.click(".item.ask");
+        b.phase("pending");
+    };
+    let asked = ask();
+    open(&mut b);
+    let seen = b.text("main");
+    for part in
+        ["example/web", "bot@host-a", "arreglar el título", "bot/*", "Nunca podrá subir a la rama principal", "solo podrán leer"]
+    {
+        assert!(seen.contains(part), "{part:?} is not in {seen}");
+    }
+    b.shot("G4-access");
+    b.click("button.no");
+    b.phase("denied");
+    assert_eq!(asked.wait_with_output().unwrap().status.code(), Some(120));
+    assert_eq!(api.seen.lock().unwrap().len(), 1, "GitHub heard nothing");
+
+    let asked = ask();
+    open(&mut b);
+    b.click("button.go");
+    b.phase("succeeded");
+    b.shot("G5-done");
+    let out = asked.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::read_to_string(w.dir.join("host-a/policy.yaml")).unwrap().contains("github:example/web"));
+    b.open("/");
+    assert!(b.text(".recent").contains("arreglar el título"));
+    b.no_problems();
 }

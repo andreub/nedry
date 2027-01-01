@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{PolicyChange, Request, code, policy_code};
+use nedry_core::{Access, PolicyChange, Push, Request, access_code, code, policy_code, push_code};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
@@ -35,6 +35,12 @@ pub struct Summary {
     created_at: u64,
     /// It is a new policy, and has no command.
     pub policy: bool,
+    /// It is a push, and has no command: the repository and the branch.
+    #[serde(default)]
+    pub push: Option<(String, String, bool)>,
+    /// It is access to a repository: which one.
+    #[serde(default)]
+    pub access: Option<String>,
     /// What the thing that it updates had when it was asked: the hub, or that host.
     pub host_version: Option<String>,
 }
@@ -72,6 +78,8 @@ impl Summary {
             expires_at: request.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: false,
+            push: None,
+            access: None,
             host_version: None,
         }
     }
@@ -88,6 +96,46 @@ impl Summary {
             expires_at: change.expires_at,
             created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             policy: true,
+            push: None,
+            access: None,
+            host_version: None,
+        }
+    }
+
+    pub fn of_push(push: &Push, bytes: &[u8]) -> Self {
+        Summary {
+            host: push.host.clone(),
+            requester: push.requester.label(),
+            run_as: String::new(),
+            code: push_code(bytes),
+            command: Vec::new(),
+            more_steps: 0,
+            reason: cut(&push.reason),
+            expires_at: push.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: false,
+            push: Some((cut(&push.repo.to_string()), cut(push.branch.as_str()), push.new.is_none())),
+            access: None,
+            host_version: None,
+        }
+    }
+}
+
+impl Summary {
+    pub fn of_access(access: &Access, bytes: &[u8]) -> Self {
+        Summary {
+            host: access.host.clone(),
+            requester: access.requester.label(),
+            run_as: String::new(),
+            code: access_code(bytes),
+            command: Vec::new(),
+            more_steps: 0,
+            reason: cut(&access.reason),
+            expires_at: access.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: false,
+            push: None,
+            access: Some(cut(&access.repo.to_string())),
             host_version: None,
         }
     }
@@ -127,6 +175,7 @@ pub enum Screen {
         device: Device,
         push_key: Option<String>,
         /// Of this hub.
+        keeper: Option<crate::github::Shown>,
         version: &'static str,
         hosts: Vec<hosts::Shown>,
         passkeys: Vec<passkeys::Shown>,
@@ -137,6 +186,8 @@ pub enum Screen {
     Passkey { passkeys: Vec<passkeys::Shown> },
     /// Where this person adds a host. The secret of its link never gets here.
     Pair { passkeys: Vec<passkeys::Shown> },
+    /// Where the owner makes the GitHub App of the keeper, or chooses its repositories if it is there.
+    Github { app: Option<String> },
     /// The policy of a host, and the ones that it had.
     Policy { host: String, signed: bool, differs: bool, folder: Option<nedry_core::FolderPolicy>, versions: serde_json::Value },
     /// The device is not in `viewers`, or nobody knows who it is.
@@ -200,10 +251,15 @@ pub async fn settings(State(hub): Shared, ConnectInfo(peer): ConnectInfo<Peer>) 
     match hub.viewer(peer).await {
         Ok(device) => {
             let push_key = hub.push.as_ref().map(|p| p.public_key().to_owned());
+            let keeper = match &hub.keeper {
+                Some(module) => Some(module.shown().await),
+                None => None,
+            };
             hub.page.render(Some(&Screen::Settings {
                 device,
                 push_key,
                 version: env!("CARGO_PKG_VERSION"),
+                keeper,
                 hosts: hub.known_hosts(),
                 passkeys: hub.passkeys.shown(),
                 removals: hub.removals.shown(),

@@ -67,6 +67,11 @@ pub fn main(order: &str, args: &[String]) -> i32 {
     i32::from(order == "status" && !trouble.is_empty())
 }
 
+/// Whether this host has the module of GitHub. Nothing if Nedry does not answer.
+pub fn github() -> Option<bool> {
+    ask(rustix::process::geteuid().is_root(), false).ok().map(|r| r.github)
+}
+
 fn ask(root: bool, hosts: bool) -> Result<Report, String> {
     let path = if root { std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| ROOT_SOCKET.into()) } else { cli::socket() };
     let mut stream = UnixStream::connect(&path).map_err(|e| match e.kind() {
@@ -154,7 +159,44 @@ fn whoami(r: &Report) -> String {
 }
 
 fn line(p: &Permission) -> String {
-    let what = if p.can == "updates" { "updates of Nedry" } else { "any command" };
-    let wait = p.wait_hours.map_or(String::new(), |h| format!(", and it waits up to {h} h for that"));
-    format!("{what} as {}, if {} approves it{wait}", p.run_as.join(" or "), p.approvers.join(" or "))
+    if p.can == "any" || p.can == "updates" {
+        let what = if p.can == "updates" { "updates of Nedry" } else { "any command" };
+        let wait = p.wait_hours.map_or(String::new(), |h| format!(", and it waits up to {h} h for that"));
+        return format!("{what} as {}, if {} approves it{wait}", p.run_as.join(" or "), p.approvers.join(" or "));
+    }
+    let repos: Vec<_> = p.repos.iter().map(ToString::to_string).collect();
+    match p.can.as_str() {
+        "git-read" => format!("read without asking: {}", repos.join(", ")),
+        "git-push" => {
+            let tags = p.tags.iter().map(|t| format!("new tags {t}"));
+            let where_to: Vec<_> = p.branches.iter().cloned().chain(tags).collect();
+            format!("push to {} of {}, if {} approves it", where_to.join(" or "), repos.join(" or "), p.approvers.join(" or "))
+        }
+        // Of a newer nedryd: never as something that is allowed without asking.
+        other => format!("{other}, which this version of the program does not know"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_permission_in_words() {
+        let p = |can: &str| Permission {
+            rule: "r".into(),
+            can: can.into(),
+            run_as: vec!["root".into()],
+            repos: vec!["github:a/b".parse().unwrap()],
+            branches: vec!["bot/*".into()],
+            tags: vec!["v*".into()],
+            approvers: vec!["admin".into()],
+            wait_hours: None,
+        };
+        assert_eq!(line(&p("any")), "any command as root, if admin approves it");
+        assert_eq!(line(&p("updates")), "updates of Nedry as root, if admin approves it");
+        assert_eq!(line(&p("git-read")), "read without asking: github:a/b");
+        assert_eq!(line(&p("git-push")), "push to bot/* or new tags v* of github:a/b, if admin approves it");
+        assert!(line(&p("new")).contains("does not know"));
+    }
 }

@@ -26,11 +26,22 @@ fn bad(e: impl std::fmt::Display) -> Error {
 pub type ClientTls = ClientConfig;
 
 pub fn client_config(ca_pem: &[u8]) -> Result<Arc<ClientConfig>> {
+    client_with(ca_pem, provider())
+}
+
+/// Only for the API of GitHub, which has no post-quantum key exchange. It is offered first, for the day that it has.
+pub fn github_config(ca_pem: &[u8]) -> Result<Arc<ClientConfig>> {
+    let mut p = aws_lc_rs::default_provider();
+    p.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768, aws_lc_rs::kx_group::X25519, aws_lc_rs::kx_group::SECP256R1];
+    client_with(ca_pem, Arc::new(p))
+}
+
+fn client_with(ca_pem: &[u8], provider: Arc<CryptoProvider>) -> Result<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     for cert in CertificateDer::pem_slice_iter(ca_pem) {
         roots.add(cert.map_err(bad)?).map_err(bad)?;
     }
-    let config = ClientConfig::builder_with_provider(provider())
+    let config = ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(bad)?
         .with_root_certificates(roots)
@@ -154,8 +165,38 @@ impl Client {
         message.extend_from_slice(body);
         conn.io.get_mut().write_all(&message)?;
         conn.io.get_mut().flush()?;
+        Self::answer(conn, max)
+    }
+
+    /// Posts `start` and then `size` bytes of `rest`, which is never whole in memory.
+    pub fn send_long(
+        &self,
+        conn: &mut Connection,
+        path: &str,
+        start: &[u8],
+        (rest, size): (impl Read, u64),
+        max: usize,
+    ) -> Result<Response> {
+        let length = usize::try_from(size).ok().and_then(|s| s.checked_add(start.len())).ok_or_else(|| bad("too long"))?;
+        let to = conn.io.get_mut();
+        to.write_all(self.head("POST", path, "1.1", "", length).as_bytes())?;
+        to.write_all(start)?;
+        // The other side may say no before it has everything, and its answer says more than this error.
+        let sent = std::io::copy(&mut rest.take(size), to).and_then(|n| to.flush().map(|()| n));
+        match (Self::answer(conn, max), sent) {
+            (Ok(answer), _) => Ok(answer),
+            (Err(_), Err(e)) => Err(e),
+            (Err(e), Ok(_)) => Err(e),
+        }
+    }
+
+    fn answer(conn: &mut Connection, max: usize) -> Result<Response> {
         let head = conn.read_head()?;
         let status = head.status;
+        if head.header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
+            let body = read_chunks(&mut conn.io, max)?;
+            return Ok(Response { status, head, body, complete: true });
+        }
         // 204 never has a body, so servers leave the length out.
         let Some(length) = (if status == 204 { Some(0) } else { head.length }) else {
             // Only the status is of use, and the connection is not.
@@ -230,6 +271,33 @@ impl Connection {
     }
 }
 
+/// A body in pieces, each one after its length in hexadecimal.
+fn read_chunks(io: &mut impl BufRead, max: usize) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let line = read_line(io, 1024)?;
+        let length = line.split(';').next().unwrap_or_default().trim();
+        let length = usize::from_str_radix(length, 16).map_err(bad)?;
+        if length > max.saturating_sub(body.len()) {
+            return Err(bad("answer too long"));
+        }
+        if length == 0 {
+            for _ in 0..MAX_HEAD_LINES {
+                if read_line(io, MAX_LINE)?.is_empty() {
+                    return Ok(body);
+                }
+            }
+            return Err(bad("too many headers"));
+        }
+        let mut piece = vec![0; length];
+        io.read_exact(&mut piece)?;
+        body.append(&mut piece);
+        if !read_line(io, 2)?.is_empty() {
+            return Err(bad("not HTTP"));
+        }
+    }
+}
+
 /// Reads one line of at most `max` bytes.
 pub fn read_line(io: &mut impl BufRead, max: usize) -> Result<String> {
     let mut line = Vec::new();
@@ -257,6 +325,19 @@ mod tests {
         {
             assert!(parse_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_body_in_pieces_is_whole_or_an_error() {
+        let read = |text: &str, max| read_chunks(&mut text.as_bytes(), max).map(|b| String::from_utf8(b).unwrap());
+        assert_eq!(read("3\r\nabc\r\nA;x=1\r\n0123456789\r\n0\r\n\r\n", 13).unwrap(), "abc0123456789");
+        assert_eq!(read("0\r\nX: y\r\n\r\n", 0).unwrap(), "");
+        for bad in
+            ["3\r\nabc\r\n", "3\r\nabcd\r\n0\r\n\r\n", "e\r\n", "-1\r\n", "\r\n", "FFFFFFFFFFFFFFFF\r\n", "FFFFFFFFFFFFFFFFF\r\n"]
+        {
+            assert!(read(bad, 100).is_err(), "{bad:?}");
+        }
+        assert!(read("3\r\nabc\r\n3\r\nabc\r\n0\r\n\r\n", 5).is_err());
     }
 
     #[test]

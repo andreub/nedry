@@ -7,7 +7,9 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nedry_core::{PendingPolicy, PendingRequest, PolicyChange, Request, Requester, unb64};
+use nedry_core::{
+    Access, PendingAccess, PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push, Request, Requester, unb64,
+};
 use nedry_policy::{Change, What};
 
 /// Folder of the pages. Without one, nothing is written.
@@ -74,6 +76,14 @@ impl View {
     /// The same for a new policy.
     pub fn show_policy(&self, pending: &PendingPolicy, code: &str) -> Shown {
         self.put(&pending.change().id, || policy_page(pending.change(), code))
+    }
+
+    pub fn show_push(&self, pending: &PendingPush, code: &str) -> Shown {
+        self.put(&pending.push().id, || push_page(pending.push(), code))
+    }
+
+    pub fn show_access(&self, pending: &PendingAccess, code: &str) -> Shown {
+        self.put(&pending.access().id, || access_page(pending.access(), code))
     }
 
     fn put(&self, id: &str, page: impl FnOnce() -> String) -> Shown {
@@ -157,6 +167,83 @@ fn policy_page(p: &PolicyChange, code: &str) -> String {
     html
 }
 
+fn access_page(a: &Access, code: &str) -> String {
+    let mut html = start(&a.host);
+    row(&mut html, "Host / Host", &text(&a.host, ""));
+    row(&mut html, "Code / Código", &text(code, ""));
+    row(&mut html, "Requester / Solicitante", &who(&a.requester));
+    row(&mut html, "Repository / Repositorio", &format!("<b>{}</b>", text(&a.repo.to_string(), "")));
+    row(&mut html, "May read it / Puede leerlo", "always / siempre");
+    row(
+        &mut html,
+        "Changes its settings / Cambia sus ajustes",
+        "workflows only read by default; if it is public, its main branch only takes pull requests / \
+             los workflows solo leen por defecto; si es público, su rama principal solo admite pull requests",
+    );
+    row(&mut html, "May ask to push to / Puede pedir subir a", &text(&a.branches.join(", "), ""));
+    row(
+        &mut html,
+        "Key that reads / Clave que lee",
+        &format!("<code>{}</code> {}", text(&a.read_key, ""), text(&a.key_title, "")),
+    );
+    row(&mut html, "Reason / Motivo", &text(&a.reason, ""));
+    row(&mut html, "Expires / Caduca", &utc(a.expires_at));
+    html.push_str("</dl>\n</body>\n</html>\n");
+    html
+}
+
+/// The page of a push. What it brings is what this host saw in the pack.
+fn push_page(p: &Push, code: &str) -> String {
+    let (yes, no) = ("<b>yes / sí</b>", "no / no");
+    let mut html = start(&p.host);
+    row(&mut html, "Host / Host", &text(&p.host, ""));
+    row(&mut html, "Code / Código", &text(code, ""));
+    row(&mut html, "Requester / Solicitante", &who(&p.requester));
+    row(&mut html, "Pushes to / Sube a", &format!("{} <b>{}</b>", text(&p.repo.to_string(), ""), text(p.branch.as_str(), "")));
+    let first = if p.branch.tag().is_some() { "new tag / etiqueta nueva" } else { "new branch / rama nueva" };
+    let old = p.old.as_ref().map_or(first, |c| c.as_str());
+    row(
+        &mut html,
+        "From, to / De, a",
+        &format!("<code>{old}<br>{}</code>", p.new.as_ref().map_or("it is deleted / se borra", |c| c.as_str())),
+    );
+    if p.branch.tag().is_some() {
+        let tip = p.look.tip.as_ref().map_or("no branch / ninguna rama", |b| b.as_str());
+        row(&mut html, "Last commit of / Último commit de", &text(tip, ""));
+        row(&mut html, "Text of the tag / Texto de la etiqueta", &text(p.look.message.as_deref().unwrap_or_default(), ""));
+    }
+    row(&mut html, "Only adds commits / Solo añade commits", if p.look.advances { yes } else { no });
+    row(&mut html, "Changes workflows / Cambia workflows", if p.look.workflows { yes } else { no });
+    if p.pull_request {
+        row(&mut html, "Then / Después", "it opens a pull request to the main branch / abre un pull request a la rama principal");
+    }
+    if p.look.older_missing {
+        row(&mut html, "Note / Nota", "older commits are not in the list / faltan commits anteriores en la lista");
+    }
+    let list = |lines: Vec<String>, total: usize| {
+        let hidden = total.saturating_sub(lines.len());
+        let more = if hidden > 0 { format!("<p><b>+{hidden}</b></p>") } else { String::new() };
+        format!("<ol>{}</ol>{more}", lines.concat())
+    };
+    let commits = p.look.commits.iter().map(|c| {
+        let id: String = c.id.as_str().chars().take(12).collect();
+        format!("<li>{}<br><span class=\"small\">{id} {}</span></li>", text(&c.subject, ""), text(&c.author, ""))
+    });
+    row(&mut html, "Commits / Commits", &list(commits.collect(), p.look.commits_total));
+    let files = p.look.files.iter().map(|f| format!("<li><code>{} {}</code></li>", f.change, text(&f.path, "")));
+    row(&mut html, "Files / Ficheros", &list(files.collect(), p.look.files_total));
+    row(
+        &mut html,
+        "Pack / Pack",
+        &format!("{} bytes <span class=\"small\">sha256 {}</span>", p.pack_bytes, text(&p.pack_sha256, "")),
+    );
+    row(&mut html, "Reason / Motivo", &text(&p.reason, ""));
+    row(&mut html, "Rule / Regla", &text(&p.rule, ""));
+    row(&mut html, "Expires / Caduca", &utc(p.expires_at));
+    html.push_str("</dl>\n</body>\n</html>\n");
+    html
+}
+
 fn what(what: &What) -> String {
     let b = |value: &str| format!("<b>{}</b>", text(value, ""));
     match what {
@@ -173,6 +260,16 @@ fn what(what: &What) -> String {
         }
         What::Account { requester, account } => {
             format!("{}: used by the account / lo usa la cuenta {}", b(requester), b(account))
+        }
+        What::Push { requester, repo, branches, approver } => format!(
+            "{}: ask to push to / pedir hacer push a {} ({}). {} approves / aprueba",
+            b(requester),
+            b(branches),
+            b(repo),
+            b(approver)
+        ),
+        What::Read { requester, repo } => {
+            format!("{}: read without asking / leer sin preguntar {}", b(requester), b(repo))
         }
         What::Output { requester, user } => {
             let get = "get, through the hub, the output of / recibir, a través del hub, la salida de lo que ejecuta como";

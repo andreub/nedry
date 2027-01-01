@@ -3,7 +3,8 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -154,6 +155,19 @@ fn the_service_works_with_its_sandbox() {
     sh("systemctl restart nedryd");
     drop(asked);
     wait_for("the command ends", || sh("cat /root/nedry-probe").starts_with("end"));
+    // Reading a repository also starts from inside those limits. Nobody listens there, and SSH itself says so.
+    sh(
+        "id nedry-ext || useradd --system nedry-ext; printf '  - id: read\\n    who: bot\\n    can: git-read\\n    repos: [\"github:example/web\"]\\n    approval: never\\n' >> /etc/nedry/policy.yaml",
+    );
+    sh(
+        "echo 'github: {host: 127.0.0.1, port: 1, host_key: ssh-ed25519 AAAA}' >> /etc/nedry/nedryd.yaml; systemctl restart nedryd",
+    );
+    assert!(sh("/usr/local/bin/nedry key add bot github:example/web").contains("nedry/host-a/bot/read"));
+    let mut read = Command::new("/usr/local/bin/nedry");
+    read.args(["git-ssh", "git@github.com", "git-upload-pack 'example/web.git'"]).uid(BOT).gid(BOT);
+    let out = read.env("NEDRY_SOCKET", "/run/nedry/r/bot.sock").stdin(Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Connection refused"), "{out:?}");
+
     println!(
         "{}",
         sh("systemd-analyze security --no-pager nedryd nedry-notify | grep -i 'overall'; systemctl show -p MemoryPeak nedryd")

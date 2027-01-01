@@ -42,6 +42,30 @@ pub struct Config {
     /// Where the files of the policy come from, such as a checkout of a repository. It is only compared, never applied.
     #[serde(default)]
     pub policy_folder: Option<PolicyFolder>,
+    /// The module of GitHub. Without it this host does nothing with repositories. `github: {}` turns it on.
+    #[serde(default)]
+    pub github: Option<GitHub>,
+}
+
+/// Where the repositories are read from.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GitHub {
+    pub host: String,
+    pub port: u16,
+    /// Its public key. A server with another one gets no connection.
+    pub host_key: String,
+}
+
+impl Default for GitHub {
+    fn default() -> Self {
+        GitHub {
+            host: "github.com".into(),
+            port: 22,
+            // From https://api.github.com/meta, 2026-12-29.
+            host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +92,11 @@ pub enum PolicySource {
 }
 
 impl Config {
+    /// The module of GitHub, if this host has it on.
+    pub fn github(&self) -> Result<&GitHub, String> {
+        self.github.as_ref().ok_or_else(|| "this host does not have the GitHub module on: add `github: {}` to nedryd.yaml".into())
+    }
+
     /// Where the second view of this host is, if it takes policies from the phone. That page is what a hub that lies cannot
     /// change, so without it there are no signed policies.
     pub fn signed_view(&self) -> Result<Option<&str>, String> {
@@ -133,6 +162,16 @@ pub fn hub_client(config: &Config, dir: &Path) -> Result<nedry_http::Client, Str
         token: Some(token(dir)?),
         says: Some((nedry_core::PROTOCOL_HEADER, nedry_core::Speaks::this().to_string())),
     })
+}
+
+/// A file that only root reads, made the first time.
+pub fn secret(dir: &Path, name: &str, make: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    let _lock = lock_keys(dir)?;
+    let path = dir.join(name);
+    if !path.exists() {
+        replace(&path, &make()?)?;
+    }
+    read_private(&path)
 }
 
 /// The first time, it creates it. It is never shown: the admin compares a code made from its hash.

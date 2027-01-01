@@ -18,6 +18,8 @@ const name = (text) => el('strong', {}, ...safe(text));
 /** One difference in words. One that this page does not know is shown as it came. */
 function change({ gain, serious, what }) {
   const say = { requester: () => [name(what.name), ` ${T.hasRules}`], 'run-as': () => [name(what.requester), ` ${T.runsAs} `, name(what.user)],
+    read: () => [name(what.requester), ` ${T.reads} `, name(what.repo)],
+    push: () => [name(what.requester), ` ${T.pushes} `, name(what.branches), ` ${T.pushIn} `, name(what.repo), `. ${T.pushBy} `, name(what.approver)],
     account: () => [name(what.requester), ` ${T.isAccount} `, name(what.account)],
     updates: () => [name(what.requester), ` ${T.asksUpdates}`],
     waits: () => [name(what.requester), ` ${T.asksAs} `, name(what.user), ` ${T.andWaits(what.hours)}`],

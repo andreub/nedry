@@ -49,7 +49,7 @@ fn known_services() -> Vec<String> {
 fn nobody() -> String {
     "mailto:nobody@example.com".into()
 }
-fn system_ca() -> String {
+pub fn system_ca() -> String {
     "/etc/ssl/certs/ca-certificates.crt".into()
 }
 

@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 list=$(mktemp)
-cargo tree --locked --prefix none -e normal --target "$1" -p nedry -p nedry-hub -p nedry-notify --format '{p}|{l}' > "$list"
+cargo tree --locked --prefix none -e normal --target "$1" -p nedry -p nedry-hub -p nedry-keeper -p nedry-notify --format '{p}|{l}' > "$list"
 echo "Nedry is AGPL-3.0-or-later (see LICENSE). Its programs contain these libraries, each under its own licence."
 sed 's/ (\*)$//' "$list" | sort -u | while IFS='|' read -r package license; do
   case "$package" in ''|*'(/'*) continue ;; esac # Nedry itself

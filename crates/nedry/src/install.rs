@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use nedry_core::valid_name;
 
+use crate::runner::EXTERNAL_USER;
 use crate::{approver, config};
 
 pub const USAGE: &str = "\
@@ -301,8 +302,10 @@ fn install(options: &Options) -> Done {
         return Ok(());
     }
 
-    if with_notify && !works("id", &[NOTIFY_USER]) {
-        add_user(NOTIFY_USER)?;
+    for (user, needed) in [(NOTIFY_USER, with_notify), (EXTERNAL_USER, true)] {
+        if needed && !works("id", &[user]) {
+            add_user(user)?;
+        }
     }
     if new_user {
         add_user(UPDATES_USER)?;
@@ -478,6 +481,7 @@ fn verify() -> Done {
         Ok(()) => all.check(true, "the hub knows this host, with post-quantum encryption"),
         Err(e) => all.check(false, &e),
     }
+    github(dir, &mut all);
     let keys = config::key_file(dir).map_or(0, |k| k.values().map(Vec::len).sum::<usize>());
     let name = config::policy(dir).ok().and_then(|p| p.approvers().first().map(|a| (*a).to_owned())).unwrap_or("NAME".into());
     let missing = format!("no passkey yet: sudo nedry approver add {name}");
@@ -485,6 +489,37 @@ fn verify() -> Done {
     match all.0 {
         0 => Ok(()),
         n => Err(format!("{n} checks failed")),
+    }
+}
+
+/// The module of GitHub: that it works if it is on, and that nothing of it is left if it is off.
+fn github(dir: &Path, all: &mut Checks) {
+    let Ok(config) = config::load(dir) else { return };
+    if config.github.is_some() {
+        let ready = config::hub_client(&config, dir).and_then(|client| {
+            let mut conn = client.connect(Duration::from_secs(5)).map_err(|e| format!("the hub does not answer: {e}"))?;
+            let answer = client
+                .send(&mut conn, "GET", "/api/v1/keeper", b"", nedry_core::MAX_MESSAGE_BYTES)
+                .map_err(|e| format!("the hub does not answer: {e}"))?;
+            crate::hub::keeper_says(answer.status, &answer.body)
+        });
+        match ready {
+            Ok(_) => all.check(true, "GitHub: the keeper takes the orders of this host"),
+            Err(e) => all.check(false, &format!("GitHub: {e}")),
+        }
+        return;
+    }
+    if config::policy(dir).is_ok_and(|p| p.uses_github()) {
+        all.check(
+            false,
+            "the policy has rules for GitHub and its module is off: add `github: {}` to nedryd.yaml, or take them out",
+        );
+    }
+    if crate::keys::any(&dir.join("keys")) {
+        all.check(
+            false,
+            "the module of GitHub is off and its keys are still in /etc/nedry/keys: delete them, here and at GitHub",
+        );
     }
 }
 
@@ -517,7 +552,7 @@ fn uninstall(yes: bool) -> Done {
         gone(std::fs::remove_dir_all(path), path)?;
     }
     run("systemctl", &["daemon-reload"])?;
-    for user in [NOTIFY_USER, UPDATES_USER] {
+    for user in [NOTIFY_USER, EXTERNAL_USER, UPDATES_USER] {
         if works("id", &[user]) {
             run("userdel", &[user])?;
         }

@@ -37,7 +37,7 @@ pub fn text(language: Language, event: &Event, now: u64) -> String {
             Pending => ("🔐", "asks for permission."),
             Running => ("▶️", "approved, it is running."),
             Done => ("✅", "done."),
-            Failed => ("❌", "it ran and failed."),
+            Failed => ("❌", "it ended with an error."),
             Denied => ("🚫", "denied or cancelled. Nothing ran."),
             Expired => ("⌛️", "expired. Nothing ran."),
             Rejected => ("⚠️", "an approval arrived that is not valid. Nothing ran. If you did not expect it, check the hub."),
@@ -47,7 +47,7 @@ pub fn text(language: Language, event: &Event, now: u64) -> String {
             Pending => ("🔐", "pide permiso."),
             Running => ("▶️", "aprobada, se está ejecutando."),
             Done => ("✅", "hecho."),
-            Failed => ("❌", "se ejecutó y falló."),
+            Failed => ("❌", "ha terminado con un error."),
             Denied => ("🚫", "rechazada o cancelada. No se ha ejecutado nada."),
             Expired => ("⌛️", "caducada. No se ha ejecutado nada."),
             Rejected => {

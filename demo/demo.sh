@@ -1,6 +1,7 @@
 #!/bin/sh
 # Demo of Nedry with your own phone. Everything runs in containers on this machine, and `down` removes them.
 #   demo/demo.sh tour           start, add your passkey and approve a first command, step by step
+#   demo/demo.sh tour 0.7       what is new in 0.7: agents use GitHub, and each push waits for you
 #   demo/demo.sh tour 0.6       what is new in 0.6: Nedry asks for its own updates
 #   demo/demo.sh tour 0.5       what is new in 0.5: the new pages, and a history that stays
 #   demo/demo.sh tour 0.4       what is new in 0.4: ask on one host for another, updates that go back
@@ -39,7 +40,7 @@ run_host() {
     test -s policy.yaml || printf "version: 1\nrequesters:\n  bot:\n    user: bot\nrules:\n  - id: bot-any\n    who: bot\n    can: any\n    run_as: [root, www-data]\n    approval: required\n    approvers: [admin]\n" > policy.yaml
     test -s approvers.yaml || echo "{}" > approvers.yaml
     # A demo made before 0.4 has its requesters in a file of their own: now there is only one.
-    if [ -s requesters.yaml ] && ! grep -q "^requesters:" policy.yaml; then
+    if [ -s requesters.yaml ] && ! grep -q "^requesters:" policy.yaml && grep -qx "version: 1" policy.yaml && grep -qx "rules:" policy.yaml && ! grep -qE "^(---|[.][.][.]|%)" requesters.yaml; then
       { grep "^version:" policy.yaml; echo "requesters:"; sed "s/^/  /" requesters.yaml; echo; grep -vE "^(version:|---)" policy.yaml; } > policy.new
       mv policy.new policy.yaml; rm requesters.yaml
     fi
@@ -59,6 +60,18 @@ ready() {
   tries=0
   until docker logs "nedry-demo-$1" 2>&1 | grep -q ready; do
     tries=$((tries + 1)); [ $tries -lt 20 ] || { docker logs "nedry-demo-$1"; exit 1; }
+    sleep 0.5
+  done
+}
+
+# With more options of docker, if something else has to be in it.
+run_hub() {
+  docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --memory 64m -v nedry-demo-config:/config:ro \
+    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/config/hub.yaml "$@" nedry-demo nedry-hub >/dev/null
+  tries=0
+  until docker logs nedry-demo-hub 2>&1 | grep -q ready; do
+    tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
     sleep 0.5
   done
 }
@@ -97,14 +110,7 @@ start() {
   }')
   printf 'listen: 0.0.0.0:443\ncertificate: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\ndata: /data\nidentity: {provider: tailscale, socket: /var/run/tailscale/tailscaled.sock}\nviewers: [%s]\npush: {}\n' "$viewers" |
     docker run --rm -i -v nedry-demo-config:/config -v nedry-demo-data:/data nedry-demo sh -c 'cat > /config/hub.yaml && chmod 444 /config/hub.yaml && chown 65532 /data'
-  docker run -d --name nedry-demo-hub --network container:nedry-demo-ts --user 65532 --read-only --cap-drop ALL \
-    --security-opt no-new-privileges --memory 64m -v nedry-demo-config:/config:ro \
-    -v nedry-demo-data:/data -v nedry-demo-sock:/var/run/tailscale:ro -e NEDRY_HUB_CONFIG=/config/hub.yaml nedry-demo nedry-hub >/dev/null
-  tries=0
-  until docker logs nedry-demo-hub 2>&1 | grep -q ready; do
-    tries=$((tries + 1)); [ $tries -lt 240 ] || { docker logs nedry-demo-hub; exit 1; }
-    sleep 0.5
-  done
+  run_hub
   # The page that each host writes for itself, on another port. Nobody can list the folder.
   docker run -d --name nedry-demo-view --network container:nedry-demo-ts --user 65534 --read-only --cap-drop ALL \
     --security-opt no-new-privileges --memory 32m -v nedry-demo-view:/view:ro nedry-demo busybox httpd -f -p 127.0.0.1:8081 -h /view >/dev/null
@@ -181,7 +187,7 @@ telegram() {
 case "${1:-}" in
   tour)
     # shellcheck disable=SC1090
-    case "${2:-}" in 0.3 | 0.4 | 0.5 | 0.6) . "demo/tour-$2.sh"; exit ;; esac
+    case "${2:-}" in 0.3 | 0.4 | 0.5 | 0.6 | 0.7) . "demo/tour-$2.sh"; exit ;; esac
     start
     say "3/4  Your passkey"
     if [ -n "$(docker exec nedry-demo-host-a nedry approver list)" ]; then
@@ -196,7 +202,7 @@ case "${1:-}" in
     say "Your list of requests: https://$name"
     echo "For notifications: turn them on in the settings of that page. On an iPhone, first Share, Add to Home Screen, and open it from the icon."
     say "Try more, for example:"
-    echo "  demo/demo.sh tour 0.6"
+    echo "  demo/demo.sh tour 0.7"
     echo "  demo/demo.sh ask host-b --reason 'Refresh the package list' -- apt-get update"
     echo "  demo/demo.sh down" ;;
   up) start; say "Ready: https://$name" ;;
@@ -206,12 +212,12 @@ case "${1:-}" in
   down)
     docker exec nedry-demo-ts tailscale --socket=/var/run/tailscale/tailscaled.sock logout 2>/dev/null || true
     docker ps -aq --filter name=^nedry-demo- | xargs docker rm -f >/dev/null 2>&1 || true
-    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data nedry-demo-view >/dev/null 2>&1 || true
+    docker volume rm nedry-demo-state nedry-demo-config nedry-demo-sock nedry-demo-data nedry-demo-view nedry-demo-keeper nedry-demo-keeper-sock >/dev/null 2>&1 || true
     docker network rm nedry-demo >/dev/null 2>&1 || true
     docker image rm nedry-demo nedry-demo-git >/dev/null 2>&1 || true
     echo "Removed from this machine. Two things are left for you:"
     echo "  1. Delete the node nedry-demo in https://login.tailscale.com/admin/machines"
     echo "     It is signed out and cannot connect, but it stays in the list and keeps the name."
     echo "  2. Delete the passkey for nedry-demo from your phone." ;;
-  *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

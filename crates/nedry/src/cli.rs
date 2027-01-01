@@ -134,7 +134,7 @@ fn attach_script(step: &mut Step, files: &mut Vec<AskFile>) -> Result<(), String
 
 /// Ends this program, which cancels the request, if the other side of its output goes away while it waits. Without a
 /// terminal, a cut `ssh` or `docker exec` sends no signal, and somebody could approve what nobody waits for.
-fn leave_with_the_output(waiting: Arc<AtomicBool>) {
+pub fn leave_with_the_output(waiting: Arc<AtomicBool>) {
     use rustix::event::{PollFd, PollFlags, poll};
     std::thread::spawn(move || {
         let out = std::io::stdout();
@@ -157,7 +157,7 @@ pub fn no_service(e: &std::io::Error) -> String {
     }
 }
 
-fn talk(ask: &Ask, socket: &str, progress: bool) -> std::io::Result<i32> {
+pub fn talk(ask: &impl serde::Serialize, socket: &str, progress: bool) -> std::io::Result<i32> {
     let mut stream = UnixStream::connect(socket).map_err(|e| std::io::Error::other(no_service(&e)))?;
     let mut line = serde_json::to_vec(ask)?;
     line.push(b'\n');
@@ -177,8 +177,7 @@ fn talk(ask: &Ask, socket: &str, progress: bool) -> std::io::Result<i32> {
                 eprintln!("nedry: no notification through {channel}, use the link");
             }
             CliEvent::Started if progress => eprintln!("nedry: approved"),
-            CliEvent::Started => {}
-            CliEvent::Report { .. } => {}
+            CliEvent::Ready | CliEvent::Started | CliEvent::Report { .. } => {}
             CliEvent::Output { err, data } => {
                 let bytes = unb64(&data).unwrap_or_default();
                 if err {

@@ -64,7 +64,7 @@ fn a_failure_and_a_false_approval_send_a_new_message() {
     telegram.wait(1);
     w.approve(&asked.id);
     asked.end();
-    assert!(news(1).concat().contains("falló"));
+    assert!(news(1).concat().contains("ha terminado con un error"));
 
     let from = telegram.calls.lock().unwrap().len();
     let asked = w.ask("host-a", &["--", "true"]);

@@ -56,8 +56,10 @@ fn the_other_host_runs_it_and_the_result_comes_back() {
     let end = asked.end();
     assert_eq!((end.code, end.stdout.as_str(), end.stderr.as_str()), (7, "from there\n/\n", "oops\n"));
     w.reaches(&id, "failed");
-    assert!(w.log("host-b").contains("bot@host-a") && w.log("host-b").contains("\"audit\":\"run\""));
-    assert!(w.log("host-a").contains("\"audit\":\"asked\"") && !w.log("host-a").contains("\"audit\":\"run\""));
+    w.logged("host-b", "bot@host-a");
+    w.logged("host-b", "\"audit\":\"run\"");
+    w.logged("host-a", "\"audit\":\"asked\"");
+    assert!(!w.log("host-a").contains("\"audit\":\"run\""));
 }
 
 /// More than one line of the stream can carry.

@@ -298,6 +298,39 @@
   </div>
 </section>
 
+<section class="block wrap" id="git" aria-labelledby="h-git">
+  <aside>
+    <h2 id="h-git">git, without keys</h2>
+    <p>An optional module, off until you turn it on. Agents work with your GitHub repositories, and have nothing that can write to them.</p>
+    <p>Nedry never writes to <code>main</code>: that changes only through a pull request that you merge.</p>
+  </aside>
+  <div class="main">
+    <pre class="policy" tabindex="0"><code><span class="k"># once: access to a repository. You approve it</span>
+nedry access --reason "To fix the login" github:example/web
+<span class="k"># reading does not ask</span>
+git clone git@github.com:example/web.git
+<span class="k"># a push waits for you, and can open the pull request</span>
+nedry push --reason "Fixes the login" --pr origin bot/login
+<span class="k"># not even with your approval</span>
+nedry push --reason "Quick fix" origin main</code></pre>
+    <h3 class="subhead">where the credentials are</h3>
+    <p>One small program, the keeper, can write to GitHub. It needs the signature of the host and the one of your passkey. You choose where it runs:</p>
+    <div class="table-wrap" tabindex="0">
+      <table>
+        <caption class="sr-only">where the credentials are</caption>
+        <thead>
+          <tr><th scope="col">part</th><th scope="col">inside the hub</th><th scope="col">on its own (recommended)</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">who could write without you</th><td data-label="inside the hub">Whoever breaks into the hub, or is root on its machine.</td><td data-label="on its own (recommended)">Only whoever is root on that machine.</td></tr>
+          <tr><th scope="row">what you run</th><td data-label="inside the hub">Nothing more.</td><td data-label="on its own (recommended)">One more container, without ports.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><a href="https://github.com/andreub/nedry#git-and-github-optional">How to set it up</a></p>
+  </div>
+</section>
+
 <section class="block wrap" id="status" aria-labelledby="h-status">
   <aside>
     <h2 id="h-status">status</h2>
@@ -311,6 +344,8 @@
       <li>A script runs as the copy that you approved, even if somebody changes the file later.</li>
       <li>Notifications by web push, Telegram or a webhook, all optional. None of them carries the command to Apple or Google.</li>
       <li>The policy is changed from the phone, and signed. The hub cannot change it alone.</li>
+      <li>An agent asks for a GitHub repository. You approve once: it reads always, and never has the key.</li>
+      <li>A <code>git push</code> waits for you. The phone shows the branch, the commits and the files.</li>
       <li>A request on one host can run on another one, with <code>--on</code>. Nobody needs SSH keys between them, and the other host decides with its own policy.</li>
       <li>Hosts and the hub are updated with an approved request. If the new version does not work, the one before comes back.</li>
       <li><code>nedry lock</code> refuses everything at once.</li>
@@ -319,8 +354,7 @@
     <h3 class="subhead">not yet</h3>
     <ul class="list">
       <li>A security audit by somebody else.</li>
-      <li>Reading private repositories without asking you.</li>
-      <li>Pushing to git with your approval, with a key that only Nedry has.</li>
+      <li>Comments and reviews of pull requests. A push can open one already.</li>
     </ul>
   </div>
 </section>

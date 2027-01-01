@@ -1,0 +1,26 @@
+# The module of GitHub with the keeper apart (level 2). `./github-setup` adds it to .env:
+#   COMPOSE_FILE=compose.yaml:compose.keeper.yaml
+services:
+  hub:
+    volumes: [keeper:/run/nedry-keeper:ro]
+
+  # The only one that can write to GitHub. It has no ports: the hub talks to it through a file in the volume `keeper`.
+  keeper:
+    # The same image as the hub, so both always have the same version.
+    image: ${NEDRY_HUB_IMAGE:-ghcr.io/andreub/nedry-hub:latest}
+    entrypoint: [/usr/local/bin/nedry-keeper]
+    restart: unless-stopped
+    labels: ["com.centurylinklabs.watchtower.enable=false"]
+    user: "65533:65533" # not the one of the hub
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    networks: [github]
+    volumes: [./keeper:/data, keeper:/run/nedry-keeper]
+
+volumes:
+  keeper:
+networks:
+  # Only for the keeper: no other container can reach it.
+  github:

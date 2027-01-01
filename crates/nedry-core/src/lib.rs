@@ -15,6 +15,13 @@ pub const APPROVE_CONTEXT: &[u8] = b"nedry/v1/approve";
 pub const ENROLL_CONTEXT: &[u8] = b"nedry/v1/enroll";
 pub const PAIR_CONTEXT: &[u8] = b"nedry/v1/pair";
 pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
+/// A push to a repository.
+pub const PUSH_CONTEXT: &[u8] = b"nedry/v1/push";
+/// Access to a repository.
+pub const ACCESS_CONTEXT: &[u8] = b"nedry/v1/access";
+/// What a host signs for the keeper, over the bytes that the approver signs too. Nobody can take one for the other.
+pub const PUSH_HOST_CONTEXT: &[u8] = b"nedry/v1/push-host";
+pub const ACCESS_HOST_CONTEXT: &[u8] = b"nedry/v1/access-host";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
@@ -59,6 +66,20 @@ pub fn sha256(parts: &[&[u8]]) -> Vec<u8> {
     ctx.finish().as_ref().to_vec()
 }
 
+/// The SHA-256 of all that it reads, and how many bytes they were.
+pub fn sha256_of(from: &mut impl std::io::Read) -> std::io::Result<(String, u64)> {
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    let (mut buffer, mut total) = ([0u8; 16 * 1024], 0u64);
+    loop {
+        let n = from.read(&mut buffer)?;
+        match buffer.get(..n) {
+            Some(part) if n > 0 => ctx.update(part),
+            _ => return Ok((hex(ctx.finish().as_ref()), total)),
+        }
+        total = total.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -84,6 +105,14 @@ pub fn code(request_bytes: &[u8]) -> String {
 /// The same for a new policy.
 pub fn policy_code(change_bytes: &[u8]) -> String {
     code_in(POLICY_CONTEXT, change_bytes)
+}
+
+pub fn access_code(access_bytes: &[u8]) -> String {
+    code_in(ACCESS_CONTEXT, access_bytes)
+}
+
+pub fn push_code(push_bytes: &[u8]) -> String {
+    code_in(PUSH_CONTEXT, push_bytes)
 }
 
 fn code_in(context: &[u8], bytes: &[u8]) -> String {
@@ -114,6 +143,175 @@ pub struct Ask {
     /// Name of another host, which decides and runs it. Without it, this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+}
+
+/// To read a repository, which nobody has to approve if the policy allows it. After `Started`, everything that the CLI
+/// sends is for Git on the other side.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskRead {
+    pub git_read: Repo,
+    /// Git can speak version 2 of its protocol.
+    #[serde(default)]
+    pub v2: bool,
+}
+
+/// To push. After `Ready`, the CLI sends the `pack_bytes` bytes of the pack. Somebody has to approve it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskPush {
+    pub git_push: Repo,
+    pub branch: Branch,
+    /// Where the requester believes that the branch is. If it is not true any more, it has to look again.
+    pub old: Option<Commit>,
+    /// `null`: to delete the branch. It has to be said: without it, this is not a push.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub new: Option<Commit>,
+    pub pack_bytes: u64,
+    #[serde(default)]
+    pub reason: String,
+    /// To open a pull request too.
+    #[serde(default)]
+    pub pull_request: bool,
+}
+
+/// To get access to a repository. Somebody has to approve it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskAccess {
+    pub git_access: Repo,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
+/// side, so nothing else gets in.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Repo {
+    owner: String,
+    name: String,
+}
+
+impl Repo {
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl std::str::FromStr for Repo {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Self, String> {
+        let part = |t: &str| {
+            let plain = t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            t.len() <= 100 && plain && t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let names = text.strip_prefix("github:").and_then(|t| t.split_once('/'));
+        match names.map(|(owner, name)| (owner.to_ascii_lowercase(), name.to_ascii_lowercase())) {
+            Some((owner, name)) if part(&owner) && part(&name) && !name.ends_with(".git") => Ok(Repo { owner, name }),
+            _ => {
+                Err(format!("not a repository: {:?} (for example github:owner/name)", text.chars().take(120).collect::<String>()))
+            }
+        }
+    }
+}
+impl TryFrom<String> for Repo {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        text.parse()
+    }
+}
+impl From<Repo> for String {
+    fn from(repo: Repo) -> String {
+        repo.to_string()
+    }
+}
+impl std::fmt::Display for Repo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "github:{}/{}", self.owner, self.name)
+    }
+}
+
+/// The name of a branch. Fewer names than Git allows: only plain letters, so that none looks like another one on the phone, and
+/// nothing that Git or a shell could take for something else.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Branch(String);
+
+impl Branch {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    /// The name of the tag, if it is one.
+    pub fn tag(&self) -> Option<&str> {
+        self.0.strip_prefix(TAGS)
+    }
+    /// The whole name, as Git writes it.
+    pub fn full(&self) -> String {
+        if self.tag().is_some() { self.0.clone() } else { format!("refs/heads/{}", self.0) }
+    }
+}
+/// A tag is always written with its whole name, so nobody takes it for a branch.
+const TAGS: &str = "refs/tags/";
+impl TryFrom<String> for Branch {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        let part = |t: &str| {
+            t.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                && t.chars().all(plain)
+                && !t.contains("..")
+                && !t.ends_with('.')
+                && !t.ends_with(".lock")
+        };
+        let name = text.strip_prefix(TAGS).unwrap_or(&text);
+        // `refs/heads/x` would be another branch, `refs/heads/refs/heads/x`, that looks like `x`.
+        if text.len() <= 200 && name.split('/').all(part) && !name.starts_with("refs/") && name != "HEAD" {
+            Ok(Branch(text))
+        } else {
+            Err(format!("not a branch or a tag that Nedry can push: {:?}", text.chars().take(120).collect::<String>()))
+        }
+    }
+}
+impl From<Branch> for String {
+    fn from(branch: Branch) -> String {
+        branch.0
+    }
+}
+impl std::fmt::Display for Branch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The name that Git gives to a commit: 40 or 64 hexadecimal digits, and never the one that means "none".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Commit(String);
+
+impl Commit {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl TryFrom<String> for Commit {
+    type Error = String;
+    fn try_from(text: String) -> Result<Self, String> {
+        let digits = text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if digits && matches!(text.len(), 40 | 64) && text.bytes().any(|b| b != b'0') {
+            Ok(Commit(text))
+        } else {
+            Err("not a commit".into())
+        }
+    }
+}
+impl From<Commit> for String {
+    fn from(commit: Commit) -> String {
+        commit.0
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,6 +545,138 @@ pub fn build(ask: Ask, facts: HostFacts) -> Result<PendingRequest, String> {
     Ok(PendingRequest { request, bytes })
 }
 
+/// What a push brings, as the host sees it in the pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Look {
+    /// The new commits, the last one first.
+    pub commits: Vec<NewCommit>,
+    pub commits_total: usize,
+    /// What changes from the old commit to the new one.
+    pub files: Vec<ChangedFile>,
+    pub files_total: usize,
+    /// It only adds commits after the old one. Otherwise the branch loses some, or it cannot be proved that it does not.
+    pub advances: bool,
+    /// A commit comes after another one that is not in the pack, for example in a merge. GitHub has it, or refuses the push.
+    pub older_missing: bool,
+    /// It changes what GitHub runs with the secrets of the repository. Counted over every file, not only the ones above.
+    pub workflows: bool,
+    /// For a new tag: a branch that has its last commit there. Without one, it is not known where that commit is from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<Branch>,
+    /// What the tag says, if it says something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewCommit {
+    pub id: Commit,
+    /// Whoever wrote the commit chose this name and this text.
+    pub author: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangedFile {
+    /// `A` new, `M` changed, `D` deleted, `T` of another kind, such as a link.
+    pub change: char,
+    pub path: String,
+}
+
+/// What the approver of a push signs. The host makes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Push {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    pub branch: Branch,
+    /// Where the branch has to be when it is pushed. `None`: it does not exist yet.
+    pub old: Option<Commit>,
+    /// `None`: the branch is deleted. For a tag, it may be the object of the tag, which names the commit.
+    pub new: Option<Commit>,
+    /// Exactly these bytes are sent.
+    pub pack_sha256: String,
+    pub pack_bytes: u64,
+    pub look: Look,
+    pub reason: String,
+    /// After it, a pull request from that branch to the main one is opened, with the reason in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull_request: bool,
+    pub rule: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// What the host knows about a push before it asks.
+pub struct PushFacts {
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    pub branch: Branch,
+    pub old: Option<Commit>,
+    pub new: Option<Commit>,
+    pub pack_sha256: String,
+    pub pack_bytes: u64,
+    pub look: Look,
+    pub reason: String,
+    pub pull_request: bool,
+    pub rule: String,
+    pub now: u64,
+}
+
+/// Like [`PendingRequest`]: not `Clone`, and consumed by its only answer.
+#[derive(Debug)]
+pub struct PendingPush {
+    push: Push,
+    bytes: Vec<u8>,
+}
+
+impl PendingPush {
+    pub fn new(facts: PushFacts) -> Result<PendingPush, String> {
+        if facts.reason.chars().count() > MAX_REASON_CHARS {
+            return Err("the reason is too long".into());
+        }
+        let push = Push {
+            v: 1,
+            id: random_id().ok_or("no randomness available")?,
+            host: facts.host,
+            requester: facts.requester,
+            repo: facts.repo,
+            branch: facts.branch,
+            old: facts.old,
+            new: facts.new,
+            pack_sha256: facts.pack_sha256,
+            pack_bytes: facts.pack_bytes,
+            look: facts.look,
+            reason: facts.reason,
+            pull_request: facts.pull_request,
+            rule: facts.rule,
+            created_at: facts.now,
+            expires_at: facts.now.saturating_add(REQUEST_SECONDS),
+        };
+        let bytes = serde_json::to_vec(&push).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err("the push is too long to be reviewed".into());
+        }
+        Ok(PendingPush { push, bytes })
+    }
+    pub fn push(&self) -> &Push {
+        &self.push
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_push(self) -> Push {
+        self.push
+    }
+}
+
 /// A new policy for one host. The host makes it, from its own active policy, and it is what the approver signs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -423,6 +753,164 @@ impl PendingPolicy {
     }
 }
 
+/// What the approver of the access to a repository signs. The host makes it, with everything that has to be set up at GitHub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    pub v: u32,
+    pub id: String,
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    /// Those that it may ask to push to.
+    pub branches: Vec<String>,
+    pub reason: String,
+    /// The name and the public part of the key that reads.
+    pub key_title: String,
+    pub read_key: String,
+    /// Address of the host's own page with the same, to compare. Empty if it has none.
+    pub view: String,
+    /// Hash of the policy that was active when it was made, and of the one that comes with the approval.
+    pub replaces: String,
+    pub policy_sha256: String,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+/// A short name for the two public keys of a host, in base64url, to compare on two terminals.
+pub fn host_key_id(es256: &str, mldsa65: &str) -> String {
+    b64(&sha256(&[b"nedry/v1/host-key", &[0], es256.as_bytes(), b"\n", mldsa65.as_bytes()]))
+}
+
+/// Both signatures of a host over the bytes of an order. Base64url.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostSeal {
+    pub es256: String,
+    pub mldsa65: String,
+}
+
+/// What a host says about itself to the keeper, through the terminal of the owner and never through the hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostTrust {
+    pub v: u32,
+    pub host: String,
+    /// The keys with which the host signs its orders. Base64url, as all the others.
+    pub es256: String,
+    pub mldsa65: String,
+    /// The page where its approvers sign.
+    pub origin: String,
+    pub rp_id: String,
+    pub approvers: Vec<TrustedKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedKey {
+    pub approver: String,
+    pub credential_id: String,
+    pub es256: String,
+    pub mldsa65: String,
+    /// It may also give access to repositories.
+    pub policy: bool,
+}
+
+/// The biggest push, for the host, the hub and the keeper.
+pub const MAX_PACK: u64 = 20 * 1024 * 1024;
+
+/// What the hub tells a host about the keeper, before somebody is asked to approve something that cannot be done.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct KeeperState {
+    /// It has its GitHub App.
+    pub app: bool,
+    /// It knows the keys of the host that asks.
+    pub host: bool,
+    /// Where it may push for that host: `owner/name`.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// What a host sends to the keeper once it was approved. The pack of a push goes after it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    pub kind: OrderKind,
+    /// The exact bytes that were signed, in base64url.
+    pub bytes: String,
+    pub host: HostSeal,
+    pub answer: Assertion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKind {
+    Push,
+    Access,
+}
+
+/// What the host knows about the access before it asks.
+pub struct AccessFacts {
+    pub host: String,
+    pub requester: Requester,
+    pub repo: Repo,
+    pub branches: Vec<String>,
+    pub reason: String,
+    pub key_title: String,
+    pub read_key: String,
+    pub view: String,
+    /// Hashes from [`PolicyChange::hash`].
+    pub replaces: String,
+    pub policy_sha256: String,
+    pub now: u64,
+}
+
+/// Like [`PendingRequest`]: not `Clone`, and consumed by its only answer.
+#[derive(Debug)]
+pub struct PendingAccess {
+    access: Access,
+    bytes: Vec<u8>,
+}
+
+impl PendingAccess {
+    pub fn new(facts: AccessFacts) -> Result<PendingAccess, String> {
+        if facts.reason.chars().count() > MAX_REASON_CHARS {
+            return Err("the reason is too long".into());
+        }
+        let access = Access {
+            v: 1,
+            id: random_id().ok_or("no randomness available")?,
+            host: facts.host,
+            requester: facts.requester,
+            repo: facts.repo,
+            branches: facts.branches,
+            reason: facts.reason,
+            key_title: facts.key_title,
+            read_key: facts.read_key,
+            view: facts.view,
+            replaces: facts.replaces,
+            policy_sha256: facts.policy_sha256,
+            created_at: facts.now,
+            expires_at: facts.now.saturating_add(POLICY_SECONDS),
+        };
+        let bytes = serde_json::to_vec(&access).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_MESSAGE_BYTES {
+            return Err("the access is too long to be reviewed".into());
+        }
+        Ok(PendingAccess { access, bytes })
+    }
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn into_access(self) -> Access {
+        self.access
+    }
+}
+
 /// The approver's answer. All fields are base64url.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -472,7 +960,8 @@ impl Pairing {
         b64(&sha256(&[b"nedry/v1/pair-id", &[0], secret]))
     }
 
-    /// The bytes that the passkey signs. `token` is the hash of the token of the host.
+    /// The bytes that the passkey signs. `token` is the hash of the token of the host, or for the page that gives access,
+    /// [`host_key_id`].
     pub fn text(&self, hub: &str, token: &str) -> String {
         [hub, &self.host, token, &self.approver, &self.id].join("\n")
     }
@@ -685,6 +1174,8 @@ pub enum CliEvent {
         channel: String,
         ok: bool,
     },
+    /// The host waits for the pack of a push.
+    Ready,
     /// It was approved, and from now on it runs.
     Started,
     Output {
@@ -736,6 +1227,9 @@ pub struct Report {
     pub requester: Option<Requester>,
     /// What the policy gives to that requester.
     pub can: Vec<Permission>,
+    /// The module of GitHub is on in this host.
+    #[serde(default)]
+    pub github: bool,
     /// Only if it was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Vec<HostReport>>,
@@ -772,9 +1266,17 @@ pub struct WaitingReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Permission {
     pub rule: String,
-    /// `any` (a command) or `updates` (of Nedry), as in the policy.
+    /// `any` (a command), `updates` (of Nedry), `git-read` or `git-push`, as in the policy.
     pub can: String,
     pub run_as: Vec<String>,
+    /// A host of before 0.7.0 does not say it.
+    #[serde(default)]
+    pub repos: Vec<Repo>,
+    /// Only for `git-push`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub approvers: Vec<String>,
     /// If a request of this rule waits longer than the usual minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,5 +1384,19 @@ mod tests {
     #[test]
     fn unknown_fields_are_refused() {
         assert!(serde_json::from_str::<Ask>(r#"{"steps":[],"uid":0}"#).is_err());
+    }
+
+    #[test]
+    fn a_repository_reads_back_what_it_writes() {
+        assert_eq!("github:A/Web".parse::<Repo>().unwrap().to_string().parse::<Repo>().unwrap().to_string(), "github:a/web");
+        for bad in ["github:a/web.git", "github:a/web.GIT", "github:a/web.Git"] {
+            assert!(bad.parse::<Repo>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_permission_of_an_older_host_is_read() {
+        let old = r#"{"rule":"bot-any","can":"any","run_as":["root"],"approvers":["admin"]}"#;
+        assert!(serde_json::from_str::<Permission>(old).unwrap().repos.is_empty());
     }
 }

@@ -91,7 +91,7 @@ fn help_is_there_and_a_wrong_command_says_so() {
         assert!(out.status.success() && text(&out.stdout).contains("nedry COMMAND --help") && out.stderr.is_empty());
     }
     // Also for what only root can do, and it does nothing.
-    for command in ["run", "status", "whoami", "skill", "install", "uninstall", "approver", "policy", "lock"] {
+    for command in ["run", "status", "whoami", "skill", "git", "install", "uninstall", "approver", "policy", "key", "lock"] {
         let out = run(&[command, "--help"]);
         assert!(out.status.success() && text(&out.stdout).contains(&format!("nedry {command}")), "{command}");
     }

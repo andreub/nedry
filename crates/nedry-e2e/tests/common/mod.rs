@@ -60,6 +60,7 @@ pub struct World {
     hub: Option<Process>,
     hosts: BTreeMap<&'static str, Process>,
     notify: Option<Process>,
+    keeper: Option<Process>,
     /// Stable id of the device that the pretend Tailscale daemon answers with.
     pub device: Arc<Mutex<Option<&'static str>>>,
     pub push: Option<Platform>,
@@ -144,7 +145,7 @@ fn start(program: &str, args: &[&str], uid: u32) -> Process {
 
 /// Below the ports that the system gives to connections, or one of another test could take it before the hub opens it, or
 /// while the hub is stopped.
-fn free_port() -> u16 {
+pub fn free_port() -> u16 {
     static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
     let first = (std::process::id() % 10_000) as u16;
     loop {
@@ -277,7 +278,7 @@ impl World {
                 "listen: 127.0.0.1:{hub_port}\ncertificate: {certificate}\ncertificate_check_seconds: 1\nhosts:\n{hub_hosts}{extra}"
             ),
         );
-        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None, device, push };
+        let mut world = World { dir, key, hub_port, hub: None, hosts: BTreeMap::new(), notify: None, keeper: None, device, push };
         world.start_hub();
         for host in ["host-a", "host-b"] {
             let etc = world.dir.join(host);
@@ -341,6 +342,65 @@ impl World {
     /// What a host's daemon has logged since it started.
     pub fn log(&self, host: &str) -> String {
         self.hosts[host].1.lock().unwrap().clone()
+    }
+
+    /// Waits until that is in its log, which comes through a pipe and may be later than the answer to the requester.
+    pub fn logged(&self, host: &str, text: &str) {
+        let start = Instant::now();
+        while !self.log(host).contains(text) {
+            assert!(start.elapsed() < PATIENCE, "{text:?} is not in the log of {host}: {}", self.log(host));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Turns on the module of GitHub: on the hub with that keeper, and on host A, which the keeper believes after this. `ssh`
+    /// is where the pushes go, as the YAML of both.
+    pub fn module(&mut self, api: &nedry_testkey::github::Api, ssh: &str, apart: bool) {
+        let dir = self.dir.display().to_string();
+        let common = format!("api: \"https://localhost:{}\", ca: {}, ssh: {{{ssh}}}", api.port, api.ca);
+        let keeper = if apart {
+            std::fs::create_dir(self.dir.join("keeper")).unwrap();
+            private(&self.dir.join("keeper.yaml"), &format!("{{data: {dir}/keeper, socket: {dir}/keeper.sock, {common}}}\n"));
+            self.start_keeper();
+            format!("keeper: {{level: apart, socket: {dir}/keeper.sock}}\n")
+        } else {
+            format!("keeper: {{level: inside, accept_risk: true, {common}}}\n")
+        };
+        self.stop_hub();
+        let file = self.dir.join("hub.yaml");
+        std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + &keeper).unwrap();
+        self.start_hub();
+        self.restart_with("host-a", "nedryd.yaml", |t| format!("{t}github: {{{ssh}}}\n"));
+        self.connected();
+    }
+    /// What the owner does in two terminals. What the keeper says.
+    pub fn trust(&self, host: &str) -> String {
+        let says = Command::new(binary("nedry")).args(["keeper", "trust", "--config"]).arg(self.dir.join(host)).output().unwrap();
+        assert!(says.status.success(), "{}", String::from_utf8_lossy(&says.stderr));
+        let mut command = if self.keeper.is_some() {
+            Command::new(binary("nedry-keeper"))
+        } else {
+            let mut command = Command::new(binary("nedry-hub"));
+            command.arg("keeper");
+            command
+        };
+        command.arg("trust").env("NEDRY_HUB_CONFIG", self.dir.join("hub.yaml"));
+        command.env("NEDRY_KEEPER_CONFIG", self.dir.join("keeper.yaml"));
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(&says.stdout).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
+    pub fn start_keeper(&mut self) {
+        let config = self.dir.join("keeper.yaml");
+        let child = Command::new(binary("nedry-keeper")).env("NEDRY_KEEPER_CONFIG", config).spawn().unwrap();
+        self.keeper = Some(Process(child, Log::default()));
+        let socket = self.dir.join("keeper.sock");
+        soon("the keeper did not start", || std::os::unix::net::UnixStream::connect(&socket).is_ok());
+    }
+    pub fn stop_keeper(&mut self) {
+        self.keeper = None;
     }
 
     pub fn hub_log(&self) -> String {

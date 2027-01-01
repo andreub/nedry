@@ -3,6 +3,7 @@
 mod archive;
 mod asks;
 mod certificate;
+mod github;
 mod held;
 mod history;
 mod hosts;
@@ -30,7 +31,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Request, b64};
+use nedry_core::{Access, Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -63,6 +64,9 @@ struct Config {
     viewers: Vec<String>,
     #[serde(default)]
     push: Option<push::Config>,
+    /// The module of GitHub, and where the part that writes runs. Without it, the hub has nothing about repositories.
+    #[serde(default)]
+    keeper: Option<github::Config>,
 }
 
 fn an_hour() -> u64 {
@@ -139,6 +143,7 @@ struct Hub {
     identity: identity::Provider,
     viewers: Vec<String>,
     push: Option<push::Push>,
+    keeper: Option<Arc<github::Module>>,
 }
 
 type From = ConnectInfo<identity::Peer>;
@@ -276,15 +281,51 @@ async fn publish(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap
     }
     let mut summary = list::Summary::new(&request, &bytes);
     summary.host_version = hub.version_before(&request);
-    let status = hub.store(request.id.clone(), Entry::new(host, bytes, request.expires_at, credentials(&headers), summary));
-    if status == StatusCode::OK {
-        hub.close_in_time(request.id, request.expires_at);
+    let entry = Entry::new(host, bytes, request.expires_at, credentials(&headers), summary);
+    hub.keep(request.id, entry)
+}
+
+/// The same for a push.
+async fn publish_push(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status,
+    };
+    let Ok(push) = serde_json::from_slice::<Push>(&bytes) else { return StatusCode::BAD_REQUEST };
+    if push.host != host {
+        return StatusCode::FORBIDDEN;
     }
-    status
+    let summary = list::Summary::of_push(&push, &bytes);
+    let entry = Entry::new(host, bytes, push.expires_at, credentials(&headers), summary);
+    hub.keep(push.id, entry)
+}
+
+/// The same for access to a repository.
+async fn publish_access(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status,
+    };
+    let Ok(access) = serde_json::from_slice::<Access>(&bytes) else { return StatusCode::BAD_REQUEST };
+    if access.host != host {
+        return StatusCode::FORBIDDEN;
+    }
+    let summary = list::Summary::of_access(&access, &bytes);
+    let entry = Entry::new(host, bytes, access.expires_at, credentials(&headers), summary);
+    hub.keep(access.id, entry)
 }
 
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
 impl Hub {
+    fn keep(self: &Arc<Self>, id: String, entry: Entry) -> StatusCode {
+        let expires_at = entry.expires_at;
+        let status = self.store(id.clone(), entry);
+        if status == StatusCode::OK {
+            self.close_in_time(id, expires_at);
+        }
+        status
+    }
+
     fn store(&self, id: String, new: Entry) -> StatusCode {
         let mut requests = lock(&self.requests);
         if let Some(old) = requests.get_mut(&id) {
@@ -383,6 +424,9 @@ struct View {
     credentials: Vec<String>,
     /// It is a new policy, not a command.
     policy: bool,
+    /// It is a push.
+    push: bool,
+    access: bool,
     host_version: Option<String>,
 }
 
@@ -401,6 +445,8 @@ impl Hub {
             request: b64(&entry.bytes),
             credentials: entry.credentials.clone(),
             policy: entry.summary.policy,
+            push: entry.summary.push.is_some(),
+            access: entry.summary.access.is_some(),
             host_version: entry.summary.host_version.clone(),
         })
     }
@@ -480,6 +526,16 @@ impl axum::serve::Listener for Tls {
     }
 }
 
+/// What the module of GitHub adds. Without it, the hub answers that none of this exists.
+fn github_routes() -> Router<Arc<Hub>> {
+    Router::new()
+        .route("/api/v1/keeper", get(github::state).post(github::order))
+        .route("/api/v1/pushes", post(publish_push))
+        .route("/api/v1/accesses", post(publish_access))
+        .route("/github", get(github::page))
+        .route("/api/v1/github/app", post(github::make))
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -493,11 +549,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let usual = || std::env::var("NEDRY_HUB_CONFIG").unwrap_or_else(|_| "/etc/nedry-hub/hub.yaml".into());
-    let order = args.first().is_some_and(|a| a == "host" || a == "passkey");
+    let order = args.first().is_some_and(|a| a == "host" || a == "passkey" || a == "keeper");
     let path = if order { usual() } else { args.first().cloned().unwrap_or_else(usual) };
     let config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
     if order {
         let data = config.data.ok_or("hub.yaml has no `data` folder")?;
+        if args.first().is_some_and(|a| a == "keeper") {
+            return match config.keeper {
+                Some(github::Config::Inside { .. }) => {
+                    Ok(nedry_keeper::command(&github::inside(&data), args.get(1..).unwrap_or_default())?)
+                }
+                Some(github::Config::Apart { .. }) => Err("the keeper is apart: run `nedry-keeper` in its container".into()),
+                None => Err("hub.yaml has no `keeper`: the GitHub module is off".into()),
+            };
+        }
         std::process::exit(hosts::command(
             &data,
             args.get(usize::from(args.first().is_some_and(|a| a == "host"))..).unwrap_or_default(),
@@ -526,6 +591,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         identity: config.identity,
         viewers: config.viewers,
         push,
+        keeper: github::Module::load(config.keeper, config.data.as_deref())?,
     });
     hub.close_old();
     if let Some(data) = &config.data {
@@ -577,6 +643,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/icon.png", get(page::icon_png))
         .route("/sw.js", get(page::worker))
         .route("/manifest.webmanifest", get(page::manifest))
+        .merge(if hub.keeper.is_some() { github_routes() } else { Router::new() })
         .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
         .layer(axum::middleware::map_response(page::secure))
         .layer(axum::middleware::from_fn_with_state(hub.clone(), hosts::versions))

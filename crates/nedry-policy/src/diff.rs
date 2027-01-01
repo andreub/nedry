@@ -11,7 +11,7 @@ use crate::{Can, Policy};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub gain: bool,
-    /// Every gain is serious; a loss never is.
+    /// Every gain is serious, except reading a repository; a loss never is.
     pub serious: bool,
     pub what: What,
 }
@@ -29,6 +29,10 @@ pub enum What {
     Waits { requester: String, user: String, hours: u64 },
     /// Which account of the host asks with that name.
     Account { requester: String, account: String },
+    /// May read that repository without asking.
+    Read { requester: String, repo: String },
+    /// May ask to push to those branches, and who may approve it.
+    Push { requester: String, repo: String, branches: String, approver: String },
     /// Who may approve it.
     Approver { requester: String, user: String, approver: String },
     /// What the command prints leaves this host, through the hub. Only for who asks from another one.
@@ -49,7 +53,7 @@ type Grants = BTreeMap<(String, String, Can), Grant>;
 
 fn grants(policy: &Policy) -> Grants {
     let mut grants = Grants::new();
-    for rule in &policy.rules {
+    for rule in policy.rules.iter().filter(|r| matches!(r.can, Can::Any | Can::Updates)) {
         for user in &rule.run_as {
             // After a rule for any command, a later one has no effect.
             if grants.contains_key(&(rule.label(), user.clone(), Can::Any)) {
@@ -67,6 +71,29 @@ fn grants(policy: &Policy) -> Grants {
 
 fn requesters(policy: &Policy) -> BTreeSet<String> {
     policy.rules.iter().map(crate::Rule::label).collect()
+}
+
+fn reads(policy: &Policy) -> BTreeSet<(String, String)> {
+    let rules = policy.rules.iter().filter(|r| r.can == Can::GitRead);
+    rules.flat_map(|r| r.repos.iter().map(|repo| (r.who.clone(), repo.to_string()))).collect()
+}
+
+/// No two rules share a branch, so each pattern has only one rule.
+fn pushes(policy: &Policy) -> BTreeSet<(String, String, String, String)> {
+    let rules = policy.rules.iter().filter(|r| r.can == Can::GitPush);
+    let one = |r: &crate::Rule| {
+        let mut found = Vec::new();
+        for repo in &r.repos {
+            let tags = r.tags.iter().map(|t| format!("refs/tags/{}", t.text));
+            for branches in r.branches.iter().map(|b| b.text.clone()).chain(tags) {
+                for approver in &r.approvers {
+                    found.push((r.who.clone(), repo.to_string(), branches.clone(), approver.clone()));
+                }
+            }
+        }
+        found
+    };
+    rules.flat_map(one).collect()
 }
 
 fn change(gain: bool, what: What) -> Change {
@@ -97,7 +124,8 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
     let output = |requester: &str, user: &str| What::Output { requester: requester.into(), user: user.into() };
     let given = |requester: &str, user: &str, can: Can| match can {
         Can::Any => run_as(requester, user),
-        Can::Updates => What::Updates { requester: requester.into() },
+        // Reads and pushes are not here: `reads` and `pushes` compare them.
+        _ => What::Updates { requester: requester.into() },
     };
     let waits = |requester: &str, user: &str, hours| What::Waits { requester: requester.into(), user: user.into(), hours };
     for ((requester, user, can), grant) in &after {
@@ -127,6 +155,21 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
         }
         found.extend(grant.approvers.difference(&now.approvers).map(|a| change(false, approver(requester, user, a))));
     }
+    let (before, after) = (reads(old), reads(new));
+    let read = |gain, (requester, repo): &(String, String)| Change {
+        gain,
+        serious: false,
+        what: What::Read { requester: requester.clone(), repo: repo.clone() },
+    };
+    found.extend(after.difference(&before).map(|r| read(true, r)));
+    found.extend(before.difference(&after).map(|r| read(false, r)));
+    let (before, after) = (pushes(old), pushes(new));
+    let push = |gain, (requester, repo, branches, approver): &(String, String, String, String)| {
+        let (requester, repo) = (requester.clone(), repo.clone());
+        change(gain, What::Push { requester, repo, branches: branches.clone(), approver: approver.clone() })
+    };
+    found.extend(after.difference(&before).map(|p| push(true, p)));
+    found.extend(before.difference(&after).map(|p| push(false, p)));
     found.sort_by(|a, b| order(a).cmp(&order(b)));
     // What changes for any command may change for updates in the same way.
     let mut once: Vec<Change> = Vec::new();
@@ -169,6 +212,8 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
         What::RunAs { requester, user } | What::Output { requester, user } | What::Waits { requester, user, .. } => {
             (requester.as_str(), user.as_str(), "")
         }
+        What::Read { requester, repo } => (requester.as_str(), "", repo.as_str()),
+        What::Push { requester, repo, branches, .. } => (requester.as_str(), repo.as_str(), branches.as_str()),
         What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
     };
@@ -207,6 +252,43 @@ mod tests {
                 assert_eq!(serde_json::Value::from(real), one["changes"]);
             }
         }
+    }
+
+    #[test]
+    fn branches_that_can_be_pushed() {
+        let policy = |branches: &str, approvers: &str| {
+            let read = "  - id: r\n    who: bot\n    can: git-read\n    repos: [\"github:a/b\"]\n    approval: never\n";
+            let push = "  - id: p\n    who: bot\n    can: git-push\n    repos: [\"github:a/b\"]\n    approval: required\n";
+            let rest = format!("    branches: [{branches}]\n    approvers: [{approvers}]\n");
+            Policy::parse(&format!("version: 1\nrules:\n{read}{push}{rest}")).unwrap()
+        };
+        let push = |gain, branches: &str, approver: &str| Change {
+            gain,
+            serious: gain,
+            what: What::Push {
+                requester: "bot".into(),
+                repo: "github:a/b".into(),
+                branches: branches.into(),
+                approver: approver.into(),
+            },
+        };
+        let old = policy("\"bot/*\"", "admin");
+        assert_eq!(changes(&old, &policy("\"*\"", "admin")), [push(true, "*", "admin"), push(false, "bot/*", "admin")]);
+        assert_eq!(changes(&old, &policy("\"bot/*\"", "admin, other")), [push(true, "bot/*", "other")]);
+        assert_eq!(changes(&old, &old), []);
+    }
+
+    #[test]
+    fn repositories_that_can_be_read() {
+        let policy = |repos: &str| {
+            let rule = format!("  - id: r\n    who: bot\n    can: git-read\n    repos: [{repos}]\n    approval: never\n");
+            Policy::parse(&format!("version: 1\nrules:\n{rule}")).unwrap()
+        };
+        let (old, new) = (policy("\"github:a/b\", \"github:a/c\""), policy("\"github:A/B\", \"github:a/d\""));
+        let read =
+            |gain, repo: &str| Change { gain, serious: false, what: What::Read { requester: "bot".into(), repo: repo.into() } };
+        assert_eq!(changes(&old, &new), [read(true, "github:a/d"), read(false, "github:a/c")]);
+        assert_eq!(changes(&old, &old), []);
     }
 
     #[test]
