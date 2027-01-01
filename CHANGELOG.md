@@ -2,6 +2,16 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
+## 0.8.0 (not published yet)
+
+### New
+
+- **The name of the GitHub App says where a push comes from**: Nedry proposes `nedry-HOST-agents`, and says before you create it that GitHub shows that name as the author.
+
+### Fixed
+
+- If you change the name of the App at GitHub, the button to choose its repositories goes on working.
+
 ## 0.7.0 (2027-01-01)
 
 ### New

@@ -4,9 +4,11 @@ import { b64, hex } from './sign.js';
 import { bar, card, el, post, section, title } from './ui.js';
 
 const PERMISSIONS = { administration: 'write', pull_requests: 'write', contents: 'read', metadata: 'read' };
+// GitHub shows it as the author of what Nedry does there, so it says where that comes from. At most 34 characters, and nobody else may have it.
+const proposed = (hosts) => (hosts.length === 1 ? `nedry-${hosts[0]}-agents`.slice(0, 34) : `nedry-agents-${hex(random(4))}`);
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 
-export async function githubPage(app, { app: slug }) {
+export async function githubPage(app, { app: slug, hosts }) {
   const asked = new URLSearchParams(location.search), code = asked.get('code'), here = `${location.origin}/github`;
   const show = (phase, ...nodes) => { document.body.dataset.phase = phase; app.replaceChildren(bar(title(T.gitTitle)), section([], ...nodes)); };
   const install = (name) => el('div', { class: 'actions' }, el('a', { class: 'go button', href: `https://github.com/apps/${encodeURIComponent(name)}/installations/new` }, T.gitInstall));
@@ -14,8 +16,8 @@ export async function githubPage(app, { app: slug }) {
   const form = (...before) => {
     const state = b64(random(32));
     sessionStorage.setItem('github', state);
-    const manifest = { name: `nedry-${hex(random(4))}`, url: here, redirect_url: here, public: false, hook_attributes: { url: here, active: false }, default_permissions: PERMISSIONS, default_events: [] };
-    show('make', ...before, card('', el('p', {}, T.gitWhat)), el('form', { method: 'post', action: `https://github.com/settings/apps/new?state=${state}` },
+    const manifest = { name: proposed(hosts), url: here, redirect_url: here, public: false, hook_attributes: { url: here, active: false }, default_permissions: PERMISSIONS, default_events: [] };
+    show('make', ...before, card('', el('p', {}, T.gitWhat), el('p', {}, T.gitName)), el('form', { method: 'post', action: `https://github.com/settings/apps/new?state=${state}` },
       el('input', { type: 'hidden', name: 'manifest', value: JSON.stringify(manifest) }), el('div', { class: 'actions' }, el('button', { class: 'go', type: 'submit' }, T.gitGo))));
   };
   if (code) {

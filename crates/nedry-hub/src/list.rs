@@ -187,7 +187,8 @@ pub enum Screen {
     /// Where this person adds a host. The secret of its link never gets here.
     Pair { passkeys: Vec<passkeys::Shown> },
     /// Where the owner makes the GitHub App of the keeper, or chooses its repositories if it is there.
-    Github { app: Option<String> },
+    /// `hosts` are the ones that the keeper believes.
+    Github { app: Option<String>, hosts: Vec<String> },
     /// The policy of a host, and the ones that it had.
     Policy { host: String, signed: bool, differs: bool, folder: Option<nedry_core::FolderPolicy>, versions: serde_json::Value },
     /// The device is not in `viewers`, or nobody knows who it is.

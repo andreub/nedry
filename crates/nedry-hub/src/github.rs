@@ -30,6 +30,8 @@ const AT_ONCE: usize = 2;
 const PATIENCE: Duration = Duration::from_secs(30);
 /// All of them: a slow host does not keep the place of another one for long.
 const WHOLE: Duration = Duration::from_secs(150);
+/// For GitHub to say the name of the App. Without it, the page has the last one.
+const NAME: Duration = Duration::from_secs(3);
 
 /// Where the keeper runs. Whoever installs the hub chooses it: there is no usual value.
 #[derive(Deserialize)]
@@ -114,6 +116,14 @@ impl Module {
     async fn ask(self: &Arc<Self>, ask: Ask, pack: Option<File>) -> Result<Answer, String> {
         let me = self.clone();
         tokio::task::spawn_blocking(move || me.place.ask(ask, pack)).await.unwrap_or_else(|_| Err("the keeper failed".into()))
+    }
+
+    /// An older keeper does not know this question: then it is the name that it remembers.
+    async fn name(self: &Arc<Self>, last: String) -> String {
+        match tokio::time::timeout(NAME, self.ask(Ask::Name, None)).await {
+            Ok(Ok(Answer::Done(now))) => now,
+            _ => last,
+        }
     }
 
     pub async fn shown(self: &Arc<Self>) -> Shown {
@@ -209,9 +219,14 @@ async fn receive(body: Body, folder: &Path) -> Result<(Order, (File, u64)), Stri
 pub async fn page(State(hub): Shared, ConnectInfo(peer): From) -> Response {
     let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
     if hub.viewer(peer).await.is_err() {
-        return hub.for_viewers(peer, crate::list::Screen::Github { app: None }).await;
+        return hub.for_viewers(peer, crate::list::Screen::Github { app: None, hosts: Vec::new() }).await;
     }
-    hub.page.render_form(&crate::list::Screen::Github { app: module.shown().await.app })
+    let Shown { app, hosts, .. } = module.shown().await;
+    let app = match app {
+        Some(last) => Some(module.name(last).await),
+        None => None,
+    };
+    hub.page.render_form(&crate::list::Screen::Github { app, hosts })
 }
 
 #[derive(Deserialize)]
