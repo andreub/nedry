@@ -371,128 +371,76 @@ nedry ssh backup-host -- systemctl status restic
   and then gives `api-read` or `api-write` only to the requesters that need it. The SSH keys themselves sign with a classical algorithm.
 - **Before turning it on**: remove the credentials the requester has today and revoke them at the service. A credential it could have copied is not protected by moving the file.
 
-### Writing to GitHub: the gate of each repository
+### Writing to GitHub: the keeper
 
-**Decided on 2026-12-31. It replaces the write keys of the next section, which are written but not published.** What it has to give:
+**Decided on 2027-01-01. It replaces the gate of each repository and the page that gives access, which were written but not published.** What it has to give:
 
 1. A requester always reads, and writes only after an approval, in the repositories of its policy. `main` changes only through a pull request.
-2. A requester can ask for a new repository, and for access to one that exists. The approver only approves; nothing is done by hand at GitHub.
-3. With Nedry compromised, nobody writes without the approver.
+2. A requester can ask for a new repository, and for access to one that exists. The approver only approves; nothing is done by hand at GitHub, and there is no second page.
+3. A host that was broken into cannot write to any repository without an approval, and never to `main`. It has no credential that could.
 4. The same for private and public repositories, also where the plan of the account has no protected branches for private ones.
-5. No credential that is stored in clear can write to a repository.
-6. The approver does nothing but approve or deny.
-7. No temporary or intermediate repositories.
+5. Later, a policy can let some requesters write without asking each time. What decides that cannot be on their host.
 
-GitHub cannot give a key or a token for "every branch but `main`". So **no server has a credential that writes code**. A workflow in `main` of each repository, *the gate*, does it:
+GitHub cannot give a key for "every branch but `main`". So one small program has the credentials and decides: **the keeper**. It takes only two orders, *push* and *give access*, and has no way to run anything else, to read a repository for somebody, or to show a credential.
 
-1. `nedryd` prepares the branch and the pack, and the approver signs both, as in any other request.
-2. Nedry starts the gate with the branch, the old and the new commit, the pack and the signature.
-3. The gate, on GitHub's machines, checks the signature with the public key of the passkey, which is written in the gate itself. It refuses `main`, a branch outside of the allowed ones, a pack that is not the signed one, and an old commit that is not there any more.
-4. It pushes with the token that GitHub gives to that run and to nothing else. GitHub does not let that token change a workflow, so an approved push cannot change the gate either.
-5. Nedry opens the pull request with a permission that cannot merge it.
+**Where it runs is a choice of whoever installs the hub**, and it is the same code in each level:
 
-| Credential | Where | In clear | It can |
+| Level | The keeper | Who can write without an approval | Price |
 |---|---|---|---|
-| Read key, one for each requester and repository | the host | yes | read that repository |
-| Weak GitHub App | the hub | yes | start workflows, write deployments, open pull requests. Not write code |
-| Strong GitHub App | the hub, encrypted with a key that comes from the passkey | never on a server | set up a repository: create it, add the read key, write the gate |
+| 1, `inside` | A part of the hub | Whoever breaks into the hub | Nothing more to run |
+| 2, `apart` (recommended) | A container of its own, without ports, that the hub reaches by a socket | Whoever gets root on that machine. The hub is not enough | One more container |
+| 3, control repository (not in 0.7.0) | A workflow in a private repository, with the credentials as its secrets | Whoever controls that repository or the GitHub account. The servers are not enough | Slower, and minutes of GitHub Actions |
 
-**Giving access is one approval.** The page of that request opens the strong credential, makes a few calls to GitHub (the read key, the gate, and read-only as the default for the tokens of the other workflows) and forgets it. That page does not come from the hub, and has a passkey of its own, so a compromised hub can neither read the credential nor change what the page does with it.
+There is no silent default: without `keeper` in `hub.yaml` nobody can write to GitHub. Level 1 has to be written together with `accept_risk: true`. The settings page and `nedry verify` say which level is on. Going to another level means new credentials, and revoking the old ones.
+
+**What it has**
+
+| Credential | Where | It can |
+|---|---|---|
+| Read key, one for each requester and repository | the host | read that repository |
+| Write key, one for each repository | the keeper | write to that repository |
+| GitHub App | the keeper | create a repository, add and remove keys, open pull requests |
+
+**Whom it believes.** Every order needs two signatures over the same bytes:
+
+- *The host* signs what its requester asked for (ES256 and ML-DSA-65, with a key of its own). Without this, a hub that was broken into could ask for something that no requester wanted, and wait for a tired approval.
+- *The approver* signs it on the phone, as any other request.
+
+The keeper learns both public keys from a line that `sudo nedry keeper trust` prints on the host and the owner gives to the keeper in its terminal. That line never comes through the hub. A new host or passkey needs a new line.
+
+**What it checks for a push**, after the two signatures: the time, that the order was not used before, the SHA-256 of the pack, that the host has that repository, and that the branch is not the main one. It asks GitHub which one that is, and refuses the push if GitHub does not answer. `main` and `master` are refused always.
+
+**How it pushes.** Over SSH, because GitHub has a post-quantum key exchange there and not over HTTPS. It speaks Git's own protocol with one command for one branch, and names the old commit: if somebody moved the branch in between, GitHub refuses. It never opens the pack. A push made with such a key starts the workflows of the repository as the push of a person does.
+
+**Giving access.** The host makes the read key and the new rules, and signs the request: the repository, the branches, the public key, and if the repository has to be created. After the approval the keeper creates it if needed (private, unless the request and the policy say public), adds the read key and its own write key, and only then the host adds the rules. If a step fails, the keeper removes the keys that it added, and says what it could not remove.
 
 **What is left:**
 
 | Attacker has | Gets |
 |---|---|
-| Root on a host | Can read the repositories of that host, which is the price of reading without asking. Writes nothing |
-| The hub | Can stop the gate, or start other workflows that allow it by hand or that listen to deployments. The page warns about those before access is given |
-| A push that was approved by mistake | That branch. Another workflow that runs its code **and** gives itself permission to write could change `main`: the page looks for those, and shows them in red |
-| The page of the strong credential, or the phone, while access is given | Everything that the strong credential can do, until it is revoked at GitHub |
+| Root on a host with requesters | Can read the repositories of that host, and ask. Writes nothing without an approval. With the automatic rules of the future, also what those rules allow |
+| The hub, level 2 | Sees the packs that go through it. Can show one request and get the signature of another, but only of one that a host signed. Never `main` |
+| The hub, level 1, or root on the machine of the keeper | Everything that the GitHub App can do, until it is revoked at GitHub |
+| A push that was approved by mistake | That branch. A workflow in it that gives itself permission to write could change `main` where GitHub does not protect it: the page shows a change of the workflows in red |
 
-**Post-quantum.** Reading goes over SSH, with a post-quantum key exchange. The API of GitHub does not offer one, and the pack of a push goes through it: whoever records it could read that code years later. The signature of the approval is the same hybrid one; the gate checks the part of the passkey (ES256).
+**Post-quantum.** The code goes over SSH, with a post-quantum key exchange. The API of GitHub does not offer one: what goes there are tokens of an hour, public keys, and the text of pull requests. The exception is the key of the App, which GitHub sends once when the App is made.
 
-**Tried** on a private repository, with a test key in place of the passkey and the account of the owner in place of the apps: a signed push arrives in 8 to 18 seconds. Another signature, another pack, `main` and a change of the gate are refused. The read key cannot write, make or delete anything. Setting up a repository takes 4 calls and 2 seconds.
+**Automatic rules (later).** They will live in the keeper, approved once with a signature: a requester, a repository, and branches. They can allow deleting and rewriting branches that the same requester made, or that the rule names. The keeper writes down who made each branch. Changing the workflows can only be allowed where Actions is off or GitHub protects the main branch, because a workflow on a branch can give itself permission to write.
 
-A second round used what a passkey really signs (the data of the authenticator and the client data), made by a program:
-
-- The gate accepts it, and refuses another key, a passkey that nobody unlocked, another site, another origin, a signature for another branch, another pack, and `main`.
-- A pack of 230 KB in 6 parts arrived 27 seconds after the first call. How the parts travel changed after that: see below.
-
-A third round gave each approval an end. The signed text has the time until which it is valid, and the gate refuses one that has passed, or that is more than 15 minutes ahead. Refused: an old approval, one whose time was changed after signing, one for a whole day, and a used one sent again after its branch was deleted. Inside those minutes a used approval can still make again the branch that was approved, and nothing else.
-
-**Not tried yet**, and to do before building it: the answer of a real phone, the two real apps, that the weak one cannot write, and a new repository that is born with its gate.
-
-**Built so far**, and not connected to a push yet:
-
-- The checks (`crates/nedry/gate/gate.sh`), with a test against a real Git server (`crates/nedry-e2e/tests/gate.rs`). They check the same request that the phone already shows and signs for a push, so there is no second approval.
-- The workflow around them (`crates/nedry/gate/gate.yml`). `sudo nedry key gate REPO` prints it with what the policy allows in that repository, and the passkeys that approve it. A new passkey, or another list of branches, needs a new one.
-- In a public repository everybody can read that file and the log of each run. So the file has only hashes of the address of the hub, and nothing that is sent appears in the log: not the names of the hosts, nor the reason.
-
-**How a big pack gets there.** One start of a workflow takes 64 KB. The rest goes as the data of *deployments* of GitHub: 48 KB in each one, they are not code, and they start nothing unless another workflow of the repository listens to them. The gate reads them, and Nedry deletes them after that; if GitHub does not, the requester is told, and the push stays as done. The parts need no trust, because what is signed is the digest of the whole pack. The weak app needs permission to write deployments for it. In a public repository everybody can read them while they are there, a minute before they can read the branch. The limit is 100 parts, about 4.7 MB; a bigger push has to be split. The first idea, a run for each part, used a minute of the plan of a private repository for each 48 KB.
-
-Tried on GitHub as it is written: a small push arrived in 22 seconds, and one of 760 KB, in 16 parts, in 22 too, each with one run. `main`, another signer and another pack were refused.
-
-**Who takes it there** (`crates/nedry/src/deliver.rs`): the host, in a unit of its own, so the code of a private repository does not go through the hub. The hub has the key of the weak app, and gives the host a token for that repository only, which lasts an hour. The unit makes the deployments, starts the gate, waits for its run, which has the id of the push in its name, and deletes the deployments. A gate that takes more than 4 minutes is told to stop, so that it does not push once the requester was told that it failed. That is a try: unless GitHub says how the run ended, the message says that it is not known if it was pushed, and to look at the Actions of the repository before another push. The same if the answer to the start was lost and no run appears. Everything together has 400 seconds, and then the requester is told how far it got. Tried on GitHub with the account of the owner in place of that token: 13 seconds for a small push, and 25 for 750 KB. `main` and another signer were refused, with a link to the run that says why.
-
-This is the only connection of Nedry that is not post-quantum: the API of GitHub does not offer it. X25519MLKEM768 is offered first, for the day that it does.
-
-**The token of the hub** (`crates/nedry-hub/src/github.rs`). A host gets one only for a push of its own that was approved on the hub, only for the repository of that push, and only once. The hub cannot check the passkey, so this is not what protects the repository: it is there so that a host that was broken into cannot start the workflows of the other repositories. A hub that was broken into can: it has the key of the weak app. It still cannot push.
-
-The owner makes that app from the page of the hub (`/github`, `web/src/github.js`), from a manifest: they only say yes at GitHub. What comes back through the phone is a code that is good once; the hub changes it for the key directly with GitHub, and keeps it in `github-app.json`. There is only one: to make another, the owner removes that file. An app made by hand works too, with this in `hub.yaml`:
-
-```yaml
-github: {app_id: 123456, key: /etc/nedry-hub/github-app.pem}
-```
-
-Without an app, nobody is asked to approve a push. It is installed in all the repositories, so that a new one needs nothing by hand. The price: a hub that was broken into can start and stop the workflows of all of them, also one that deploys, if it can be started by hand. Whoever does not want that chooses the repositories one by one.
-
-The gate takes an approval up to 5 minutes after its end: the host checked the time when the answer came, and GitHub may be slow to start.
-
-The tests run the real workflow behind a pretend API of GitHub (`crates/nedry-e2e/tests/git.rs`).
-
-**The other workflows.** GitHub starts nothing after a push that a workflow made, so `on: push` never sees these. Tried with the real GitHub on 2026-12-31:
-
-- *A pull request.* Its workflows run when `nedry push --pr` opens it. After the next pushes GitHub makes them wait for a button, and `nedry push --pr` presses it: the person approved that push already. Without `--pr`, the button is there for somebody.
-- *Tests of a branch without a pull request, or the release of a tag.* The gate tells the workflows of the main branch, after the push, and one that wants to know says so: `on: {repository_dispatch: {types: [nedry-push]}}`, with the branch or tag in `github.event.client_payload.ref` and the commit in `.sha`. It is not automatic, because one that deploys has to decide that by itself.
-
-**The pull request.** `nedry push --pr` asks for it, and it is part of what is signed: without that, none is opened, and the token of that push cannot open one. The title is the subject of the last commit and the text is the reason, both on the page of the approval. If that branch has one open already, its address comes back and nothing else happens. If the push works and the pull request does not, the requester is told exactly that.
-
-Not tried yet: the weak app at GitHub, and a real passkey.
-
-**The page that gives access.** Built (`web/access`, in one file: `web/dist/access/index.html`), and tried in a real browser with a pretend GitHub. Not tried yet with the real one, nor on a phone. One approval has to do two things, change the policy of the host and set up the repository at GitHub, so one passkey has to be good for both:
-
-1. The requester asks (`nedry access github:owner/name`, or `--new` for one that does not exist). The host makes the read key, the new rules and the request: the repository, the branches, the public key and the workflow of the gate. **Built** (`crates/nedry/src/access.rs`). The change of the policy keeps its text and adds only the two rules of that requester, with `REQUESTER/*` as its branches (`crates/nedry-policy/src/grant.rs`). One is asked at a time, and what is denied leaves neither a key nor a rule.
-2. The link of the notification opens the page, which shows all of it. Its passkey is another one, of the address of that page: the hub cannot use it, nor read what it opens. The hub is only the way there and back: the request goes in the part of the address after `#`, and the answer comes back in the same way, so that page needs no connection with the hub. **Built**: `web/src/access.js` takes the person there and brings the answer back (`/back`), so the notification leads to Approve and Deny without another tap.
-3. The approval signs the request (`nedry/v1/access`), and with the same touch opens the strong credential (PRF). The page calls GitHub, and gives the signature to the host through the hub.
-4. The host checks the signature, adds the rules and answers the requester. **Built** (`authorize_access`). The passkey comes in with `sudo nedry approver access NAME`: a QR code like the one that adds a host ([section 11](#adding-a-host)), with the same secret that the hub does not get. **Built.** Whoever gives access has to approve on that host already, `policy: signed` has to be on, and `access_page` in `nedryd.yaml` says which page it is. Its passkeys are in `access.yaml`, apart from the ones of the hub, and one of the hub is refused. `nedryd` refuses a page whose name is the one of the hub or above it (`example.com` for `hub.example.com`), because a browser would let the hub use its passkeys.
-   If the time of the request ends while the page works, the host has thrown away its half of the read key that it made for that request (one that it had before stays). The page looks at the clock before each change, starts none in the last 5 seconds, and deletes the read key that it added, also if GitHub did not say whether it did. If it cannot, it says so. The gate stays: without the rules on the host it allows nothing, and the next request uses it. If GitHub does not say whether it created a repository, the page asks the person before it uses the one that is there.
-
-**Who the page believes.** The strong credential can write to `main`, so what the page puts there cannot depend on the hub nor on one host:
-
-- *A hub that was broken into* could change the public key, to read the repository, or the workflow. So the host signs the exact bytes (ES256 and ML-DSA-65, with a key of its own, `access-key`). The page learns which key it is, and the passkeys of everybody who approves on that host, from the link of `sudo nedry approver access NAME` (after adding somebody, again with `--another`), which goes from the terminal to the phone without the hub, and keeps it inside of what the passkey encrypts, where the hub cannot change it. **Built on the host.**
-- *A host that was broken into* could sign a request with a workflow of its own. So the page does not use that text as it comes: it makes the workflow from its own copy of the gate, with the branches that it shows and the passkeys of the hub that it learned at the start, and stops if the result is not the same. **Built** (`web/access/gate.js`): it takes from the host only the rules, and checks that their passkeys are the ones it knows. The rules that another host with the same hub put there stay, if this page knows that host too: their passkeys came from its terminal.
-
-What is left for a host that was broken into is to ask for what the person sees: that repository, for that requester, with those branches.
-
-What was checked on 2026-12-31 in the documentation of GitHub and with its API, still without an app:
-
-- A web page may call it: it accepts requests from any origin.
-- The strong credential can be the private key of the app, with which the page makes a token of an hour or less. Creating a repository takes such a token now. A token of the user is not needed, and new apps cannot have one that does not expire from January 2027.
-- There is a permission only to create repositories. The read key and the limit of the other workflows need `Administration`, which can also delete a repository: that is why this credential is never in clear on a server.
-
-`nedry-hub access-page` prints the page. It needs an address that neither the hub nor a host serves: from a host, root there could change it. Whoever can change that page can use the strong credential the next time that it is opened.
+**Not tried yet** with the real GitHub: the App, creating a repository with it, and a real passkey.
 
 ### How a push works
 
 Built (`crates/nedry/src/pushes.rs` joins the pieces, and `web/src/push.js` is the page). The page shows the repository, the branch, the commits and the files as the host saw them. A push that does not only add commits, or that changes the workflows, is red and has to be held. What is decided, so that what is approved is exactly what reaches GitHub:
 
-1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. The helper of `git push` makes it (`crates/nedry/src/git_push.rs`): Git believes that it talks to GitHub, and the branches that it sees come from a read. `nedry push` is `git push` with a reason. The pack waits on the disk of the host, in a file without a name, because `nedryd` has 64 MB of memory: up to 4.8 MB each, which is what the gate takes, and two for each requester.
+1. **The requester sends a pack** with the new commits, their names and the name of the branch: nothing else, no options. It is a complete pack, not a thin one. The helper of `git push` makes it (`crates/nedry/src/git_push.rs`): Git believes that it talks to GitHub, and the branches that it sees come from a read. `nedry push` is `git push` with a reason. The pack waits on the disk of the host, in a file without a name, because `nedryd` has 64 MB of memory: up to 20 MB each, and two for each requester.
 2. **The policy first.** The repository and the branch have to match a `git-push` rule, and the requester needs a `git-read` rule for the same repository. A pattern is a whole name, or a start followed by `*`. `branches` is for making, moving and deleting them, and `tags` only for new ones: a rule for every branch gives no tag. Several at once, and a new branch at a commit that GitHub already has in another one (unless it is the main one), are refused.
 3. **Nedry looks by itself, with the key that only reads.** A unit as `nedry-ext` asks GitHub for the branch and gets its last commit, without the content of the files: about 100 KB for a repository of 20 MB. Another one, without network and without any key, opens the pack next to that and lists the commits and the changed files. It cannot count the changed lines, because the old files are not there. That one also has a user that nothing else has, and cannot open any socket: as `nedry-ext` it could reach a program that has a key at that moment. A new branch is compared with the main one of the repository. The pack comes from the requester, so opening it is the dangerous part: it has limits of size, memory and time, checks every object (`fsck`), and never makes a working copy or runs a hook.
 4. **The person sees** the repository, the branch, both commits, and the commits and files that Nedry computed, never a summary of the requester. In red: a push that is not a plain advance of the branch, and one that changes `.github/workflows`, because it runs with the secrets of the repository. If the lists do not fit whole, the page says how much is missing.
 5. **What is signed** is the repository, the branch, the old and the new commit and the SHA-256 of the pack, with a context of its own (`nedry/v1/push`): a signature for a push is worthless for a command, and the other way round.
-6. **Then the gate of the repository does it.** The host asks the hub for a token of the weak app, and a unit as `nedry-ext` takes the push and the answer of the passkey to the gate, which checks everything again and pushes to that one branch. Git gets the old commit too: if somebody moved the branch in between, nothing is pushed and the requester has to ask again. No host has a key that can write.
+6. **Then the keeper does it.** The host sends it the signed request, the answer of the phone and the pack, through the hub. [The keeper](#writing-to-github-the-keeper) checks everything again and pushes to that one branch. No host has a key that can write.
 
-If Nedry cannot prove that the push only advances the branch, it shows it as forced. After a merge, the pack has commits whose parents are not in it: Nedry ends the history there, which can hide that one commit comes after another but never invent it, and says that older commits are missing. The branches are a limit of the policy of the host, and of the gate again. In a public repository, GitHub's own rules should protect `main` as well.
+If Nedry cannot prove that the push only advances the branch, it shows it as forced. After a merge, the pack has commits whose parents are not in it: Nedry ends the history there, which can hide that one commit comes after another but never invent it, and says that older commits are missing. The branches are a limit of the policy of the host; the keeper refuses the main one again. In a public repository, GitHub's own rules should protect `main` as well.
 
 **Deleting a branch.** The signed request has no new commit (`"new": null`, which has to be written: a request without it is not valid), and there is no pack. The page is always red, shows the last commit of the branch, and says that what is only there is lost. GitHub deletes it only if it is still at that commit.
 
@@ -500,14 +448,9 @@ If Nedry cannot prove that the push only advances the branch, it shows it as for
 
 ### Keys created on demand
 
-Nobody creates keys by hand. The read key is made on the host, never leaves it, and is registered at GitHub as `nedry/<host>/<requester>/read` when [access is given](#writing-to-github-the-gate-of-each-repository). Two requesters that use the same repository have two keys, so GitHub shows who used each one, and one can be removed without the other.
+Nobody creates keys by hand. The read key is made on the host, never leaves it, and is registered at GitHub as `nedry/<host>/<requester>/read` when [access is given](#writing-to-github-the-keeper). Two requesters that use the same repository have two keys, so GitHub shows who used each one, and one can be removed without the other. The write key is made by the keeper, as `nedry/keeper/write`, and never leaves it.
 
-- What the page keeps is a vault (`web/access/vault.js`): the key of the app and what it learned of each host, with AES-256-GCM. The hub has the only copy (`access.json`, `crates/nedry-hub/src/vault.rs`), so a phone that is lost or that cleans its storage loses nothing. It takes a new version only from the same page and with one of the same passkeys, so another web page cannot put something else there. To start again, the owner removes that file. A hub that was broken into can only give back an older copy, or none.
-- The page makes the app itself, from a manifest: the owner only says yes at GitHub, and the key goes from there to the vault. It asks for `administration`, `contents` and `workflows`, and each token is for one repository.
-- What it does for a repository (`web/access/github.js`): the gate, read-only as the default of the other workflows, the rule for the main branch if the repository is public, and last the key that reads. It stops, and asks again, if another workflow gives itself permission to write code: one that runs what is in a branch could change the main one.
-- **The page needs an address of its own.** Everything on the same origin can use its passkey. The Pages of all the projects of an owner share one (`OWNER.github.io`), so it cannot be there next to a project where agents push.
-- The key of the vault can be wrapped for several passkeys, so a backup one can open it too. The page does not have a way to add one yet: today it is one passkey, that the password manager of the phone copies to the other devices. If all are lost, the owner makes another credential at GitHub and revokes the old one.
-- `nedry key list` lists every key. Taking a repository or a requester out of the policy stops its use on the host at once.
+- `nedry key list` lists the keys of the host. Taking a repository or a requester out of the policy stops its use on the host at once.
 - The module is per platform: GitHub first; others (GitLab, Gitea) only need their own.
 
 ## 8. Command line
@@ -631,8 +574,8 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 | `POST /api/v1/pairings`, `GET .../{id}/answer` | host | Ask to be added, and get the approver's keys ([section 11](#adding-a-host)) |
 | the same, with `page: true` | accepted host | The passkey of the page that gives access. The hub cannot check it, so it only carries the answer |
 | `GET /pair`, `POST /api/v1/pairings/{id}` | phone | Add that host, with the passkey |
-| `GET /github`, `POST /api/v1/github/app` | phone | Makes the [App that starts the pushes](#writing-to-github-the-gate-of-each-repository), with the code that GitHub gives |
-| `GET`, `POST /api/v1/access/vault`, `GET /back` | phone | What the [page that gives access](#writing-to-github-the-gate-of-each-repository) keeps here, encrypted, and the way back from it |
+| `GET /github`, `POST /api/v1/github/app` | phone | Makes the [GitHub App of the keeper](#writing-to-github-the-keeper), with the code that GitHub gives |
+| `POST /api/v1/keeper` | host | Takes a signed order to the keeper, and its answer back |
 
 - **Its own node**: the hub joins the tailnet as a separate node (a Tailscale container that shares its network) and terminates TLS itself with `rustls`. Behind a shared reverse
   proxy it would only see internal addresses, and could not tell who connects. The hub asks the node's local API for the certificate (`TS_PERMIT_CERT_UID` allows it to that user only), keeps the key in memory, and asks again every hour, so a renewal needs no restart. PEM files are the other option.
@@ -872,7 +815,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 **Tested on a real phone** (iOS, Safari 27.3, 2026-12-28) with a throwaway page and server:
 
 - The platform passkey returned the same PRF secret every time, in Safari and as a home-screen web app: the ML-DSA-65 public key was identical in both, and the server verified both signatures.
-- What was encrypted with a PRF-derived key in Safari was decrypted from the home-screen app, as the [strong GitHub App](#writing-to-github-the-gate-of-each-repository) needs.
+- What was encrypted with a PRF-derived key in Safari was decrypted from the home-screen app.
 - **One passkey works on several devices**: a passkey created on the phone and synced by the platform account gave the same ML-DSA-65 key on a computer (Firefox 162, fingerprint), which also decrypted what the
   phone had encrypted. One enrollment covers both devices. Safari on the Mac was not tested.
 - **Safari did not return the public key** through `getPublicKey()` when the passkey was created. The page must also send the attestation object, and enrollment reads the key from there.
@@ -927,7 +870,8 @@ Traefik router of every second view uses a `pq-only` TLS option.
 | Traefik → `nedry-view` | Plain HTTP inside one host's Docker network | Not TLS, never leaves the host |
 | Request hash, tokens, ids | SHA-256 and 256-bit random values | Enough against known quantum attacks |
 | `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them |
-| Host and hub → GitHub's API, to give a push to the gate | **Classical**: X25519MLKEM768 is offered, and GitHub does not take it | The content of a push goes there, so whoever records it could read it one day. The hub only sends and gets tokens, which last an hour |
+| Keeper → GitHub's SSH, with the code | Hybrid key exchange, and nothing else is accepted | |
+| Keeper → GitHub's API | **Classical**: X25519MLKEM768 is offered, and GitHub does not take it | No code goes there: tokens of an hour, public keys and the text of pull requests. The key of the App comes that way once, when it is made |
 | Phone → GitHub's API, to set up a repository | **Classical**: GitHub does not accept X25519MLKEM768 there (checked 2026-12-28) | It carries public keys and tokens that expire in an hour or less, so recording it is of no use later |
 | Identity with OIDC (only if enabled) | Its tokens are usually signed with RSA or ECDSA | **Not post-quantum**, but it only controls who can see requests |
 | TLS certificates | RSA or ECDSA | **Not post-quantum**: public CAs do not issue such certificates yet |
