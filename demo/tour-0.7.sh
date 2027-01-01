@@ -80,6 +80,7 @@ echo "The keeper is the only part that can write to GitHub. It takes nothing fro
 echo '$ sudo nedry keeper trust | docker exec -i keeper nedry-keeper trust'
 root nedry keeper trust | docker exec -i nedry-demo-keeper nedry-keeper trust
 echo "On the phone, the settings say the level, its risk, and that host: https://$name/settings"
+echo "Only look: GitHub and its App are pretend here, so the button that chooses repositories goes to a page that does not exist. One is ready."
 enter
 
 step "2/8  The agent asks for a repository"
