@@ -371,6 +371,21 @@ nedry ssh backup-host -- systemctl status restic
   and then gives `api-read` or `api-write` only to the requesters that need it. The SSH keys themselves sign with a classical algorithm.
 - **Before turning it on**: remove the credentials the requester has today and revoke them at the service. A credential it could have copied is not protected by moving the file.
 
+### GitHub is a module
+
+Nedry works whole without it: commands as root, scripts, other hosts and updates. Whoever wants Git turns it on, and **without that nothing of it is there**:
+
+| Where | To turn it on | Without it |
+|---|---|---|
+| Hub | `keeper` in `hub.yaml`, with its level | No keeper, no App, nothing about GitHub on the page, and no connection to GitHub |
+| Host | `github: {}` in `nedryd.yaml` | `nedry push`, `nedry access` and the helper of Git say that it is off. No key is made and no unit runs |
+| Agents | Nothing: `nedry skill` asks the host | The guide and the description of the skill say nothing about Git |
+
+- A hub can have it on for some hosts only. Reading needs only the host; writing and giving access need both.
+- A rule of Git in the policy of a host that has it off allows nothing. The rest of the policy still works, and `nedry verify` says it.
+- To turn it off, take the line out and start the service again. The keys stay until `nedry key remove`, and the App until the owner removes it at GitHub: `nedry verify` lists them.
+- An update never turns it on.
+
 ### Writing to GitHub: the keeper
 
 **Decided on 2027-01-01. It replaces the gate of each repository and the page that gives access, which were written but not published.** What it has to give:

@@ -28,13 +28,13 @@ const MARK: &str = "\n  managed-by: nedry\n";
 const STUB: &str = "\
 ---
 name: nedry
-description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files.
+description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files. Use it also before any git clone, pull or push to GitHub, and to open a pull request or create a repository, because Nedry may have the only keys.
 metadata:
   managed-by: nedry
-  version: \"1\"
+  version: \"2\"
 ---
 
-Run `nedry skill show` and follow that guide before you ask for anything. It is the one for the installed version.
+Run `nedry skill show` and follow that guide before you ask for anything, or use GitHub. It is the one for the installed version.
 
 If the command does not exist, Nedry is not on this host: tell the person, and do not look for another way to get privileges.
 ";
@@ -332,6 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_learns_that_git_goes_through_nedry() {
+        // The description is all that an agent sees before it opens the guide.
+        let description = STUB.lines().find(|l| l.starts_with("description: ")).unwrap();
+        for word in ["clone", "pull", "push", "pull request", "GitHub", "root"] {
+            assert!(description.contains(word), "{word}");
+        }
+        // Two dots and a space would make it something else for a YAML parser.
+        let value = description.trim_start_matches("description: ");
+        assert!(value.len() < 1024 && !value.contains(": ") && !value.contains(" #"));
+        let text = guide();
+        for what in
+            ["nedry git setup", "nedry push --reason", "nedry access --reason", "nedry access --new", "Never the main branch"]
+        {
+            assert!(text.contains(what), "{what}");
+        }
+    }
+
+    #[test]
     fn a_mark_outside_the_header_does_not_make_it_ours() {
         let dir = std::env::temp_dir().join(format!("nedry-skill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -340,7 +358,7 @@ mod tests {
             state(&dir)
         };
         assert_eq!(seen(STUB), State::Current);
-        assert_eq!(seen(&STUB.replace("\"1\"", "\"0\"")), State::Outdated);
+        assert_eq!(seen(&STUB.replace("\"2\"", "\"1\"")), State::Outdated);
         assert_eq!(seen("---\nname: nedry\n---\nmine\n"), State::Foreign);
         assert_eq!(seen("---\nname: nedry\n---\nThe other one says\n  managed-by: nedry\n"), State::Foreign);
         assert_eq!(seen(""), State::Foreign);

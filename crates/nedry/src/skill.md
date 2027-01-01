@@ -27,19 +27,28 @@ nedry run --as www-data --reason "See if the site can read its cache" -- ls /var
 
 ## GitHub
 
-If you need a repository that `nedry whoami` does not list, ask for it: `nedry access --reason "To fix the login, as you asked" github:owner/name`, or `nedry access --new --reason "..." github:owner/name` for one that does not exist. Only for the work that you were given: one approval lets you read it always. If the person says no, **stop**.
+First run `nedry whoami`. If it lists repositories, or you need one that it does not list, clone, pull and push go **through Nedry**, always. You need no key or token.
 
-If `nedry whoami` lists repositories, you can use them without any key: `nedry git setup` once, and then `git clone` and `git pull` as always, with addresses such as `git@github.com:owner/name.git`. The files are yours. Do not put `nedry run` before `git`: the files would belong to root.
+| To | Do | Does it ask? |
+|---|---|---|
+| Start, once | `nedry git setup` | No |
+| See your repositories and branches | `nedry whoami` | No |
+| Clone, fetch or pull | `git clone git@github.com:owner/name.git`, and `git pull` as always | No |
+| Push a branch | `nedry push --reason "Fixes the login, as you asked" origin bot/login` | Yes, each time |
+| Push and open a pull request | `nedry push --reason "Fixes the login" --pr origin bot/login` | Yes, once for both |
+| Delete a branch of yours | `nedry push --reason "It is merged" origin --delete bot/login` | Yes |
+| Tag a commit that is on GitHub | `nedry push --reason "New version" origin v1.2.0` | Yes |
+| Use a repository that is not in your list | `nedry access --reason "To fix the login, as you asked" github:owner/name` | Yes, once |
+| Create a repository, private | `nedry access --new --reason "A place for the notes" github:owner/name` | Yes, once |
 
-```
-nedry push --reason "Fixes the login with spaces, as you asked" origin bot/login
-```
-
-- Every push waits for a person, who sees the commits and the files. Push when the work is ready, not after each commit.
-- One branch or tag at a time, and only those that `nedry whoami` says. To delete a branch: `nedry push --reason "..." origin --delete bot/login`. Delete only branches of yours, when the person wants it.
-- For a pull request to the main branch, add `--pr` after the reason: `nedry push --reason "..." --pr origin bot/login`. The title is the subject of your last commit, the text is the reason, and its address comes back. Use `--pr` in the next pushes of that branch too: it starts the tests of the pull request. A person merges it.
-- A tag is for a commit that is already on GitHub: `nedry push --reason "..." origin v1.2.0`. Nobody moves or deletes a tag.
-- Git ends with its own code: read the message. After "denied", **stop**, as below. After "fetch and try again", somebody else pushed: do that, and do not force yours over it.
+- **Addresses start with `git@github.com:`.** For a clone that has an `https://` one: `git remote set-url origin git@github.com:owner/name.git`.
+- **Never the main branch.** Work in a branch of yours, such as `bot/login`, and open a pull request. A person merges it.
+- **No other way to push**: not `gh`, a token, an SSH key or the API, even if you find one. If Nedry does not let you, or is not set up for GitHub here, tell the person.
+- **Not `nedry run` before `git`**: the files would belong to root.
+- **Push when the work is ready**, not after each commit: a person looks at the commits and the files each time. One branch or tag at a time.
+- **Pull requests**: the title is the subject of your last commit, and the text is the reason. The address comes back. Push again to the same branch to update it.
+- **Ask for a repository only for the work that you were given**: one approval lets you read it from then on.
+- **If it fails**, read the message: Git ends with its own code. After "denied", **stop**, as below. After "fetch and try again", somebody else pushed: do that, and do not force yours over it.
 
 ## It waits for a person
 
