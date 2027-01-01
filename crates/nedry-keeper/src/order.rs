@@ -134,7 +134,7 @@ fn sealed(bytes: &[u8], seal: &HostSeal, context: &[u8], host: &Trusted) -> bool
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aws_lc_rs::rand::SystemRandom;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
@@ -145,7 +145,7 @@ mod tests {
     const ORIGIN: &str = "https://nedry.example.com";
     const RP: &str = "nedry.example.com";
 
-    struct HostKey(EcdsaKeyPair, PqdsaKeyPair);
+    pub struct HostKey(EcdsaKeyPair, PqdsaKeyPair);
     impl HostKey {
         fn new() -> Self {
             HostKey(
@@ -165,13 +165,13 @@ mod tests {
         Forge { context: Some(context), challenge: Some(challenge(context, bytes)), ..Forge::default() }
     }
 
-    struct World {
-        host: HostKey,
-        phone: SoftKey,
-        known: Vec<Trusted>,
+    pub struct World {
+        pub host: HostKey,
+        pub phone: SoftKey,
+        pub known: Vec<Trusted>,
     }
 
-    fn world() -> World {
+    pub fn world() -> World {
         let (host, phone) = (HostKey::new(), SoftKey::new());
         let pinned = PinnedKey {
             approver: "admin".into(),
@@ -191,32 +191,42 @@ mod tests {
         World { host, phone, known }
     }
 
-    fn asked() -> Value {
+    pub fn asked() -> Value {
         json!({ "v": 1, "id": "one", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
             "repo": "github:example/web", "branch": "bot/x", "old": null, "new": "1".repeat(40), "pack_sha256": "00", "pack_bytes": 1,
             "look": { "commits": [], "commits_total": 0, "files": [], "files_total": 0, "advances": true, "older_missing": false, "workflows": false }, "reason": "", "rule": "r", "created_at": 1000, "expires_at": 1300 })
     }
 
-    fn order(w: &World, what: &Value) -> Order {
+    pub fn order_for(w: &World, what: &Value) -> Order {
         let bytes = serde_json::to_vec(what).unwrap();
         let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(PUSH_CONTEXT, &bytes));
         Order { kind: OrderKind::Push, bytes: b64(&bytes), host: w.host.seal(&bytes, PUSH_HOST_CONTEXT), answer }
     }
 
+    pub fn access_for(w: &World, created: u64) -> Order {
+        let what = json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
+            "repo": "github:example/web", "create": false, "branches": ["bot/*"], "reason": "", "key_title": "t",
+            "read_key": "ssh-ed25519 READ t", "gate": "", "replaces": "", "policy_sha256": "", "created_at": created,
+            "expires_at": created.saturating_add(600) });
+        let bytes = serde_json::to_vec(&what).unwrap();
+        let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(ACCESS_CONTEXT, &bytes));
+        Order { kind: OrderKind::Access, bytes: b64(&bytes), host: w.host.seal(&bytes, ACCESS_HOST_CONTEXT), answer }
+    }
+
     #[test]
     fn a_push_with_both_signatures_is_good() {
         let w = world();
-        let good = push(&order(&w, &asked()), &w.known, 1100).unwrap();
+        let good = push(&order_for(&w, &asked()), &w.known, 1100).unwrap();
         assert_eq!((good.push().branch.as_str(), good.by()), ("bot/x", format!("signature:admin:{}", w.phone.id).as_str()));
     }
 
     #[test]
     fn without_one_of_the_signatures_it_is_refused() {
         let w = world();
-        let good = order(&w, &asked());
+        let good = order_for(&w, &asked());
         let mut other = asked();
         other["branch"] = "bot/y".into();
-        let other = order(&w, &other);
+        let other = order_for(&w, &other);
         let bytes = unb64(&good.bytes).unwrap();
         let stranger = HostKey::new();
         let half = HostSeal { es256: good.host.es256.clone(), mldsa65: stranger.seal(&bytes, PUSH_HOST_CONTEXT).mldsa65 };
@@ -263,24 +273,19 @@ mod tests {
         ] {
             let mut what = asked();
             what[field] = value.clone();
-            assert!(push(&order(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
+            assert!(push(&order_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
         }
         for (old, new) in [(one.clone(), json!(null)), (one.clone(), json!("2".repeat(40)))] {
             let mut what = asked();
             (what["branch"], what["old"], what["new"]) = (json!("refs/tags/v1"), old, new);
-            assert!(push(&order(&w, &what), &w.known, 1100).unwrap_err().contains("a tag"));
+            assert!(push(&order_for(&w, &what), &w.known, 1100).unwrap_err().contains("a tag"));
         }
     }
 
     #[test]
     fn access_needs_a_passkey_that_may_change_the_policy() {
         let mut w = world();
-        let what = json!({ "v": 1, "id": "two", "host": "host-a", "requester": nedry_core::Requester::local(1002, "bot".into()),
-            "repo": "github:example/web", "create": false, "branches": ["bot/*"], "reason": "", "key_title": "t", "read_key": "k",
-            "gate": "", "replaces": "", "policy_sha256": "", "created_at": 1000, "expires_at": 1600 });
-        let bytes = serde_json::to_vec(&what).unwrap();
-        let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(ACCESS_CONTEXT, &bytes));
-        let order = Order { kind: OrderKind::Access, bytes: b64(&bytes), host: w.host.seal(&bytes, ACCESS_HOST_CONTEXT), answer };
+        let order = access_for(&w, 1000);
         assert_eq!(access(&order, &w.known, 1100).unwrap().access().branches, ["bot/*"]);
         assert!(access(&order, &w.known, 1660).is_err());
         w.known[0].approvers[0].policy = false;

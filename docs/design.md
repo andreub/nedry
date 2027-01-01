@@ -427,6 +427,12 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 
 **Automatic rules (later).** They will live in the keeper, approved once with a signature: a requester, a repository, and branches. They can allow deleting and rewriting branches that the same requester made, or that the rule names. The keeper writes down who made each branch. Changing the workflows can only be allowed where Actions is off or GitHub protects the main branch, because a workflow on a branch can give itself permission to write.
 
+**Pull requests.** In 0.7.0 a push can open one. The rest of what `gh` does with them goes in 0.8.0, as more orders for the keeper:
+
+- *Read* (list, view, comments, checks and their logs), without asking, in the repositories that the requester can read. It needs the signature of the host, and a token that can only read.
+- *Write* (edit, comment, review, close and open again), with an approval, or with an automatic rule later.
+- *Merge* changes the main branch, so no automatic rule can allow it.
+
 **Not tried yet** with the real GitHub: the App, creating a repository with it, and a real passkey.
 
 ### How a push works
