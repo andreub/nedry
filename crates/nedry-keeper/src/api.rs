@@ -12,7 +12,7 @@ use nedry_http::{Client, ClientTls};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::github::{As, Calls};
+use crate::github::{As, Calls, plain};
 
 type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -104,17 +104,43 @@ impl Api {
         let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
         let answer = client.send_reusing(&mut None, TIMEOUT, method, &path, &extra, &body, MAX_ANSWER);
         let answer = answer.map_err(|e| format!("GitHub did not answer: {e}"))?;
+        let wait = match answer.status {
+            403 | 429 => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let header = |name: &str| answer.head.header(name);
+                let all = ["retry-after", "x-ratelimit-resource", "x-ratelimit-remaining", "x-ratelimit-reset"];
+                let all: Vec<String> = all.iter().filter_map(|n| header(n).map(|v| format!("{n}: {}", plain(v)))).collect();
+                // Without this nobody can tell a limit from a permission that is missing.
+                println!("nedry-keeper: GitHub refused {method}: {} {}", answer.status, all.join(", "));
+                wait(header, now)
+            }
+            _ => None,
+        };
         if answer.body.is_empty() {
             return Ok((answer.status, Value::Null));
         }
-        let said = serde_json::from_slice(&answer.body);
+        let said = serde_json::from_slice::<Value>(&answer.body);
         // An error may come as a page. A good answer may not.
         match (answer.status, said) {
-            (status, Ok(said)) => Ok((status, said)),
+            (status, Ok(mut said)) => {
+                if let (Some(wait), Some(said)) = (wait, said.as_object_mut()) {
+                    said.insert("wait".into(), wait.into());
+                }
+                Ok((status, said))
+            }
             (200..=299, Err(_)) => Err("GitHub answered something else".into()),
             (status, Err(_)) => Ok((status, Value::Null)),
         }
     }
+}
+
+/// How many seconds GitHub wants to wait, if that is why it said no.
+fn wait<'a>(header: impl Fn(&str) -> Option<&'a str>, now: u64) -> Option<u64> {
+    let number = |name: &str| header(name).and_then(|v| v.parse::<u64>().ok());
+    number("retry-after").or_else(|| {
+        let reset = number("x-ratelimit-reset")?;
+        (number("x-ratelimit-remaining") == Some(0)).then(|| reset.saturating_sub(now))
+    })
 }
 
 impl Calls for Api {
@@ -159,6 +185,19 @@ pub(crate) mod tests {
     use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::rsa::KeySize;
     use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+
+    #[test]
+    fn a_limit_says_how_long() {
+        let after = |headers: &[(&str, &'static str)]| {
+            let headers = headers.to_vec();
+            wait(|name| headers.iter().find(|(n, _)| *n == name).map(|(_, v)| *v), 1000)
+        };
+        assert_eq!(after(&[("retry-after", "60")]), Some(60));
+        assert_eq!(after(&[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "1300")]), Some(300));
+        // There is room left: it is something else.
+        assert_eq!(after(&[("x-ratelimit-remaining", "4990"), ("x-ratelimit-reset", "1300")]), None);
+        assert_eq!(after(&[("retry-after", "soon")]), None);
+    }
 
     #[test]
     fn github_can_check_who_asks() {

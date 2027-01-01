@@ -27,7 +27,9 @@ fn good((status, said): (u16, Value), what: &str) -> Result<Value> {
         200..=299 => Ok(said),
         _ => {
             let why = plain(&why(&said));
-            Err(format!("{what}: GitHub answered {status} {why}").trim_end().to_owned())
+            let wait =
+                said.get("wait").and_then(Value::as_u64).map(|s| format!(". Ask again in {} minutes", s.div_ceil(60).max(1)));
+            Err(format!("{what}: GitHub answered {status} {why}").trim_end().to_owned() + &wait.unwrap_or_default())
         }
     }
 }
@@ -39,7 +41,7 @@ fn why(said: &Value) -> String {
 }
 
 /// The other side chose the words: they go to a terminal.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 
@@ -376,6 +378,8 @@ pub(crate) mod tests {
         let other = Fake { breaks: vec![("POST /user/repos", 422)], ..Fake::default() };
         let said = give(&other, &access(true), WRITE, &|| false).unwrap_err();
         assert!(said.contains("GitHub answered 422") && !said.contains("--new"), "{said}");
+        let full = good((403, json!({ "message": "Rate Limit Exceeded", "wait": 61 })), "the new repository").unwrap_err();
+        assert_eq!(full, "the new repository: GitHub answered 403 Rate Limit Exceeded. Ask again in 2 minutes");
         let lost = Fake { breaks: vec![("POST /user/repos", 0)], ..Fake::default() };
         assert!(give(&lost, &access(true), WRITE, &|| false).unwrap_err().contains("not known"));
     }
