@@ -26,10 +26,16 @@ fn good((status, said): (u16, Value), what: &str) -> Result<Value> {
     match status {
         200..=299 => Ok(said),
         _ => {
-            let why = plain(said.get("message").and_then(Value::as_str).unwrap_or_default());
+            let why = plain(&why(&said));
             Err(format!("{what}: GitHub answered {status} {why}").trim_end().to_owned())
         }
     }
+}
+
+/// What GitHub says: the reason is often only in the details.
+fn why(said: &Value) -> String {
+    let details = said.get("errors").and_then(Value::as_array).into_iter().flatten().map(|e| text(e, "message"));
+    std::iter::once(text(said, "message")).chain(details).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ")
 }
 
 /// The other side chose the words: they go to a terminal.
@@ -147,7 +153,7 @@ fn create(api: &impl Calls, repo: &Repo) -> Result<()> {
     let answer = api
         .call(As::Token(&maker), "POST", &path, &body)
         .map_err(|e| format!("it is not known if the repository was created ({e}): look at GitHub before you ask again"))?;
-    if answer.0 == 422 {
+    if answer.0 == 422 && why(&answer.1).contains("already exists") {
         return Err("there is a repository with that name already: ask for it without --new".into());
     }
     good(answer, "the new repository").map(|_| ())
@@ -279,7 +285,10 @@ pub(crate) mod tests {
                 ("POST", ["user", "repos"]) => {
                     let name = format!("example/{}", body["name"].as_str().unwrap());
                     if self.repos.borrow().iter().any(|(n, _)| *n == name) {
-                        (422, json!({ "message": "name already exists" }))
+                        {
+                            let details = json!([{ "field": "name", "message": "name already exists on this account" }]);
+                            (422, json!({ "message": "Repository creation failed.", "errors": details }))
+                        }
                     } else {
                         self.repos.borrow_mut().push((name, body["private"] == true));
                         (201, json!({}))
@@ -364,6 +373,9 @@ pub(crate) mod tests {
         let old = with(true);
         assert!(give(&old, &access(true), WRITE, &|| false).unwrap_err().contains("without --new"));
         assert!(titles(&old).is_empty());
+        let other = Fake { breaks: vec![("POST /user/repos", 422)], ..Fake::default() };
+        let said = give(&other, &access(true), WRITE, &|| false).unwrap_err();
+        assert!(said.contains("GitHub answered 422") && !said.contains("--new"), "{said}");
         let lost = Fake { breaks: vec![("POST /user/repos", 0)], ..Fake::default() };
         assert!(give(&lost, &access(true), WRITE, &|| false).unwrap_err().contains("not known"));
     }
