@@ -67,6 +67,11 @@ pub fn main(order: &str, args: &[String]) -> i32 {
     i32::from(order == "status" && !trouble.is_empty())
 }
 
+/// Whether this host has the module of GitHub. Nothing if Nedry does not answer.
+pub fn github() -> Option<bool> {
+    ask(rustix::process::geteuid().is_root(), false).ok().map(|r| r.github)
+}
+
 fn ask(root: bool, hosts: bool) -> Result<Report, String> {
     let path = if root { std::env::var("NEDRY_SOCKET").unwrap_or_else(|_| ROOT_SOCKET.into()) } else { cli::socket() };
     let mut stream = UnixStream::connect(&path).map_err(|e| match e.kind() {

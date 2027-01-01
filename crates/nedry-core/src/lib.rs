@@ -1231,6 +1231,9 @@ pub struct Report {
     pub requester: Option<Requester>,
     /// What the policy gives to that requester.
     pub can: Vec<Permission>,
+    /// The module of GitHub is on in this host.
+    #[serde(default)]
+    pub github: bool,
     /// Only if it was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosts: Option<Vec<HostReport>>,

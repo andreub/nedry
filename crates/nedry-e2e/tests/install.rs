@@ -180,6 +180,21 @@ fn a_host_from_nothing_to_nothing() {
         ("chmod 777 /usr/local/bin", "bot cannot change the program", "chmod 755 /usr/local/bin"),
         ("groupadd -f docker; usermod -aG docker bot", "bot is in docker", "gpasswd -d bot docker"),
         ("chmod 666 /run/nedry/r/bot.sock", "reviewer cannot ask as bot", "systemctl restart nedryd; sleep 1"),
+        (
+            "echo 'github: {}' >> /etc/nedry/nedryd.yaml",
+            "GitHub: the hub does not have the GitHub module on",
+            "sed -i '/^github:/d' /etc/nedry/nedryd.yaml",
+        ),
+        (
+            "mkdir -p /etc/nedry/keys/bot/github/example && touch /etc/nedry/keys/bot/github/example/web.read",
+            "the module of GitHub is off and its keys are still in",
+            "rm /etc/nedry/keys/bot/github/example/web.read", // the folders do not matter
+        ),
+        (
+            "cp -p /etc/nedry/policy.yaml /root/p && printf '  - {id: r, who: bot, can: git-read, repos: [\"github:example/web\"], approval: never}\\n' >> /etc/nedry/policy.yaml",
+            "the policy has rules for GitHub and its module is off",
+            "cp -p /root/p /etc/nedry/policy.yaml",
+        ),
     ] {
         ok("nedry verify");
         ok(harm);

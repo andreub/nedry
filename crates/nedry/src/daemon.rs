@@ -474,6 +474,7 @@ impl Daemon {
             hub: self.hub.link(),
             undelivered: if who.is_none() { self.far.undelivered() } else { 0 },
             requester: who.cloned(),
+            github: self.config.github.is_some(),
             ..Report::default()
         };
         let rules = config::lock_shared(&self.dir).and_then(|_lock| {

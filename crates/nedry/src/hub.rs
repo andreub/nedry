@@ -87,6 +87,22 @@ pub struct Hub {
     link: Arc<Mutex<HubReport>>,
 }
 
+/// What the hub answers about the keeper: nothing if this host can use it, or why not.
+pub fn keeper_says(status: u16, body: &[u8]) -> std::result::Result<(), String> {
+    if status != 200 {
+        return Err("the hub does not have the GitHub module on".into());
+    }
+    let state: KeeperState = serde_json::from_slice(body).map_err(|_| "the hub did not say how the keeper is")?;
+    match state {
+        KeeperState { error: Some(why), .. } => Err(format!("the keeper does not work: {why}")),
+        KeeperState { host: false, .. } => {
+            Err("the keeper does not know this host yet. The admin has to give it what `sudo nedry keeper trust` prints".into())
+        }
+        KeeperState { app: false, .. } => Err("the keeper has no GitHub App yet: create it in the settings of the hub".into()),
+        _ => Ok(()),
+    }
+}
+
 impl Hub {
     pub fn new(client: Client, host: String, code: String) -> Self {
         let (reports, queue) = channel::<Report>();
@@ -277,21 +293,7 @@ impl Hub {
     /// Whether the keeper can do something for this host. Asked before anybody has to approve it.
     pub fn keeper_ready(&self) -> std::result::Result<(), String> {
         let (status, body) = self.get_now("/api/v1/keeper").map_err(|e| format!("the hub cannot be reached: {e}"))?;
-        if status != 200 {
-            return Err("the hub does not have the GitHub module on".into());
-        }
-        let state: KeeperState = serde_json::from_slice(&body).map_err(|_| "the hub did not say how the keeper is")?;
-        match state {
-            KeeperState { error: Some(why), .. } => Err(format!("the keeper does not work: {why}")),
-            KeeperState { host: false, .. } => {
-                Err("the keeper does not know this host yet. The admin has to give it what `sudo nedry keeper trust` prints"
-                    .into())
-            }
-            KeeperState { app: false, .. } => {
-                Err("the keeper has no GitHub App yet: create it in the settings of the hub".into())
-            }
-            _ => Ok(()),
-        }
+        keeper_says(status, &body)
     }
 
     /// Gives the keeper something that was approved, and waits until it is done. What it says, which may be nothing.

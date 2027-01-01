@@ -197,6 +197,11 @@ impl Rule {
 }
 
 impl Policy {
+    /// Some rule needs the module of GitHub.
+    pub fn uses_github(&self) -> bool {
+        self.rules.iter().any(|r| matches!(r.can, Can::GitRead | Can::GitPush))
+    }
+
     /// Every approver that some rule names.
     pub fn approvers(&self) -> std::collections::BTreeSet<&str> {
         self.rules.iter().flat_map(|r| r.approvers.iter().map(String::as_str)).collect()

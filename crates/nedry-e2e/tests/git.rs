@@ -357,8 +357,17 @@ fn the_keeper_gets_its_app_with_a_code_and_keeps_it() {
         assert_eq!(w.call(Some(w.token("host-a")), method, path, b"").0, 404, "{method} {path}");
     }
     assert!(!String::from_utf8_lossy(&w.call(None, "GET", "/settings", b"").1).contains("\"level\""));
+    // What the agents of this host read about Git: nothing until it is on.
+    let guide = |w: &World| {
+        let mut show = Command::new(binary("nedry"));
+        show.args(["skill", "show"]).env("NEDRY_SOCKET", w.socket("host-a", "bot")).uid(BOT).gid(BOT);
+        String::from_utf8(show.output().unwrap().stdout).unwrap()
+    };
+    assert!(!guide(&w).contains("nedry push") && guide(&w).contains("nothing to do with Git on this host"));
     let address = address(&w, &server);
     w.module(&api, &address, false);
+    w.connected();
+    assert!(guide(&w).contains("nedry push"));
     let bring = |w: &World, origin: &str, code: &str| w.post(origin, "/api/v1/github/app", &json!({ "code": code }));
     assert_eq!(bring(&w, "https://evil.example.com", "the-code"), 403);
     for bad in ["", "../../app", "a?b", "a b", &"a".repeat(201), "another"] {

@@ -406,7 +406,7 @@ GitHub cannot give a key for "every branch but `main`". So one small program has
 | 2, `apart` (recommended) | A container of its own, without ports, that the hub reaches by a socket | Whoever gets root on that machine. The hub is not enough | One more container |
 | 3, control repository (not in 0.7.0) | A workflow in a private repository, with the credentials as its secrets | Whoever controls that repository or the GitHub account. The servers are not enough | Slower, and minutes of GitHub Actions |
 
-There is no silent default: without `keeper` in `hub.yaml` nobody can write to GitHub. Level 1 has to be written together with `accept_risk: true`. The settings page and `nedry verify` say which level is on. Going to another level means new credentials, and revoking the old ones.
+There is no silent default: without `keeper` in `hub.yaml` nobody can write to GitHub. Level 1 has to be written together with `accept_risk: true`. The settings page says which level is on, and `nedry verify` if this host can use it. Going to another level means new credentials, and revoking the old ones.
 
 **What it has**
 

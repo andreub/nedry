@@ -64,7 +64,9 @@ fn public(key: &Path) -> PathBuf {
 }
 
 fn add(dir: &Path, who: &str, repo: &Repo) -> Result<(), String> {
-    let host = config::load(dir)?.host;
+    let config = config::load(dir)?;
+    config.github()?;
+    let host = config.host;
     if !config::requesters(dir)?.contains_key(who) {
         return Err(format!("{who:?} is not a requester of this host"));
     }
@@ -107,6 +109,13 @@ pub fn make(dir: &Path, host: &str, who: &str, repo: &Repo) -> Result<(String, b
     }
     let text = std::fs::read_to_string(public(&key)).map_err(|e| format!("{}: {e}", public(&key).display()))?;
     Ok((text.trim().to_owned(), new))
+}
+
+/// Whether there is any key there. A folder without one does not count.
+pub fn any(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|all| {
+        all.flatten().any(|one| one.file_type().is_ok_and(|kind| if kind.is_dir() { any(&one.path()) } else { true }))
+    })
 }
 
 /// Takes away a key that was made for an access that nobody gave.
