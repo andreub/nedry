@@ -91,7 +91,7 @@ async function notifications(key) {
 /** Only when the hub has the module of GitHub on. */
 function gitCard({ level, app, hosts, error }) {
   const state = error ? [el('p', { class: 'status bad' }, `${T.gitError} `, ...safe(error))]
-    : [el('p', {}, app ? T.gitHas : T.gitNone), el('p', {}, el('a', { href: '/github' }, app ? T.gitSee : T.gitStart)),
+    : [el('p', {}, app ? T.gitHas : T.gitNone), el('p', {}, el('a', { class: 'more', href: '/github' }, app ? T.gitSee : T.gitStart)),
       ...(hosts.length ? [el('p', {}, `${T.gitHosts} `, ...safe(hosts.join(', ')))] : [el('p', {}, T.gitNoHosts), command(['sudo', 'nedry', 'keeper', 'trust'])])];
   return card('', ...state, small(T.gitLevel[level]));
 }
