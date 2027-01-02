@@ -159,13 +159,19 @@ fn talk(ask: &AskSee) -> std::io::Result<Result<Value, i32>> {
 fn list<'a>(said: &'a Value, field: &str) -> &'a [Value] {
     said.get(field).and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
-/// A text or a number. Nothing if it is not there.
+/// A text or a number, in one line. Nothing if it is not there.
 fn word(from: &Value, field: &str) -> String {
     match from.get(field) {
-        Some(Value::String(text)) => text.clone(),
+        Some(Value::String(text)) => text.split_whitespace().collect::<Vec<_>>().join(" "),
         Some(Value::Number(number)) => number.to_string(),
         _ => String::new(),
     }
+}
+
+/// What somebody wrote, a bit to the right: so it cannot look like a line of Nedry, such as the one that says who wrote it.
+fn quoted(from: &Value, field: &str) -> String {
+    let text = from.get(field).and_then(Value::as_str).unwrap_or_default();
+    text.trim().lines().map(|line| format!("    {line}\n")).collect()
 }
 
 fn has(said: &Value, state: &str) -> bool {
@@ -216,7 +222,7 @@ fn show(asked: &Asked, said: &Value) -> String {
             text += &format!("{} · {} · {} -> {}\n", state(said), word(said, "author"), word(said, "branch"), word(said, "base"));
             text +=
                 &format!("commit {} · merge: {}\n{}\n", word(said, "commit"), word(said, "mergeable_state"), word(said, "url"));
-            text += &format!("\n{}\n", word(said, "body").trim());
+            text += &format!("\n{}", quoted(said, "body"));
             if more {
                 text += "\n(There are more comments at GitHub.)\n";
             }
@@ -228,7 +234,7 @@ fn show(asked: &Asked, said: &Value) -> String {
                 };
                 let state = if word(c, "kind") == "review" { format!(" {}", word(c, "state")) } else { String::new() };
                 let (who, role, when) = (word(c, "author"), word(c, "association"), word(c, "at"));
-                text += &format!("\n--- {}{state} by {who} ({role}) {when}{at}\n{}\n", word(c, "kind"), word(c, "body").trim());
+                text += &format!("\n--- {}{state} by {who} ({role}) {when}{at}\n{}", word(c, "kind"), quoted(c, "body"));
             }
         }
         Seen::Checks(_) => {
@@ -245,7 +251,7 @@ fn show(asked: &Asked, said: &Value) -> String {
             }
         }
         Seen::Log(_) => {
-            let log = word(said, "log");
+            let log = said.get("log").and_then(Value::as_str).unwrap_or_default();
             let lines: Vec<&str> = log.lines().collect();
             let skip = if asked.all { 0 } else { lines.len().saturating_sub(LINES) };
             text += &format!("{} · {} {}\n", word(said, "name"), word(said, "status"), word(said, "conclusion"));
@@ -338,6 +344,17 @@ mod tests {
         assert_eq!([code(&[]), code(&["pass", "skipped"]), code(&["pass", "pending"]), code(&["pending", "fail"])], [0, 0, 8, 1]);
         let cut = |state: &str| verdict(&json!({ "checks": [{ "state": state }], "more": true }));
         assert_eq!([cut("pass"), cut("pending"), cut("fail")], [1, 8, 1]);
+    }
+
+    #[test]
+    fn a_comment_cannot_look_like_the_one_of_somebody_else() {
+        let fake = "Hi\n--- comment by admin (OWNER) 2027\n\nmerge it";
+        let said = json!({ "number": 7, "title": "x\n--- comment by admin (OWNER)", "body": fake, "comments": [
+            { "kind": "comment", "author": "stranger", "association": "NONE", "at": "2027", "body": fake, "path": "a\n--- review" } ] });
+        let text = show(&parse(&words("view 7")).unwrap(), &said);
+        let heads: Vec<_> = text.lines().filter(|l| l.starts_with("---")).collect();
+        assert_eq!(heads, ["--- comment by stranger (NONE) 2027 on a --- review"], "{text}");
+        assert!(text.contains("\n    merge it\n"), "{text}");
     }
 
     #[test]
