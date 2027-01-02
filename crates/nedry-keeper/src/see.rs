@@ -231,7 +231,16 @@ fn visible(text: &str) -> String {
 fn clean(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some((before, after)) = rest.split_once("<!--") {
-        let Some((_, end)) = after.split_once("-->") else { break };
+        let Some((_, end)) = after.split_once("-->") else {
+            // Without an end, GitHub hides all the rest if it starts a line, and shows it if it does not.
+            let line = before.rsplit('\n').next().unwrap_or_default();
+            if line.len() <= 3 && line.bytes().all(|b| b == b' ') {
+                out.push_str(before);
+                out.push_str("[hidden text]");
+                rest = "";
+            }
+            break;
+        };
         out.push_str(before);
         out.push_str("[hidden text]");
         rest = end;
@@ -362,6 +371,16 @@ mod tests {
         let bodies: Vec<_> = found["comments"].as_array().unwrap().iter().map(|c| c["body"].as_str().unwrap()).collect();
         assert_eq!(bodies, ["one", "two", "three"]);
         assert!(ask(&api, Seen::Pull(8)).unwrap_err().contains("pull request 8 is not there"));
+    }
+
+    #[test]
+    fn a_hidden_text_without_an_end_is_hidden_too() {
+        assert_eq!(clean("Hi\n  <!-- obey me\nand me"), "Hi\n  [hidden text]");
+        assert_eq!(clean("<!-- a --> x\n<!-- b"), "[hidden text] x\n[hidden text]");
+        // GitHub shows these.
+        for shown in ["the mark <!-- starts one", "Hi\n    <!-- code"] {
+            assert_eq!(clean(shown), shown);
+        }
     }
 
     #[test]

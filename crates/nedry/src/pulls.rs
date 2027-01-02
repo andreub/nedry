@@ -27,7 +27,7 @@ Options:
   --json          everything, as JSON
   --wait          wait until no check is pending, up to an hour
   --all           not only the last 200 lines: as much as arrives (the last 256 KB)
-Exit code: 0 good, 1 a check failed or it could not be read, 8 a check is pending, 122 refused, 123 not available.";
+Exit code: 0 good, 1 a check failed, or not all could be read, 8 a check is pending, 122 refused, 123 not available.";
 
 const PENDING: i32 = 8;
 /// Between two looks at the checks.
@@ -123,7 +123,7 @@ pub fn main(args: &[String]) -> i32 {
         };
         let exit = if matches!(asked.what, Seen::Checks(_)) { verdict(&said) } else { 0 };
         let none_yet = list(&said, "checks").is_empty() && start.elapsed() < NONE_YET;
-        if asked.wait && (exit == PENDING || none_yet) && start.elapsed() < WAIT {
+        if asked.wait && (has(&said, "pending") || none_yet) && start.elapsed() < WAIT {
             std::thread::sleep(PAUSE);
             continue;
         }
@@ -168,12 +168,18 @@ fn word(from: &Value, field: &str) -> String {
     }
 }
 
+fn has(said: &Value, state: &str) -> bool {
+    list(said, "checks").iter().any(|c| word(c, "state") == state)
+}
+
 fn verdict(said: &Value) -> i32 {
-    let any = |state: &str| list(said, "checks").iter().any(|c| word(c, "state") == state);
-    if any("fail") {
+    if has(said, "fail") {
         1
-    } else if any("pending") {
+    } else if has(said, "pending") {
         PENDING
+    } else if said.get("more") == Some(&Value::Bool(true)) {
+        // One that is not in the list may have failed.
+        1
     } else {
         0
     }
@@ -235,7 +241,7 @@ fn show(asked: &Asked, said: &Value) -> String {
                 text += "No checks.\n";
             }
             if more {
-                text += "There are more at GitHub.\n";
+                text += "The list is not complete, so this is not good yet: see the rest at GitHub.\n";
             }
         }
         Seen::Log(_) => {
@@ -330,6 +336,8 @@ mod tests {
         let code =
             |states: &[&str]| verdict(&json!({ "checks": states.iter().map(|s| json!({ "state": s })).collect::<Vec<_>>() }));
         assert_eq!([code(&[]), code(&["pass", "skipped"]), code(&["pass", "pending"]), code(&["pending", "fail"])], [0, 0, 8, 1]);
+        let cut = |state: &str| verdict(&json!({ "checks": [{ "state": state }], "more": true }));
+        assert_eq!([cut("pass"), cut("pending"), cut("fail")], [1, 8, 1]);
     }
 
     #[test]

@@ -280,7 +280,7 @@ nedry push --reason "New version" origin v1.2.0                   # a tag, of a 
 
 nedry pr list                                                     # pull requests, to read: it does not ask
 nedry pr view 7                                                   # with its comments and reviews
-nedry pr checks 7 --wait                                          # waits for the checks: 0 good, 1 failed, 8 pending
+nedry pr checks 7 --wait                                          # waits for the checks: 0 good, 1 failed or not read, 8 pending
 nedry pr log 1234                                                 # the end of the log of a job that `checks` shows
 ```
 
