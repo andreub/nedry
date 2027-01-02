@@ -52,7 +52,7 @@ pub struct Daemon {
     /// Somebody is being asked for access to a repository. One at a time, because each one changes the policy.
     pub giving: AtomicBool,
     sockets: Mutex<BTreeMap<String, Socket>>,
-    reading: Mutex<BTreeMap<String, usize>>,
+    pub reading: Mutex<BTreeMap<String, usize>>,
     pub pushing: Mutex<BTreeMap<String, usize>>,
     /// What other hosts ask for here.
     pub far: Far,
@@ -369,6 +369,9 @@ impl Daemon {
         let line = nedry_http::read_line(&mut from, MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
         if let Ok(read) = serde_json::from_str(&line) {
             return self.read(stream, cli, who, &read);
+        }
+        if let Ok(ask) = serde_json::from_str(&line) {
+            return self.see(cli, who, ask);
         }
         if let Ok(push) = serde_json::from_str(&line) {
             // With what may have come already of the pack.

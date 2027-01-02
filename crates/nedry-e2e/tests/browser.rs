@@ -1557,7 +1557,8 @@ fn the_module_of_github_from_the_phone() {
     b.phase("ready");
     b.shot("G3-ready");
     let asked = b.act(json!({ "op": "manifest" }));
-    let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read" });
+    let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read",
+        "checks": "read", "statuses": "read", "actions": "read" });
     assert_eq!(asked["name"], "nedry-host-a-agents");
     assert_eq!((&asked["default_permissions"], &asked["public"]), (&wanted, &json!(false)));
     let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));

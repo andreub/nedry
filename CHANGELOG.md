@@ -6,11 +6,17 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 ### New
 
+- **Agents read pull requests without asking**: `nedry pr list`, `view` (with comments and reviews), `checks` and `log`. Only in the repositories that they can read already, and with a token that can only read.
 - **The name of the GitHub App says where a push comes from**: Nedry proposes `nedry-HOST-agents`, and says before you create it that GitHub shows that name as the author.
 
 ### Fixed
 
 - If you change the name of the App at GitHub, the button to choose its repositories goes on working.
+
+### When you update
+
+- Update the hub and the keeper first, and then the hosts.
+- To read checks and logs, a GitHub App that you made before needs three more permissions, only to read: *Checks*, *Commit statuses* and *Actions*. You give them in its settings at GitHub, and accept them where it is installed. Without them the rest works, and `nedry pr` says what is missing.
 
 ## 0.7.0 (2027-01-01)
 

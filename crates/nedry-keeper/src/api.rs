@@ -8,7 +8,7 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine;
 use nedry_core::b64;
-use nedry_http::{Client, ClientTls};
+use nedry_http::{Client, ClientTls, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -116,7 +116,7 @@ impl Api {
         Ok(slug)
     }
 
-    fn send(&self, token: Option<String>, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+    fn ask(&self, token: Option<String>, method: &str, path: &str, body: &Value) -> Result<Response> {
         let client = Client {
             tls: self.tls.clone(),
             name: self.name.clone(),
@@ -128,7 +128,11 @@ impl Api {
         let extra = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
         let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
         let answer = client.send_reusing(&mut None, TIMEOUT, method, &path, &extra, &body, MAX_ANSWER);
-        let answer = answer.map_err(|e| format!("GitHub did not answer: {e}"))?;
+        answer.map_err(|e| format!("GitHub did not answer: {e}"))
+    }
+
+    fn send(&self, token: Option<String>, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+        let answer = self.ask(token, method, path, body)?;
         let wait = match answer.status {
             403 | 429 => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -143,6 +147,16 @@ impl Api {
         };
         read(answer.status, &answer.body, wait)
     }
+}
+
+/// Where GitHub keeps its logs. The address has its own permission for some minutes, so the token does not go there.
+fn of_logs(name: &str) -> bool {
+    [".blob.core.windows.net", ".actions.githubusercontent.com"].iter().any(|end| name.ends_with(end))
+}
+
+/// The size of the whole, in `bytes 0-0/1234`.
+fn whole(range: Option<&str>) -> Option<u64> {
+    range?.rsplit_once('/')?.1.parse().ok()
 }
 
 /// The name in what GitHub says of the App `id`. It goes in an address.
@@ -190,6 +204,42 @@ impl Calls for Api {
             }
         };
         self.send(Some(token), method, path, body)
+    }
+
+    fn log(&self, token: &str, path: &str, keep: u64) -> Result<(Vec<u8>, bool)> {
+        let first = self.ask(Some(token.to_owned()), "GET", path, &Value::Null)?;
+        match first.status {
+            302 => {}
+            404 | 410 => return Err("GitHub has no log of that job: it did not end yet, or it is too old".into()),
+            status => return Err(format!("the log: GitHub answered {status}")),
+        }
+        let to = first.head.header("location").ok_or("GitHub answered something else")?;
+        let (name, address, path) = nedry_http::parse_url(to).map_err(|_| "GitHub answered something else")?;
+        if !of_logs(&name) && (&name, &address) != (&self.name, &self.address) {
+            return Err(format!("the log is at a server that is not known: {name}"));
+        }
+        let client = Client { tls: self.tls.clone(), name, address, token: None, says: None };
+        let max = usize::try_from(keep).map_err(|_| "too long")?;
+        let mut open = None;
+        let mut part = |range: String| {
+            let extra = [("Range", range.as_str())];
+            let answer = client.send_reusing(&mut open, TIMEOUT, "GET", &path, &extra, b"", max);
+            answer.map_err(|e| format!("the log did not arrive: {e}"))
+        };
+        // First its size, so that a long one is never whole in memory.
+        let size = part("bytes=0-0".into())?;
+        let size = match size.status {
+            206 => whole(size.head.header("content-range")).ok_or("the log did not say its size")?,
+            // It is empty.
+            416 => return Ok((Vec::new(), false)),
+            status => return Err(format!("the log: its server answered {status}")),
+        };
+        let start = size.saturating_sub(keep);
+        let end = part(format!("bytes={start}-{}", size.saturating_sub(1)))?;
+        if end.status != 206 {
+            return Err(format!("the log: its server answered {}", end.status));
+        }
+        Ok((end.body, start > 0))
     }
 }
 
@@ -242,6 +292,16 @@ pub(crate) mod tests {
         assert_eq!(read(500, b"<html>", None).unwrap(), (500, Value::Null));
         assert_eq!(read(204, b"", None).unwrap(), (204, Value::Null));
         assert!(read(200, b"<html>", None).is_err());
+    }
+
+    #[test]
+    fn a_log_comes_only_from_the_servers_of_github() {
+        assert!(of_logs("productionresultssa5.blob.core.windows.net") && of_logs("x.actions.githubusercontent.com"));
+        for name in ["blob.core.windows.net.example.com", "example.com", "localhost", "evilblob.core.windows.net"] {
+            assert!(!of_logs(name), "{name}");
+        }
+        assert_eq!(whole(Some("bytes 0-0/27929")), Some(27929));
+        assert!([None, Some("bytes 0-0/*"), Some("")].iter().all(|r| whole(*r).is_none()));
     }
 
     #[test]

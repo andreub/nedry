@@ -4,7 +4,7 @@ use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, P
 use nedry_approval::{PinnedKey, Site, signer};
 use nedry_core::{
     ACCESS_CONTEXT, ACCESS_HOST_CONTEXT, Access, HostSeal, MAX_REQUEST_SECONDS, Order, OrderKind, PUSH_CONTEXT,
-    PUSH_HOST_CONTEXT, Push, challenge, unb64,
+    PUSH_HOST_CONTEXT, Push, Question, SEE_HOST_CONTEXT, SealedQuestion, challenge, unb64,
 };
 use serde::de::DeserializeOwned;
 
@@ -54,6 +54,28 @@ impl GoodAccess {
     pub fn by(&self) -> &str {
         &self.by
     }
+}
+
+/// A question that a host asked. Nobody approves it, so it is never enough to change something.
+#[derive(Debug)]
+pub struct GoodQuestion(Question);
+
+impl GoodQuestion {
+    pub fn question(&self) -> &Question {
+        &self.0
+    }
+}
+
+/// It can be brought twice while it is new: it changes nothing, and whoever brings it saw the first answer already.
+pub fn question(sealed: &SealedQuestion, hosts: &[Trusted], now: u64) -> Result<GoodQuestion, String> {
+    let (_, question) = from_host::<Question>(&sealed.bytes, &sealed.host, SEE_HOST_CONTEXT, hosts, |q| &q.host)?;
+    if question.v != 1 {
+        return Err("the question is of another version of Nedry".into());
+    }
+    if question.created_at.abs_diff(now) > AHEAD {
+        return Err("the time of the question is not right: look at the clock of the host".into());
+    }
+    Ok(GoodQuestion(question))
 }
 
 pub fn push(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPush, String> {
@@ -108,12 +130,8 @@ fn open<T: DeserializeOwned>(
         OrderKind::Push => (PUSH_HOST_CONTEXT, PUSH_CONTEXT),
         OrderKind::Access => (ACCESS_HOST_CONTEXT, ACCESS_CONTEXT),
     };
-    let bytes = unb64(&order.bytes).ok_or("the order is not valid")?;
-    let said: T = serde_json::from_slice(&bytes).map_err(|_| "the order is not valid")?;
+    let (bytes, said) = from_host::<T>(&order.bytes, &order.host, of_host, hosts, &name)?;
     let host = hosts.iter().find(|h| h.host == name(&said)).ok_or("the keeper does not know that host")?;
-    if !sealed(&bytes, &order.host, of_host, host) {
-        return Err("that host did not sign this order".into());
-    }
     let site = Site { origin: &host.origin, rp_id: &host.rp_id };
     let key = signer(of_approver, &bytes, &order.answer, &site, &host.approvers)
         .map_err(|why| format!("the approval is not valid: {why:?}"))?;
@@ -122,6 +140,23 @@ fn open<T: DeserializeOwned>(
         return Err("that passkey may not give access".into());
     }
     Ok((said, format!("signature:{}:{}", key.approver, key.credential_id)))
+}
+
+/// The bytes and what they say, if the host that they name signed them.
+fn from_host<T: DeserializeOwned>(
+    bytes: &str,
+    seal: &HostSeal,
+    context: &[u8],
+    hosts: &[Trusted],
+    name: impl Fn(&T) -> &str,
+) -> Result<(Vec<u8>, T), String> {
+    let bytes = unb64(bytes).ok_or("the order is not valid")?;
+    let said: T = serde_json::from_slice(&bytes).map_err(|_| "the order is not valid")?;
+    let host = hosts.iter().find(|h| h.host == name(&said)).ok_or("the keeper does not know that host")?;
+    if !sealed(&bytes, seal, context, host) {
+        return Err("that host did not sign this order".into());
+    }
+    Ok((bytes, said))
 }
 
 fn sealed(bytes: &[u8], seal: &HostSeal, context: &[u8], host: &Trusted) -> bool {
@@ -303,6 +338,44 @@ pub(crate) mod tests {
             let mut what = asked();
             (what["branch"], what["old"], what["new"]) = (json!("refs/tags/v1"), old, new);
             assert!(push(&order_for(&w, &what), &w.known, 1100).unwrap_err().contains("a tag"));
+        }
+    }
+
+    pub fn question_for(w: &World, what: &Value) -> SealedQuestion {
+        let bytes = serde_json::to_vec(what).unwrap();
+        SealedQuestion { bytes: b64(&bytes), host: w.host.seal(&bytes, SEE_HOST_CONTEXT) }
+    }
+    pub fn wonders(created: u64) -> Value {
+        json!({ "v": 1, "host": "host-a", "requester": "bot", "repo": "github:example/web", "what": { "pull": 7 }, "created_at": created })
+    }
+
+    #[test]
+    fn only_a_new_question_of_a_known_host_is_answered() {
+        let w = world();
+        let good = question_for(&w, &wonders(1000));
+        assert_eq!(question(&good, &w.known, 1100).unwrap().question().what, nedry_core::Seen::Pull(7));
+        for now in [1121, 879] {
+            assert!(question(&good, &w.known, now).unwrap_err().contains("clock"), "{now}");
+        }
+        assert!(question(&good, &[], 1100).unwrap_err().contains("does not know"));
+        let other = question_for(
+            &w,
+            &json!({ "v": 1, "host": "host-a", "requester": "bot", "repo": "github:example/other", "what": { "pull": 7 }, "created_at": 1000 }),
+        );
+        let bytes = unb64(&good.bytes).unwrap();
+        for host in [other.host, HostKey::new().seal(&bytes, SEE_HOST_CONTEXT), w.host.seal(&bytes, PUSH_HOST_CONTEXT)] {
+            assert!(question(&SealedQuestion { host, ..good.clone() }, &w.known, 1100).unwrap_err().contains("did not sign"));
+        }
+        for (field, value) in [
+            ("v", json!(2)),
+            ("what", json!({ "pull": "7/../../other" })),
+            ("what", json!({ "merge": 7 })),
+            ("repo", json!("github:example/../other")),
+            ("more", json!(1)),
+        ] {
+            let mut what = wonders(1000);
+            what[field] = value.clone();
+            assert!(question(&question_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
         }
     }
 

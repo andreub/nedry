@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nedry_core::{
-    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, KeeperState, Order, PROTOCOL_HEADER,
-    PROTOCOL_LONG, PolicyRefused, Speaks,
+    ActivePolicy, Assertion, CREDENTIALS_HEADER, HostReport, HubMessage, HubReport, KeeperState, MAX_SEEN, Order,
+    PROTOCOL_HEADER, PROTOCOL_LONG, PolicyRefused, SealedQuestion, Speaks,
 };
 use nedry_http::{Client, Connection, Head};
 
@@ -312,6 +312,23 @@ impl Hub {
         match answer.status {
             200 => Ok(text("said").unwrap_or_default()),
             status => Err(text("why").unwrap_or_else(|| format!("the hub did not take it to the keeper ({status})"))),
+        }
+    }
+
+    /// Asks the keeper something that only reads. The answer is JSON, and the hub could read it too.
+    pub fn see(&self, question: &SealedQuestion) -> std::result::Result<Vec<u8>, String> {
+        let text = serde_json::to_vec(question).map_err(|e| e.to_string())?;
+        let mut conn = self.client.connect(KEEPER).map_err(|e| format!("the hub cannot be reached: {e}"))?;
+        let answer = self.client.send(&mut conn, "POST", "/api/v1/keeper/see", &text, MAX_SEEN.saturating_add(1024));
+        let answer = answer.map_err(|e| format!("the hub did not answer: {e}"))?;
+        match answer.status {
+            200 => Ok(answer.body),
+            404 => Err("the hub cannot do that: it is older than this host, or has the GitHub module off".into()),
+            status => {
+                let said: serde_json::Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+                let why = said.get("why").and_then(|v| v.as_str()).map(str::to_owned);
+                Err(why.unwrap_or_else(|| format!("the hub did not take it to the keeper ({status})")))
+            }
         }
     }
 

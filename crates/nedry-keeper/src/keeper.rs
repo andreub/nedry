@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nedry_core::{Order, OrderKind, Repo, sha256_of};
+use nedry_core::{Order, OrderKind, Repo, SealedQuestion, sha256_of};
 
 use crate::github::{self, Calls};
 use crate::order::{self, GRACE, GoodAccess, GoodPush};
+use crate::see;
 use crate::send::Move;
 use crate::ssh::{self, Server};
 use crate::trust;
@@ -66,6 +67,23 @@ impl<A: Calls> Keeper<A> {
             (OrderKind::Access, None) => self.access(&order::access(order, &hosts, now())?),
             _ => Err("the order is not complete".into()),
         }
+    }
+
+    /// Answers a question about pull requests, as JSON. It changes nothing, and its token could not.
+    pub fn see(&self, sealed: &SealedQuestion) -> Result<String> {
+        let good = order::question(sealed, &trust::load(&self.data)?, now())?;
+        let asked = good.question();
+        if !lock(&self.given).contains(&place(&asked.host, &asked.repo)) {
+            return Err(format!("the keeper has no access to {} for that host: ask for it first", asked.repo));
+        }
+        let found = see::see(&self.api, &asked.repo, &asked.what);
+        log(
+            "see",
+            &asked.requester,
+            &format!("{} {}", asked.host, asked.repo),
+            &found.as_ref().map(|_| ()).map_err(Clone::clone),
+        );
+        found
     }
 
     /// Which host may push where.

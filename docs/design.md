@@ -396,7 +396,7 @@ Nedry works whole without it: commands as root, scripts, other hosts and updates
 4. The same for private and public repositories, also where the plan of the account has no protected branches for private ones.
 5. Later, a policy can let some requesters write without asking each time. What decides that cannot be on their host.
 
-GitHub cannot give a key for "every branch but `main`". So one small program has the credentials and decides: **the keeper**. It takes only two orders, *push* and *give access*, and has no way to run anything else, to read a repository for somebody, or to show a credential.
+GitHub cannot give a key for "every branch but `main`". So one small program has the credentials and decides: **the keeper**. It takes only two orders, *push* and *give access*, and answers questions about pull requests. It has no way to run anything else, to read the files of a repository for somebody, or to show a credential.
 
 **Where it runs is a choice of whoever installs the hub**, and it is the same code in each level:
 
@@ -414,7 +414,7 @@ There is no silent default: without `keeper` in `hub.yaml` nobody can write to G
 |---|---|---|
 | Read key, one for each requester and repository | the host | read that repository |
 | Write key, one for each repository | the keeper | write to that repository |
-| GitHub App | the keeper | add and remove keys, open pull requests |
+| GitHub App | the keeper | add and remove keys, open pull requests, read them with their checks and logs |
 
 **Whom it believes.** Every order needs two signatures over the same bytes:
 
@@ -434,18 +434,24 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 | Attacker has | Gets |
 |---|---|
 | Root on a host with requesters | Can read the repositories of that host, and ask. Writes nothing without an approval. With the automatic rules of the future, also what those rules allow |
-| The hub, level 2 | Sees the packs that go through it. Can show one request and get the signature of another, but only of one that a host signed. Never `main` |
+| The hub, level 2 | Sees the packs and the answers about pull requests that go through it. Can show one request and get the signature of another, but only of one that a host signed. Never `main` |
 | The hub, level 1, or root on the machine of the keeper | Everything that the GitHub App can do, until it is revoked at GitHub |
 | A push that was approved by mistake | That branch. A workflow in it that gives itself permission to write could change `main` where GitHub does not protect it: the page shows a change of the workflows in red. The same for a workflow that was there already, says that it can write, and runs code of the branch: the page does not know it, so give those no more than they need |
 
-**Post-quantum.** The code goes over SSH, with a post-quantum key exchange. The API of GitHub does not offer one: what goes there are tokens of an hour, public keys, and the text of pull requests. The exception is the key of the App, which GitHub sends once when the App is made.
+**Post-quantum.** The code goes over SSH, with a post-quantum key exchange. The API of GitHub does not offer one: what goes there are tokens of an hour, public keys, and the text of pull requests, their checks and their logs. A log comes from the storage that GitHub uses for them, with the same TLS. The exception is the key of the App, which GitHub sends once when the App is made.
 
 **Automatic rules (later).** They will live in the keeper, approved once with a signature: a requester, a repository, and branches. They can allow deleting and rewriting branches that the same requester made, or that the rule names. The keeper writes down who made each branch. Changing the workflows can only be allowed where Actions is off or GitHub protects the main branch, because a workflow on a branch can give itself permission to write.
 
-**Pull requests.** In 0.7.0 a push can open one. The rest of what `gh` does with them goes in 0.8.0, as more orders for the keeper:
+**Pull requests.** A push can open one. The rest of what `gh` does with them goes in 0.8.0:
 
-- *Read* (list, view, comments, checks and their logs), without asking, in the repositories that the requester can read. It needs the signature of the host, and a token that can only read.
-- *Write* (edit, comment, review, close and open again), with an approval, or with an automatic rule later.
+- *Read* (`nedry pr`: list, view with comments and reviews, checks, and the end of a log), without asking. Built (`crates/nedry-keeper/src/see.rs`):
+  - The host looks at the policy (the same `git-read` rule as `git pull`) and signs the question. The keeper checks that signature, that the question is less than two minutes old, and that the host has that repository. So a hub that was broken into cannot ask on its own. It can bring a question again while it is new, which changes nothing: it saw the answer already.
+  - A question has only a repository, a number and a fixed word, so nothing that a requester writes ends in an address of GitHub.
+  - Each question gets a token of its own, for that repository and with permissions only to read.
+  - Other people write the comments. What a terminal would obey and invisible characters are taken out, and an HTML comment, which GitHub does not show, is replaced by `[hidden text]`. Each comment says who wrote it and what they are for the repository. An agent can still be misled by a visible one: what protects is that each write needs an approval.
+  - A log is at another server. The keeper goes only to the ones of GitHub, without its token, and asks for the last 256 KB.
+  - Answers have a limit of 640 KB: the oldest comments go first, and it says so. The log of the host says what was read, never its content.
+- *Write* (not built yet: edit, comment, review, close and open again), with an approval, or with an automatic rule later.
 - *Merge* changes the main branch, so no automatic rule can allow it.
 
 **Tried with the real GitHub** (2027-01-01, a private repository of a personal account, a phone): the App, access, clone, a push with its pull request, and deleting the branch. The read key of the host could not push to `main`.
@@ -894,7 +900,7 @@ Traefik router of every second view uses a `pq-only` TLS option.
 | Request hash, tokens, ids | SHA-256 and 256-bit random values | Enough against known quantum attacks |
 | `nedry-ext` → Git server | SSH with `mlkem768x25519-sha256` required | GitHub negotiates it (checked 2026-12-28). Its HTTPS and its API **do not**: Git never uses them |
 | Keeper → GitHub's SSH, with the code | Hybrid key exchange, and nothing else is accepted | |
-| Keeper → GitHub's API | **Classical**: X25519MLKEM768 is offered, and GitHub does not take it | No code goes there: tokens of an hour, public keys and the text of pull requests. The key of the App comes that way once, when it is made |
+| Keeper → GitHub's API | **Classical**: X25519MLKEM768 is offered, and GitHub does not take it | No code goes there: tokens of an hour, public keys, and the text, checks and logs of pull requests. The key of the App comes that way once, when it is made |
 | Phone → GitHub's API, to set up a repository | **Classical**: GitHub does not accept X25519MLKEM768 there (checked 2026-12-28) | It carries public keys and tokens that expire in an hour or less, so recording it is of no use later |
 | Identity with OIDC (only if enabled) | Its tokens are usually signed with RSA or ECDSA | **Not post-quantum**, but it only controls who can see requests |
 | TLS certificates | RSA or ECDSA | **Not post-quantum**: public CAs do not issue such certificates yet |

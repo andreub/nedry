@@ -5,6 +5,7 @@ pub mod api;
 pub mod github;
 pub mod keeper;
 pub mod order;
+pub mod see;
 pub mod send;
 pub mod serve;
 pub mod ssh;

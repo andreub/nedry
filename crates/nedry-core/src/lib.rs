@@ -22,6 +22,8 @@ pub const ACCESS_CONTEXT: &[u8] = b"nedry/v1/access";
 /// What a host signs for the keeper, over the bytes that the approver signs too. Nobody can take one for the other.
 pub const PUSH_HOST_CONTEXT: &[u8] = b"nedry/v1/push-host";
 pub const ACCESS_HOST_CONTEXT: &[u8] = b"nedry/v1/access-host";
+/// A question about pull requests. Only the host signs it: nobody is asked.
+pub const SEE_HOST_CONTEXT: &[u8] = b"nedry/v1/see-host";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
@@ -182,6 +184,36 @@ pub struct AskAccess {
     pub git_access: Repo,
     #[serde(default)]
     pub reason: String,
+}
+
+/// To read about pull requests, which nobody has to approve if the policy lets that requester read the repository.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSee {
+    pub git_see: Repo,
+    pub what: Seen,
+}
+
+/// What can be read. Only numbers and fixed words, so nothing of the requester ends in an address of GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Seen {
+    /// The list of them.
+    Pulls(PullState),
+    /// One, with its comments and reviews.
+    Pull(u64),
+    /// What the tests say of its last commit.
+    Checks(u64),
+    /// The end of the log of one job of GitHub Actions.
+    Log(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Open,
+    Closed,
+    All,
 }
 
 /// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
@@ -842,6 +874,31 @@ pub struct Order {
     pub host: HostSeal,
     pub answer: Assertion,
 }
+
+/// A question of a host for the keeper, which only reads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    pub v: u32,
+    pub host: String,
+    /// Only for the log of the keeper.
+    pub requester: String,
+    pub repo: Repo,
+    pub what: Seen,
+    pub created_at: u64,
+}
+
+/// The same with the signature of the host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedQuestion {
+    /// The exact bytes that were signed, in base64url.
+    pub bytes: String,
+    pub host: HostSeal,
+}
+
+/// The longest answer to a question, as JSON. It fits in one message for the requester, in base64.
+pub const MAX_SEEN: usize = 640 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

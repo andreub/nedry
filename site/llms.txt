@@ -10,7 +10,7 @@ Things to know before you help somebody with it:
 - The order is: first the hub, then each host. When you update, too.
 - From 0.4.0 on, both can be updated with an approved request, and go back by themselves if the new version does not work: `nedry-hub-update` and `nedry-update`, in the README.
 - The images are `ghcr.io/andreub/nedry-hub:latest` and `ghcr.io/andreub/nedry-host:latest`, for amd64 and arm64. The README says how to check who made them, and how to build them instead.
-- **Git and GitHub are an optional module** (0.7.0), off by default. With it, an agent clones and pulls without asking, pushes its branches only after an approval, and never to `main`. The keeper holds the credentials, inside the hub (level 1) or in a container of its own (level 2, recommended). Section "Git and GitHub, optional" of the README.
+- **Git and GitHub are an optional module** (0.7.0), off by default. With it, an agent clones and pulls without asking, pushes its branches only after an approval, and never to `main`. From 0.8.0 on it also reads pull requests, their checks and logs with `nedry pr`, without asking. The keeper holds the credentials, inside the hub (level 1) or in a container of its own (level 2, recommended). Section "Git and GitHub, optional" of the README.
 
 What only the person can do, so stop and ask them:
 

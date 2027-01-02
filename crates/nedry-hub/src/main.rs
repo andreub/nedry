@@ -530,6 +530,7 @@ impl axum::serve::Listener for Tls {
 fn github_routes() -> Router<Arc<Hub>> {
     Router::new()
         .route("/api/v1/keeper", get(github::state).post(github::order))
+        .route("/api/v1/keeper/see", post(github::see))
         .route("/api/v1/pushes", post(publish_push))
         .route("/api/v1/accesses", post(publish_access))
         .route("/github", get(github::page))
