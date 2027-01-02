@@ -341,6 +341,18 @@ Then the agent asks with `nedry access`. Your approval makes the keys, and chang
     approvers: [admin]
 ```
 
+### If your repository publishes versions by itself
+
+Many repositories publish on each merge to `main`, with the version from the [Conventional Commits](https://www.conventionalcommits.org). It works together with `nedry access`: the agent pushes its branch, you merge, and the merge publishes. What to look at, by how yours does it:
+
+| The workflow | With `nedry access` |
+|---|---|
+| Makes a tag and a release | Works. It needs `permissions: contents: write` written in it, and `packages: write` if it publishes images |
+| Also pushes a commit to `main`, such as the changelog | Works in a private repository. In a public one GitHub refuses that commit, because `main` only takes pull requests: put those changes in a pull request, or only in the release |
+| Opens a pull request with the next version, such as [release-please](https://github.com/googleapis/release-please-action) | Needs a token of its own, because `nedry access` turns off "Allow GitHub Actions to create and approve pull requests". With that on, a workflow in the branch of an agent could approve its own pull request |
+
+For that token, make a fine-grained one, only for that repository, that can write contents, issues and pull requests. Keep it as a secret of an environment that only `main` can use, and not as a secret of the repository, which the workflows of any branch can read. [`release-please.yml`](.github/workflows/release-please.yml) is an example.
+
 **To turn it off:** remove `keeper` from `hub.yaml` (level 2: also `COMPOSE_FILE` from `.env`, and `docker compose up -d --remove-orphans`), and run `docker compose restart hub`. Take `github` out of each `nedryd.yaml`, and `sudo systemctl restart nedryd` there. To revoke what it had, uninstall the App at GitHub and delete the keys called `nedry/…` in the settings of each repository.
 
 **Post-quantum:** reading and pushing go over SSH with a post-quantum key exchange, or not at all. The API of GitHub does not offer it. Only keys, permissions and the text of pull requests go that way, never your code.
