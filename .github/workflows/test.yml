@@ -20,6 +20,8 @@ jobs:
         include:
           - name: normal
             run: |
+              # In the pull request of a version, this fails until its changelog has the date. In the others, it is the last one published.
+              ./changelog.sh "$(jq -er '."."' .release-please-manifest.json)" > /dev/null
               web/build.sh --check
               ./dev.sh sh -c 'cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo build --locked && cargo test --locked --workspace'
           - name: browser
