@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  # For the branch of the next version: what a workflow pushes does not start others.
+  # For the pull request of a version: what a workflow pushes does not start others.
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,7 +22,6 @@ jobs:
         include:
           - name: normal
             run: |
-              ./release-test.sh
               web/build.sh --check
               ./dev.sh sh -c 'cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo build --locked && cargo test --locked --workspace'
           - name: browser
@@ -52,40 +51,29 @@ jobs:
           [ -z "$IMAGE" ] || docker build -q -t "nedry-$IMAGE" -f "$IMAGE.Dockerfile" .
       - name: Tests
         run: ${{ matrix.run }}
-  # The title is read when it runs: after changing it, run this job again.
-  commits:
+  # The type in the title decides the next version (`release-please.yml`). It is read when this runs: after changing it, run this again.
+  title:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      contents: read
       pull-requests: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Conventional Commits
+      - uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6.1.5
         env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          TITLE=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .title)
-          export TITLE
-          # It is the merge of main and the pull request.
-          ./commits.sh HEAD^1..HEAD^2
+          GITHUB_TOKEN: ${{ github.token }}
   # One name for the rule of main, so that it does not change with the list above.
   all-tests:
-    needs: [tests, commits]
+    needs: [tests, title]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
           RESULT: ${{ needs.tests.result }}
-          COMMITS: ${{ needs.commits.result }}
+          TITLE: ${{ needs.title.result }}
         run: |
           test "$RESULT" = success
-          # Only these two have no pull request to look at.
-          case $GITHUB_REF in refs/heads/main | refs/heads/next-release) exit ;; esac
-          test "$COMMITS" = success
+          # Only here there is no title to look at: main, and the branch that release-please writes.
+          case $GITHUB_REF in refs/heads/main | refs/heads/release-please--branches--main) exit ;; esac
+          test "$TITLE" = success

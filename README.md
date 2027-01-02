@@ -347,20 +347,19 @@ Then the agent asks with `nedry access`. Your approval makes the keys, and chang
 
 ## Publish a version
 
-Commits and titles of pull requests follow [Conventional Commits](https://www.conventionalcommits.org): `feat: …`, `fix(hub): …`, `docs: …`. `all-tests` fails if one does not (`./commits.sh origin/main..HEAD` looks at the commits before you push). They decide the next version:
+[release-please](https://github.com/googleapis/release-please) does it, from the titles of the pull requests. They follow [Conventional Commits](https://www.conventionalcommits.org) (`feat: …`, `fix(hub): …`), and `all-tests` fails if one does not. Merge them with **squash**, so that the title is the commit that release-please reads.
 
-| Since the last version there is | While it is `0.x` | From `1.0.0` on |
+| Title | Next version while it is `0.x` | From `1.0.0` on |
 |---|---|---|
-| Something that breaks: `feat!: …`, or `BREAKING CHANGE: …` at the end of a commit | second number | first number |
-| `feat` | second number | second number |
-| `fix`, `perf` or `revert` | third number | third number |
-| Only other types | nothing to publish | nothing to publish |
+| `feat!: …`: it breaks something | second number | first number |
+| `feat: …` | second number | second number |
+| `fix: …`, `perf: …` | third number | third number |
+| The other types | nothing to publish | nothing to publish |
 
-1. After each merge, the `next-release` workflow works out the version, writes it in `Cargo.toml` and, with the date, in `CHANGELOG.md`, pushes that to the branch `next-release`, and runs the tests there. Do not change that branch by hand: it is made again each time.
-2. When you want to publish, open [its pull request](https://github.com/andreub/nedry/compare/main...next-release?expand=1). You do it and not the workflow, because workflows may not create or approve pull requests here. While it is open, it follows the changes in `main`.
-3. Merge it. That makes the tag and publishes the version, with nothing else to do.
+1. After each merge, release-please opens or updates the pull request `chore(main): release X.Y.Z`. It has the version, and the date in `CHANGELOG.md`. Do not change it by hand: it is made again each time.
+2. To publish, merge it. That makes the tag and starts the `release` workflow, with nothing else to do.
 
-To choose the version, for example to leave `0.x`, write `Release-As: X.Y.Z` as the last line of a commit. `./release-test.sh` tries all these rules.
+To choose the version, for example to leave `0.x`, merge a commit with `Release-As: X.Y.Z` in its last line. The repository needs "Allow GitHub Actions to create and approve pull requests" (Settings, Actions, General).
 
 The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, also as `latest`, signed as made by it, and the section of the changelog as a release.
 

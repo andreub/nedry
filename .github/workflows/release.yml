@@ -1,4 +1,4 @@
-# Publishes the images of a version. `next-release` makes the tag and starts this on it; pushing a tag by hand also works.
+# Publishes the images of a version. `release-please` makes the tag and starts this on it; pushing a tag by hand also works.
 name: release
 on:
   push:
@@ -74,7 +74,12 @@ jobs:
           # To copy as they are: with the digest, the phone shows exactly which image it is.
           # shellcheck disable=SC2016 # the marks are Markdown
           printf '\n### Update from the phone\n\nFirst the hub, then each host. They need 0.4.0 or newer already.\n\n```\nnedry run --reason "Update the hub" -- nedry-hub-update %s\nnedry run --reason "Update Nedry" -- nedry-update %s\n```\n' "$v@$HUB" "$v@$HOST" >> /tmp/notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nedry ${GITHUB_REF_NAME#v}" --notes-file /tmp/notes.md
+          # release-please left a draft: nobody sees the version until its images are there.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --verify-tag --draft=false --title "Nedry $v" --notes-file /tmp/notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Nedry $v" --notes-file /tmp/notes.md
+          fi
   # At the end, so that a release that fails in the middle does not reach new installations.
   latest:
     needs: [images, notes]
