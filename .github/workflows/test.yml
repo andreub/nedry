@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # For the pull request of a version: what a workflow pushes does not start others.
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -74,6 +72,5 @@ jobs:
           TITLE: ${{ needs.title.result }}
         run: |
           test "$RESULT" = success
-          # Only here there is no title to look at: main, and the branch that release-please writes.
-          case $GITHUB_REF in refs/heads/main | refs/heads/release-please--branches--main) exit ;; esac
-          test "$TITLE" = success
+          # Only main has no title to look at.
+          test "$GITHUB_REF" = refs/heads/main || test "$TITLE" = success

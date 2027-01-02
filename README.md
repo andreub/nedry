@@ -359,7 +359,7 @@ Then the agent asks with `nedry access`. Your approval makes the keys, and chang
 1. After each merge, release-please opens or updates the pull request `chore(main): release X.Y.Z`. It has the version, and the date in `CHANGELOG.md`. Do not change it by hand: it is made again each time.
 2. To publish, merge it. That makes the tag and starts the `release` workflow, with nothing else to do.
 
-To choose the version, for example to leave `0.x`, merge a commit with `Release-As: X.Y.Z` in its last line. The repository needs "Allow GitHub Actions to create and approve pull requests" (Settings, Actions, General).
+To choose the version, for example to leave `0.x`, merge a commit with `Release-As: X.Y.Z` in its last line. release-please writes with a token of its own, the secret `RELEASE_PLEASE_TOKEN` of the environment `release`, which only `main` can use: a fine-grained one, only for this repository, that can write contents, issues and pull requests. So "Allow GitHub Actions to create and approve pull requests" stays off, as `nedry access` leaves it.
 
 The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, also as `latest`, signed as made by it, and the section of the changelog as a release.
 
