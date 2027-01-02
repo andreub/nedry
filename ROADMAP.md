@@ -71,6 +71,11 @@ How it works and what it protects from: [the design](docs/design.md#writing-to-g
 - **0.8.0, the rest of the pull requests**: read them, their checks and their logs without asking; comment, review, edit and close with approval. Merging always asks a person.
 - **Create a repository** with one approval, also in a personal account, where the App has to act for its owner.
 - **Hosts with macOS.** Two steps: first a guide to run the agents of a Mac in a Linux virtual machine, where Nedry works as it is; then `nedryd` on macOS itself, for agents that build for Apple. It needs another way to start, to run each command apart and to close in Git (today systemd does the three), an installer, and its tests on a Mac. The agents need a user of their own, without `sudo` and without your credentials: with yours they do not need to ask.
+- **Automatic releases, prepared with one approval**, for repositories that use release-please or similar, which today need a token made by hand. Nedry proposes a GitHub App only for the releases of that repository, and the keeper puts its key in an environment of GitHub that only `main` can use. The workflow asks GitHub for a token of one hour each time. The conditions:
+  - Nothing of Nedry is reachable from the internet: GitHub only sends the browser back to the hub, and the keeper only calls out.
+  - The releases do not depend on Nedry: once prepared, they work with it turned off.
+  - The App of the agents is never used for this, and its key does not leave the keeper.
+  - The keeper needs to write environments and their secrets: that permission is optional, only for whoever uses this. The key goes through the API of GitHub, which is not post-quantum: the page says so before the approval.
 - **Level 3**: the credentials in a private control repository, so that breaking into the servers is not enough.
 - **Automatic rules**: some agents push to some branches without asking each time, after you sign that rule once. Never `main`.
 
