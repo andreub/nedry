@@ -8,6 +8,7 @@ import { githubPage } from './github.js';
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
 import { pageFoot, policyPage, policyRequestPage } from './policy.js';
+import { pullToReload } from './pull.js';
 import { pushRequestPage } from './push.js';
 import { settingsPage } from './settings.js';
 
@@ -61,6 +62,7 @@ async function approvalPage() {
   start();
 }
 
+pullToReload();
 if (data.kind === 'home') homePage(app, data);
 else if (data.kind === 'settings') settingsPage(app, data);
 else if (data.kind === 'passkey') passkeyPage(app, data);

@@ -1,5 +1,6 @@
 // The two signatures, from one use of the passkey.
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { during } from './ui.js';
 
 const text = new TextEncoder();
 export const b64 = (bytes) => { let s = ''; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -27,7 +28,8 @@ async function mldsaKey(prf) {
 }
 
 /** Signs `bytes` with both keys. The ML-DSA key is derived for this use and forgotten. */
-export async function sign(context, bytes, credentialIds) {
+export const sign = (...all) => during(() => signed(...all));
+async function signed(context, bytes, credentialIds) {
   const credential = await navigator.credentials.get({ publicKey: {
     challenge: await challenge(context, bytes), rpId: location.hostname, userVerification: 'required', timeout: 120000,
     allowCredentials: credentialIds.map((id) => ({ type: 'public-key', id: unb64(id) })),
@@ -47,7 +49,8 @@ export async function sign(context, bytes, credentialIds) {
 }
 
 /** Creates the passkey, unless this device has one of `known`. Returns its id and the P-256 point (65 bytes). */
-export async function createPasskey(user, known) {
+export const createPasskey = (...all) => during(() => created(...all));
+async function created(user, known) {
   const credential = await navigator.credentials.create({ publicKey: {
     rp: { id: location.hostname, name: 'Nedry' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: user, displayName: user },
     challenge: crypto.getRandomValues(new Uint8Array(32)), pubKeyCredParams: [{ type: 'public-key', alg: -7 }], timeout: 120000,

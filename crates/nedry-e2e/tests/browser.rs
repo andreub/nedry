@@ -842,6 +842,63 @@ fn an_open_list_of_an_older_hub_loads_itself_again() {
     b.no_problems();
 }
 
+/// Any page loads again when it is pulled down, and never in the middle of an answer.
+#[test]
+#[ignore = "needs the browser image"]
+fn pulling_down_loads_the_page_again() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let pull = |b: &mut Browser, by: i32| b.act(json!({ "op": "pull", "by": by }));
+    enroll(&w, &mut b);
+    let asked = w.ask("host-a", &["--", "echo", "hello"]);
+    let request = format!("/r/{}", asked.id);
+    for path in ["/", "/settings", "/policy/host-a", "/passkey", "/pair", &request, "/r/nothing"] {
+        b.open(path);
+        let seen = pull(&mut b, 300);
+        assert_eq!((&seen["state"], &seen["says"]), (&json!("loading"), &json!("Cargando…")), "{path}");
+        assert_eq!(seen["pulled"], 1, "{path}");
+        b.act(json!({ "op": "loadedAgain" }));
+    }
+
+    // Not enough, to the other side, on the buttons of a request, or when it is not at the top.
+    b.open(&request);
+    let seen = pull(&mut b, 80);
+    assert!(seen["pulled"].as_f64().is_some_and(|p| p > 0.0 && p < 1.0), "{seen}");
+    assert_eq!(seen["state"], "");
+    assert_eq!(pull(&mut b, -100)["pulled"], 0);
+    assert_eq!(b.act(json!({ "op": "pull", "at": ".dock .no", "by": 300 }))["state"], json!(""));
+    assert_eq!(b.act(json!({ "op": "stayed" })), true);
+    b.act(json!({ "op": "height", "is": 300 }));
+    assert!(b.act(json!({ "op": "scroll", "to": 60 })).as_f64().is_some_and(|y| y > 0.0));
+    assert_eq!(b.act(json!({ "op": "pull", "at": ".bar", "by": 50 }))["pulled"], 0);
+    b.act(json!({ "op": "height", "is": 852 }));
+    b.act(json!({ "op": "scroll", "to": 0 }));
+
+    // While the phone asks for the passkey it does nothing, and after that it works again.
+    b.act(json!({ "op": "openQuestion" }));
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": ".status", "text": "" }));
+    assert_eq!(pull(&mut b, 300)["pulled"], 0);
+    assert_eq!(b.act(json!({ "op": "stayed" })), true);
+    b.act(json!({ "op": "closeQuestion" }));
+    b.act(json!({ "op": "text", "at": "button.go:not([disabled])" }));
+    assert_eq!(pull(&mut b, 300)["state"], "loading");
+    b.act(json!({ "op": "loadedAgain" }));
+    b.click("button.go");
+    b.phase("succeeded");
+    asked.end();
+    b.no_problems();
+
+    // Without the hub, the page stays and says it.
+    b.open("/settings");
+    w.stop_hub();
+    pull(&mut b, 300);
+    b.act(json!({ "op": "has", "at": ".pull", "text": "El hub no responde" }));
+    b.shot("pull-lost");
+    assert_eq!(b.act(json!({ "op": "stayed" })), true);
+    w.start_hub();
+}
+
 /// The hub restarts while the pages are open on the phone.
 #[test]
 #[ignore = "needs the browser image"]

@@ -155,6 +155,33 @@ const operations = {
     await other.close();
     return closes;
   },
+  // A finger that pulls down `by` from `at`, or from the middle of the page. It marks the page, to know
+  // if it loads again. What the sign looks like, and says just after the finger is lifted.
+  pull: async ({ at, by }) => {
+    const box = at ? await (await page.waitForSelector(at, { timeout: 5000 })).boundingBox() : { x: 190, y: 200, width: 0, height: 0 };
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    // The page writes it down itself: a slow browser would look when it has loaded again.
+    await page.evaluate(() => {
+      window.same = true;
+      addEventListener('touchend', () => { const e = document.querySelector('.pull'); sessionStorage.setItem('pull', JSON.stringify({ state: e.dataset.state ?? '', says: e.innerText })); }, { once: true });
+    });
+    await page.touchscreen.touchStart(x, y);
+    for (let i = 1; i <= 10; i++) await page.touchscreen.touchMove(x, y + (by * i) / 10);
+    const pulled = await page.$eval('.pull', (e) => Number(getComputedStyle(e).opacity));
+    await page.touchscreen.touchEnd();
+    await page.waitForSelector('h1');
+    return { pulled, ...JSON.parse(await page.evaluate(() => sessionStorage.getItem('pull'))) };
+  },
+  loadedAgain: async () => { await page.waitForFunction(() => !window.same && document.querySelector('h1'), { timeout: 5000 }); },
+  // Long enough for a page that should not have loaded again.
+  stayed: async () => { await new Promise((r) => setTimeout(r, 1200)); return page.evaluate(() => window.same === true); },
+  scroll: async ({ to }) => page.evaluate((y) => { scrollTo(0, y); return scrollY; }, to),
+  // The question of the phone stays open until `closeQuestion`.
+  openQuestion: async () => page.evaluate(() => {
+    const real = navigator.credentials.get.bind(navigator.credentials);
+    navigator.credentials.get = () => new Promise((_, no) => { window.closeQuestion = () => { navigator.credentials.get = real; no(new DOMException('no', 'NotAllowedError')); }; });
+  }),
+  closeQuestion: async () => page.evaluate(() => window.closeQuestion()),
   top: async ({ at }) => page.$eval(at, (e) => e.getBoundingClientRect().top),
   width: async ({ is }) => page.setViewport({ ...page.viewport(), width: is }),
   // The page of a host, as a device in that time zone shows it.

@@ -10,6 +10,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - **The log of a host says what was refused**: the repository and the branch, or the command, and the id of the request if you were asked. Before, it only said why.
 - **The page of the host also has the time of your device**, next to the one in UTC.
+- **Pull down to load a page again**, on every page of the hub, also in the installed app. A ring shows that it is loading. It does nothing while you sign or an answer is being sent.
 - The history has a filter for hosts and passkeys, so its numbers add up.
 
 ### Changed
