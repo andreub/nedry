@@ -76,9 +76,9 @@ What agents do with `gh` today, without its credentials:
    - [x] `nedry pr list`, `view`, `checks` and `log`
    - [x] Tests, and the guides for people and agents
 2. **Write with approval**
-   - [ ] Comment, review, edit, close and open again
-   - [ ] The page of the phone for each of them
-   - [ ] Tests, and the guides
+   - [x] Comment, review, edit, close and open again
+   - [x] The page of the phone for each of them
+   - [x] Tests, and the guides
 3. **On real servers**
    - [ ] The owner gives the App its new permissions, which only read: checks, statuses and Actions
    - [ ] Tried with the real GitHub and a phone

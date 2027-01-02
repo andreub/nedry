@@ -282,9 +282,16 @@ nedry pr list                                                     # pull request
 nedry pr view 7                                                   # with its comments and reviews
 nedry pr checks 7 --wait                                          # waits for the checks: 0 good, 1 failed or not read, 8 pending
 nedry pr log 1234                                                 # the end of the log of a job that `checks` shows
+
+nedry pr comment 7 --body "Done" --reason "To answer"              # waits for your approval, like all of these
+nedry pr review 7 --body-file notes.md --request-changes
+nedry pr edit 7 --title "Fixes the login"
+nedry pr close 7                                                  # and reopen
 ```
 
 `nedry pr` (from 0.8.0 on) reads only the repositories in the policy, with a token that can only read. Other people write those comments: Nedry takes out the usual ways to hide a text from you, such as HTML comments, and the guide tells the agent not to take them as orders.
+
+To write on a pull request, the agent needs a `git-push` rule for that repository, and the people of that rule approve each thing. The phone shows the whole text, and the title and the author that GitHub has, not what the agent says. If the pull request changes before you answer, nothing is written. Nedry never approves or merges one: that is yours.
 
 The phone shows the repository, the branch, the commits and the files before you approve. The main branch only changes through a pull request that you merge:
 

@@ -313,6 +313,8 @@ git clone git@github.com:example/web.git
 nedry push --reason "Fixes the login" --pr origin bot/login
 <span class="k"># its comments, checks and logs do not ask</span>
 nedry pr checks 7 --wait
+<span class="k"># a comment waits for you too</span>
+nedry pr comment 7 --body "Done"
 <span class="k"># not even with your approval</span>
 nedry push --reason "Quick fix" origin main</code></pre>
     <h3 class="subhead">where the credentials are</h3>
@@ -356,7 +358,7 @@ nedry push --reason "Quick fix" origin main</code></pre>
     <h3 class="subhead">not yet</h3>
     <ul class="list">
       <li>A security audit by somebody else.</li>
-      <li>Writing comments and reviews of pull requests. A push can open one, and agents can read them.</li>
+      <li>Comments on one line of a pull request. Agents can write the other ones, each with your approval.</li>
     </ul>
   </div>
 </section>

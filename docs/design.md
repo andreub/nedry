@@ -396,7 +396,7 @@ Nedry works whole without it: commands as root, scripts, other hosts and updates
 4. The same for private and public repositories, also where the plan of the account has no protected branches for private ones.
 5. Later, a policy can let some requesters write without asking each time. What decides that cannot be on their host.
 
-GitHub cannot give a key for "every branch but `main`". So one small program has the credentials and decides: **the keeper**. It takes only two orders, *push* and *give access*, and answers questions about pull requests. It has no way to run anything else, to read the files of a repository for somebody, or to show a credential.
+GitHub cannot give a key for "every branch but `main`". So one small program has the credentials and decides: **the keeper**. It takes only three orders, *push*, *give access* and *write on a pull request*, and answers questions about pull requests. It has no way to run anything else, to read the files of a repository for somebody, or to show a credential.
 
 **Where it runs is a choice of whoever installs the hub**, and it is the same code in each level:
 
@@ -414,7 +414,7 @@ There is no silent default: without `keeper` in `hub.yaml` nobody can write to G
 |---|---|---|
 | Read key, one for each requester and repository | the host | read that repository |
 | Write key, one for each repository | the keeper | write to that repository |
-| GitHub App | the keeper | add and remove keys, open pull requests, read them with their checks and logs |
+| GitHub App | the keeper | add and remove keys, open pull requests and write on them, read them with their checks and logs |
 
 **Whom it believes.** Every order needs two signatures over the same bytes:
 
@@ -451,13 +451,13 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
   - Other people write the comments. What a terminal would obey and invisible characters are taken out, and an HTML comment, which GitHub does not show, is replaced by `[hidden text]`, also one without an end where GitHub hides the rest. The same for a line with only the address of a link. These are the usual ways to hide a text, not all of them. It can hide a mark that was part of some code: that is better than to show what nobody sees. Each comment says who wrote it and what they are for the repository, and its text is indented, so it cannot look like another comment. An agent can still be misled by a visible one: what protects is that each write needs an approval.
   - A log is at another server. The keeper goes only to the ones of GitHub, without its token, and asks for the last 256 KB.
   - Answers have a limit of 640 KB: the oldest comments go first, and it says so. The log of the host says what was read, never its content.
-- *Write*, with an approval or with an automatic rule later. Designed, not built yet:
-  - **Only these**: comment, review (with comments, or asking for changes), change the title or the text, close, and open again. Not the branch that it goes to. Each one is one request.
+- *Write* (`nedry pr`: comment, review, edit, close and reopen), with an approval, or with an automatic rule later. Built (`crates/nedry/src/pull_write.rs` and `crates/nedry-keeper/src/write.rs`):
+  - **Only these**: comment, review (with one text, which can ask for changes; not on a line), change the title or the text, close, and open again. Not the branch that it goes to. Each one is one request.
   - **No approving reviews.** Where a repository asks for a review before merging, the one of the App could count as it, and an agent would approve its own work.
   - **Who may ask**: a requester with a `git-push` rule for that repository, and its approvers are the ones of that rule. No new kind of rule, so the policies of today work.
   - **The page** shows the repository, the number, title and author of the pull request, what will be done and the whole text. The host reads the first ones through the keeper: they never come from the requester. A change of the title or the text shows the one before too.
   - **What is signed** is all of that, with contexts of its own (`nedry/v1/pull` and `nedry/v1/pull-host`): the approval of a comment is good for nothing else.
-  - **The keeper** checks both signatures, that the order is new and that the host has that repository. Then it reads the pull request again, and refuses if its state, or the text that would be replaced, is not the one that was shown. Its token is for that repository, and can only write pull requests.
+  - **The keeper** checks both signatures, that the order is new and that the host has that repository. Then it reads the pull request again, and refuses if its state is not the one that was shown. The same for the title and the text if they would be replaced, also in what nobody sees, and for the last commit in a review. Its token is for that repository, and can only write pull requests.
   - If the answer of GitHub is lost, it says that it is not known if it was done, and does not try again: a comment would be there twice.
 - *Merge* changes the main branch, so no automatic rule can allow it.
 
