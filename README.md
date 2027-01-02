@@ -359,7 +359,7 @@ For that token, make a fine-grained one, only for that repository, that can writ
 
 ## Publish a version
 
-[release-please](https://github.com/googleapis/release-please) does it, from the titles of the pull requests. They follow [Conventional Commits](https://www.conventionalcommits.org) (`feat: …`, `fix(hub): …`), and `all-tests` fails if one does not. Merge them with **squash**, so that the title is the commit that release-please reads. The repository needs "Default commit message: Pull request title" for it (Settings, General, Pull Requests): without that, GitHub takes the commit instead of the title when there is only one.
+[release-please](https://github.com/googleapis/release-please) does it, from the titles of the pull requests. They follow [Conventional Commits](https://www.conventionalcommits.org) (`feat: …`, `fix(hub): …`), and the check `conventional-title` fails if one does not. Merge them with **squash**, the only way that the repository allows, so that the title is the commit that release-please reads. The repository needs "Default commit message: Pull request title" for it (Settings, General, Pull Requests): without that, GitHub takes the commit instead of the title when there is only one.
 
 | Title | Next version while it is `0.x` | From `1.0.0` on |
 |---|---|---|

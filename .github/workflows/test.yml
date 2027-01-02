@@ -1,4 +1,4 @@
-# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` passes and a maintainer approved (the owner can skip the approval, not the tests).
+# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` and `conventional-title` pass and a maintainer approved (the owner can skip the approval, not the tests).
 name: test
 on:
   pull_request:
@@ -51,28 +51,13 @@ jobs:
           [ -z "$IMAGE" ] || docker build -q -t "nedry-$IMAGE" -f "$IMAGE.Dockerfile" .
       - name: Tests
         run: ${{ matrix.run }}
-  # The type in the title decides the next version (`release-please.yml`). It is read when this runs: after changing it, run this again.
-  title:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6.1.5
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
   # One name for the rule of main, so that it does not change with the list above.
   all-tests:
-    needs: [tests, title]
+    needs: tests
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
           RESULT: ${{ needs.tests.result }}
-          TITLE: ${{ needs.title.result }}
-        run: |
-          test "$RESULT" = success
-          # Only main has no title to look at.
-          test "$GITHUB_REF" = refs/heads/main || test "$TITLE" = success
+        run: test "$RESULT" = success
