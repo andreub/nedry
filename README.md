@@ -284,7 +284,7 @@ nedry pr checks 7 --wait                                          # waits for th
 nedry pr log 1234                                                 # the end of the log of a job that `checks` shows
 ```
 
-`nedry pr` (from 0.8.0 on) reads only the repositories in the policy, with a token that can only read. Other people write those comments: Nedry takes out what GitHub does not show, such as HTML comments, and the guide tells the agent not to take them as orders.
+`nedry pr` (from 0.8.0 on) reads only the repositories in the policy, with a token that can only read. Other people write those comments: Nedry takes out the usual ways to hide a text from you, such as HTML comments, and the guide tells the agent not to take them as orders.
 
 The phone shows the repository, the branch, the commits and the files before you approve. The main branch only changes through a pull request that you merge:
 
