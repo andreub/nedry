@@ -451,7 +451,14 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
   - Other people write the comments. What a terminal would obey and invisible characters are taken out, and an HTML comment, which GitHub does not show, is replaced by `[hidden text]`, also one without an end where GitHub hides the rest. It can hide a mark that was part of some code: that is better than to show what nobody sees. Each comment says who wrote it and what they are for the repository, and its text is indented, so it cannot look like another comment. An agent can still be misled by a visible one: what protects is that each write needs an approval.
   - A log is at another server. The keeper goes only to the ones of GitHub, without its token, and asks for the last 256 KB.
   - Answers have a limit of 640 KB: the oldest comments go first, and it says so. The log of the host says what was read, never its content.
-- *Write* (not built yet: edit, comment, review, close and open again), with an approval, or with an automatic rule later.
+- *Write*, with an approval or with an automatic rule later. Designed, not built yet:
+  - **Only these**: comment, review (with comments, or asking for changes), change the title or the text, close, and open again. Not the branch that it goes to. Each one is one request.
+  - **No approving reviews.** Where a repository asks for a review before merging, the one of the App could count as it, and an agent would approve its own work.
+  - **Who may ask**: a requester with a `git-push` rule for that repository, and its approvers are the ones of that rule. No new kind of rule, so the policies of today work.
+  - **The page** shows the repository, the number, title and author of the pull request, what will be done and the whole text. The host reads the first ones through the keeper: they never come from the requester. A change of the title or the text shows the one before too.
+  - **What is signed** is all of that, with contexts of its own (`nedry/v1/pull` and `nedry/v1/pull-host`): the approval of a comment is good for nothing else.
+  - **The keeper** checks both signatures, that the order is new and that the host has that repository. Then it reads the pull request again, and refuses if its state, or the text that would be replaced, is not the one that was shown. Its token is for that repository, and can only write pull requests.
+  - If the answer of GitHub is lost, it says that it is not known if it was done, and does not try again: a comment would be there twice.
 - *Merge* changes the main branch, so no automatic rule can allow it.
 
 **Tried with the real GitHub** (2027-01-01, a private repository of a personal account, a phone): the App, access, clone, a push with its pull request, and deleting the branch. The read key of the host could not push to `main`.
