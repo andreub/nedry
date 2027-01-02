@@ -2,7 +2,7 @@
 import { T, spanish } from './texts.js';
 import { refreshPush, tidyNotifications } from './settings.js';
 import { accessCell, cell, clocks, pushCell, pushes, repository, heading, kindOf, lamp, mark, panel, tag, target, asker, update, versions, whereCell, whoCell, whyCell } from './panel.js';
-import { TONE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
+import { TONE, UNKNOWN_DEVICE, card, command, el, follow, safe, section, small, bar, title } from './ui.js';
 
 const waits = (item) => ['pending', 'answered', 'running'].includes(item.phase);
 const quiet = (text) => el('span', { class: 'quiet' }, text);
@@ -19,8 +19,7 @@ function asking(item) {
 /** A host that shows its QR code. It opens nothing: the secret of the link is only in that terminal. */
 const joinCard = ({ host, device, expires_at }) => el('div', { class: 'item ask' }, lamp('pending', expires_at, T.wantsIn),
   panel('host', safe(host), cell(null, 'wide', el('p', {}, T.scan),
-    // The hub does not know the device of a host without its own Tailscale node.
-    ...(device === 'unknown device' ? [] : [small(`${T.from} `, ...safe(device))]))));
+    ...(device === UNKNOWN_DEVICE ? [] : [small(`${T.from} `, ...safe(device))]))));
 
 function when(at) {
   const date = new Date(at * 1000), today = date.toDateString() === new Date().toDateString();
@@ -45,7 +44,7 @@ function eventRow({ at, what, name, from }) {
     el('div', { class: 'clamp' }, `${T.events[what] ?? what}: `, ...safe(name)), small(...(from ? [`${T.from} `, ...safe(from)] : [T.onHub])));
 }
 
-const FILTERS = { all: () => true, yes: (tone) => tone === 'yes', no: (tone) => tone === 'no', other: (tone) => !['yes', 'no'].includes(tone) };
+const FILTERS = { all: () => true, yes: (tone) => tone === 'yes', no: (tone) => tone === 'no', other: (tone) => !['yes', 'no', 'event'].includes(tone), event: (tone) => tone === 'event' };
 
 export async function homePage(app, data) {
   if (location.search === '?next') {
@@ -68,14 +67,14 @@ export async function homePage(app, data) {
     if (pending !== asked) tidyNotifications();
     asked = pending;
     const now = [...joining.map(joinCard), ...items.filter(waits).map(asking)];
-    // Hosts and passkeys are not requests, so they are only in the whole list.
-    const before = [...items.filter((i) => !waits(i)).map((i) => [i.created_at, TONE[i.phase], () => ended(i)]), ...history.map((e) => [e.at, null, () => eventRow(e)])].sort((a, b) => b[0] - a[0]);
-    const of = (f) => before.filter(([, tone]) => f === 'all' || (tone !== null && FILTERS[f](tone)));
+    // Hosts and passkeys are not requests, so they have a filter of their own, if there are any.
+    const before = [...items.filter((i) => !waits(i)).map((i) => [i.created_at, TONE[i.phase], () => ended(i)]), ...history.map((e) => [e.at, 'event', () => eventRow(e)])].sort((a, b) => b[0] - a[0]);
+    const of = (f) => before.filter(([, tone]) => FILTERS[f](tone));
     const button = (f) => el('button', { type: 'button', 'aria-pressed': String(f === filter), 'data-filter': f, onclick: () => { filter = f; show(live); filters.querySelector(`[data-filter=${f}]`).focus(); } }, el('b', {}, String(of(f).length)), T.filters[f]);
     // The rows are new ones each time, so the keyboard goes back to the same place, without moving the page.
     const place = (node) => node?.dataset.filter ?? node?.getAttribute('href');
     const was = [filters, waiting, recent].some((n) => n.contains(document.activeElement)) ? place(document.activeElement) : null;
-    filters.replaceChildren(...Object.keys(FILTERS).map(button));
+    filters.replaceChildren(...Object.keys(FILTERS).filter((f) => f !== 'event' || history.length).map(button));
     waiting.replaceChildren(...(now.length ? now : [el('p', { class: 'calm' }, el('b', {}, T.nothing), ' ', T.appear)]));
     recent.replaceChildren(...of(filter).map(([, , node]) => node()));
     if (was) [filters, waiting, recent].flatMap((n) => [...n.querySelectorAll('button, a')]).find((n) => place(n) === was)?.focus({ preventScroll: true });

@@ -43,6 +43,8 @@ export const post = (path, body, headers = {}) => fetch(path, { method: 'POST', 
 
 // The colour is the state, and the same on every page. Orange: waiting. Green: approved. Red: denied, or an answer that is
 // not valid. Black: the command failed. White: expired. What was cancelled or removed is grey.
+/** What the hub says when its identity module does not know the device, as with a host without its own Tailscale node. */
+export const UNKNOWN_DEVICE = 'unknown device';
 export const TONE = { pending: 'wait', answered: 'yes', running: 'yes', succeeded: 'yes', 'host-added': 'yes', 'host-trusts': 'yes', 'passkey-created': 'yes', denied: 'no', rejected: 'no', failed: 'broke', lost: 'broke', expired: 'late', cancelled: 'off' };
 
 const round = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;

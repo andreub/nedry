@@ -1,7 +1,7 @@
 // Creating the passkey, once for every host, and adding hosts with it.
 import { T, spanish } from './texts.js';
 import { NoPrf, b64, createPasskey, hmac, sha256, join, sign, unb64 } from './sign.js';
-import { bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
+import { UNKNOWN_DEVICE, bar, card, el, post, safe, section, settingsNow, small, title } from './ui.js';
 
 const text = new TextEncoder();
 const explain = (e) => (e instanceof NoPrf ? T.noPrf : e.name === 'NotAllowedError' || e.name === 'AbortError' ? T.cancelled : e.name === 'InvalidStateError' ? T.haveOne : e.message === '409' ? T.tooMany : T.failedSend);
@@ -132,7 +132,7 @@ export async function pairPage(app, { passkeys }) {
   const answer = secret.length === 32 && await fetch(`/api/v1/pairings/${id}`);
   if (!answer || !answer.ok) { app.replaceChildren(bar(title(T.badLink)), section([], el('p', {}, T.badLinkHow))); return; }
   const p = await answer.json();
-  const about = section([], card('', el('p', {}, T.addDevice, ' ', el('strong', {}, ...safe(p.device)), '.'), el('p', {}, T.addMeans, ' ', el('strong', {}, ...safe(p.approver)), '.')), card('claim', el('p', {}, T.addOnlyIf)));
+  const about = section([], card('', el('p', {}, ...(p.device === UNKNOWN_DEVICE ? [T.noDevice] : [T.addDevice, ' ', el('strong', {}, ...safe(p.device)), '.'])), el('p', {}, T.addMeans, ' ', el('strong', {}, ...safe(p.approver)), '.')), card('claim', el('p', {}, T.addOnlyIf)));
   const heading = title('');
   heading.append(`${p.member ? T.trustOn : T.addTitle} `, ...safe(p.host), '?');
   if (!passkeys.length) {

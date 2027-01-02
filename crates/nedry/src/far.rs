@@ -14,7 +14,7 @@ use nedry_core::{
     Requester, check_shape, random_id, unb64, valid_name,
 };
 
-use crate::daemon::{Daemon, Out, Stop, audit};
+use crate::daemon::{Asked, Daemon, Out, Stop, audit};
 use crate::hub::Answer;
 use crate::limiter::lock;
 
@@ -224,13 +224,15 @@ impl Daemon {
         let who = Requester { uid: None, name: who, from: Some(from.clone()) };
         std::thread::scope(|scope| {
             scope.spawn(|| self.send_back(id, &from, outbox));
+            let mut about = Asked::default();
+            about.command(&ask);
             // Requests do not go from host to host, or nobody would know where they come from.
             let result = if ask.on.is_some() || !who.from.as_deref().is_some_and(valid_name) {
                 Err((EXIT_REFUSED, "request not understood".into()))
             } else {
-                self.process(ask, &Arc::new(Out::Far(outbox.clone())), &who)
+                self.process(ask, &Arc::new(Out::Far(outbox.clone())), &who, &mut about)
             };
-            outbox.send(&self.ended(&who, result));
+            outbox.send(&self.ended(&who, about, result));
         });
     }
 
@@ -275,6 +277,7 @@ impl Daemon {
         out: &Out,
         who: &Requester,
         mut ask: Ask,
+        about: &mut Asked,
     ) -> std::result::Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let away = |why: String| (EXIT_UNAVAILABLE, why);
@@ -293,6 +296,7 @@ impl Daemon {
             return Err(away(format!("the hub has Nedry {}, too old for --on: update it", link.version)));
         }
         let id = random_id().ok_or_else(|| away("no randomness available".into()))?;
+        about.set("id", id.as_str());
         let detail = serde_json::json!({ "id": id, "on": on, "as": ask.run_as, "steps": ask.steps });
         let body = serde_json::to_vec(&FarAsk { id: id.clone(), on: on.clone(), who: who.name.clone(), ask })
             .map_err(|e| refuse(e.to_string()))?;

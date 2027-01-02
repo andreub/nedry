@@ -12,7 +12,7 @@ use nedry_core::{
 };
 use nedry_policy::{Policy, with_access};
 
-use crate::daemon::{Daemon, Out, Question, Stop, audit, now, state_of};
+use crate::daemon::{Asked, Daemon, Out, Question, Stop, audit, now, state_of};
 use crate::host_key::HostKey;
 use crate::hub::{Answer, Kind};
 use crate::{cli, config, keys};
@@ -73,10 +73,12 @@ impl Drop for NewKey<'_> {
 }
 
 impl Daemon {
-    pub fn access(&self, cli: &Arc<Out>, who: &Requester, ask: AskAccess) -> Result<i32, Stop> {
+    pub fn access(&self, cli: &Arc<Out>, who: &Requester, ask: AskAccess, asked: &mut Asked) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
         let AskAccess { git_access: repo, reason } = ask;
+        asked.set("kind", "access");
+        asked.set("repo", repo.to_string());
         self.policy_for(who).map_err(refuse)?;
         self.config.github().map_err(missing)?;
         let Some(view) = self.config.signed_view().map_err(missing)?.map(str::to_owned) else {
@@ -130,6 +132,7 @@ impl Daemon {
         })
         .map_err(refuse)?;
         let (id, expires_at) = (pending.access().id.clone(), pending.access().expires_at);
+        asked.set("id", id.as_str());
         let code = access_code(pending.bytes());
         let event = self.event(&id, &code, expires_at);
         let shown = self.view.show_access(&pending, &code);

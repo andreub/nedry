@@ -15,8 +15,8 @@ export async function accessRequestPage(app, data) {
   const reason = r.reason ? safe(r.reason, '\n') : [T.noReason];
   const gets = [T.mayRead, T.mayAsk, T.neverMain, T.limits].map((t) => el('li', {}, t));
   const warnings = oddSeen ? [el('section', { class: 'cell wide bad warn', 'aria-label': T.warnings }, el('ul', {}, el('li', {}, icon('warn'), el('div', {}, T.flags.odd))))] : [];
-  const body = panel('access', heading({ access: what }), whoCell(r.requester.name, r.host), accessCell(what), whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
-    cell(['key', T.itGets], 'wide what', el('ul', {}, gets), small(`${T.itsBranches} `, el('code', {}, ...safe(r.branches.join(', '))))), ...warnings);
+  const body = panel('access', heading({ access: what }), ...warnings, whoCell(r.requester.name, r.host), accessCell(what), whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
+    cell(['key', T.itGets], 'wide what', el('ul', {}, gets), small(`${T.itsBranches} `, el('code', {}, ...safe(r.branches.join(', '))))));
   const { controls, start } = answer({ data, bytes, request: r, context: CONTEXT, phases: T.accessPhases, panel: body });
   const view = r.view.startsWith('https://') ? [section(T.secondView, el('p', { class: 'small' }, T.compare), el('a', { class: 'button no', href: `${r.view}/${r.id}.html`, target: '_blank', rel: 'noreferrer' }, T.openView))] : [];
   const fact = (name, ...is) => el('div', {}, el('dt', {}, `${name}:`), el('dd', {}, ...is));

@@ -132,17 +132,33 @@ pre { margin: .3rem 0 .8rem; padding: .5rem; border: 1px solid; border-radius: 4
 .small { font-size: .85em; opacity: .75; }
 ";
 
+/// The only script, the same in every page: it puts each time next to it as the device that shows the page says it, because only
+/// that device knows its time zone. The page allows this one by its hash, so the browser runs no other, and it has no data of the
+/// request. Without it, the time in UTC is there.
+const SCRIPT: &str = "for (const t of document.querySelectorAll('time')) t.after(` (${new Date(t.dateTime).toLocaleString([], { dateStyle: 'short', timeStyle: 'long' })})`);";
+/// SHA-256 of `SCRIPT`, in base64. A test checks it.
+const SCRIPT_HASH: &str = "BHlfNBCvlvXoSDMn4qT/21HIA/oHV277tpIQ7XHZvBI=";
+
 /// Everything before the first row.
 fn start(host: &str) -> String {
     let title = format!("{}: compare with Nedry / compara con Nedry", text(host, ""));
     let mut html = String::from(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-",
+    );
+    html.push_str(SCRIPT_HASH);
+    html.push_str(
+        "'\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"robots\" content=\"noindex\">\n",
     );
     html.push_str(&format!("<title>{title}</title>\n<style>{CSS}</style>\n</head>\n<body>\n<h1>{title}</h1>\n<dl>\n"));
     html
+}
+
+/// Everything after the last row.
+fn finish(html: &mut String) {
+    html.push_str(&format!("</dl>\n<script>{SCRIPT}</script>\n</body>\n</html>\n"));
 }
 
 /// The page of a new policy: first what changes, because that is what has to be compared.
@@ -162,8 +178,8 @@ fn policy_page(p: &PolicyChange, code: &str) -> String {
             row(&mut html, name, &format!("<pre>{}</pre>", text(content, "\n\t")));
         }
     }
-    row(&mut html, "Expires / Caduca", &utc(p.expires_at));
-    html.push_str("</dl>\n</body>\n</html>\n");
+    row(&mut html, "Expires / Caduca", &time(p.expires_at));
+    finish(&mut html);
     html
 }
 
@@ -181,14 +197,13 @@ fn access_page(a: &Access, code: &str) -> String {
              los workflows solo leen por defecto; si es público, su rama principal solo admite pull requests",
     );
     row(&mut html, "May ask to push to / Puede pedir subir a", &text(&a.branches.join(", "), ""));
-    row(
-        &mut html,
-        "Key that reads / Clave que lee",
-        &format!("<code>{}</code> {}", text(&a.read_key, ""), text(&a.key_title, "")),
-    );
+    // GitHub registers it with that name, and the key usually ends with the same one.
+    let same = a.read_key.split_whitespace().nth(2) == Some(a.key_title.as_str());
+    let name = if same { String::new() } else { format!(" {}", text(&a.key_title, "")) };
+    row(&mut html, "Key that reads / Clave que lee", &format!("<code>{}</code>{name}", text(&a.read_key, "")));
     row(&mut html, "Reason / Motivo", &text(&a.reason, ""));
-    row(&mut html, "Expires / Caduca", &utc(a.expires_at));
-    html.push_str("</dl>\n</body>\n</html>\n");
+    row(&mut html, "Expires / Caduca", &time(a.expires_at));
+    finish(&mut html);
     html
 }
 
@@ -239,8 +254,8 @@ fn push_page(p: &Push, code: &str) -> String {
     );
     row(&mut html, "Reason / Motivo", &text(&p.reason, ""));
     row(&mut html, "Rule / Regla", &text(&p.rule, ""));
-    row(&mut html, "Expires / Caduca", &utc(p.expires_at));
-    html.push_str("</dl>\n</body>\n</html>\n");
+    row(&mut html, "Expires / Caduca", &time(p.expires_at));
+    finish(&mut html);
     html
 }
 
@@ -335,8 +350,8 @@ fn page(r: &Request, code: &str) -> String {
     row(&mut html, "Reason / Motivo", &text(&r.reason, ""));
     row(&mut html, "Flags / Avisos", &flags(&r.flags));
     row(&mut html, "Rule / Regla", &text(&r.rule, ""));
-    row(&mut html, "Expires / Caduca", &utc(r.expires_at));
-    html.push_str("</dl>\n</body>\n</html>\n");
+    row(&mut html, "Expires / Caduca", &time(r.expires_at));
+    finish(&mut html);
     html
 }
 
@@ -411,6 +426,12 @@ fn odd(c: char) -> bool {
                 | 0xE0000..=0xE007F
                 | 0xF0000..=0x10FFFF
         )
+}
+
+/// A time in UTC, that the script can read.
+fn time(secs: u64) -> String {
+    let utc = utc(secs);
+    format!("<time datetime=\"{}\">{utc}</time>", utc.replacen(' ', "T", 1).replace(" UTC", "Z"))
 }
 
 /// Seconds since 1970 as UTC, with the civil date from the day count (H. Hinnant's algorithm).
@@ -494,6 +515,8 @@ mod tests {
     fn hostile_values_never_appear_raw() {
         let p = pending(hostile());
         let html = page(p.request(), "ab<cd>");
+        // Its own script is the last thing, and the only one.
+        let html = html.strip_suffix(&format!("<script>{SCRIPT}</script>\n</body>\n</html>\n")).unwrap();
         for raw in ["<script", "<img", "/tmp/<b>", "<x>", "<1>", "\"x\"", "it's", "a\nb", "\u{202e}", "\u{1b}", "\u{200b}", "K<"]
         {
             assert!(!html.contains(raw), "{raw:?} is raw in the page");
@@ -506,15 +529,20 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_complete_and_has_no_script_or_links() {
+    fn the_page_is_complete_and_has_one_script_and_no_links() {
         let p = pending(simple());
         let html = page(p.request(), "abcd1234");
         for part in ["abcd1234", "bot (uid 1002)", "root", "echo hello", "in / en /", "bot-any", "2023-11-14 22:18:20 UTC"] {
             assert!(html.contains(part), "{part} is missing");
         }
-        assert!(html.contains("default-src 'none'; style-src 'unsafe-inline'"));
+        // Only that script runs: the hash is the one of what is there, and nothing else is allowed.
+        let hash = SCRIPT_HASH.trim_end_matches('=').replace('+', "-").replace('/', "_");
+        assert_eq!(hash, b64(&nedry_core::sha256(&[SCRIPT.as_bytes()])));
+        assert!(html.contains(&format!("\"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{SCRIPT_HASH}'\"")));
+        assert!(html.contains(&format!("<script>{SCRIPT}</script>")) && html.matches("<script").count() == 1);
+        assert!(html.contains("<time datetime=\"2023-11-14T22:18:20Z\">2023-11-14 22:18:20 UTC</time>"));
         assert!(html.contains("color-scheme: light dark") && html.contains("noindex"));
-        assert!(!html.contains("<script") && !html.contains("<a ") && !html.contains("<button") && !html.contains("<form"));
+        assert!(!html.contains("<a ") && !html.contains("<button") && !html.contains("<form"));
         assert!(html.contains("<title>host-a: compare with Nedry / compara con Nedry</title>"));
     }
 

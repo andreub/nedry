@@ -26,8 +26,8 @@ try --reason "Update Nedry" -- /usr/local/sbin/nedry-update 9.9.9
 docker exec -u root nedry-demo-host-a rm /usr/local/sbin/nedry-update
 enter
 
-step "3/5  A warning out of sight"
-echo "This command is long, so its warning is below the screen, and the buttons say so. Deny it."
+step "3/5  A long command with a warning"
+echo "The warning goes first, and the buttons say that there is more below. Deny it."
 long=$(printf 'word %.0s' $(seq 1 150))
 try --reason "Deny this one" -- sh -c "echo $long"
 enter

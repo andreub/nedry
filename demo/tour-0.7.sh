@@ -84,7 +84,7 @@ echo "Only look: GitHub and its App are pretend here, so the button that chooses
 enter
 
 step "2/7  The agent asks for a repository"
-echo "It has none yet. Open the request: what it gets, and that it never includes main. Approve it."
+echo "It has none yet. Open the request: what it gets, and that it never includes main. Approve it, holding the button."
 agent . 'nedry access --reason "To fix the title, as you asked" github:example/web'
 enter
 

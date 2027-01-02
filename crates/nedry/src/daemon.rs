@@ -113,6 +113,41 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Letters of each text of a request that is logged before anything has checked it.
+const MAX_LOGGED: usize = 200;
+
+/// What somebody asks for, for the log if it is refused. It has as much as is known until then, and the `id` only if a person
+/// was asked.
+#[derive(Default)]
+pub struct Asked(serde_json::Map<String, serde_json::Value>);
+
+impl Asked {
+    pub fn set(&mut self, name: &str, value: impl Into<serde_json::Value>) {
+        self.0.insert(name.to_owned(), value.into());
+    }
+
+    /// A command. Nothing limits how often one is refused, so only the start of the first step is kept.
+    pub fn command(&mut self, ask: &Ask) {
+        let cut = |text: &str| text.chars().take(MAX_LOGGED).collect::<String>();
+        self.set("kind", "run");
+        self.set("as", cut(ask.run_as.as_deref().unwrap_or("root")));
+        if let Some(on) = &ask.on {
+            self.set("on", cut(on));
+        }
+        let argv = ask.steps.first().map(|s| s.argv.as_slice()).unwrap_or_default();
+        self.set("command", cut(&argv.iter().take(MAX_LOGGED).map(|a| cut(a)).collect::<Vec<_>>().join(" ")));
+        self.set("more_steps", ask.steps.len().saturating_sub(1));
+    }
+
+    /// The command that a person was asked about: whole, as the line of one that runs.
+    fn shown(&mut self, request: &Request) {
+        self.set("id", request.id.as_str());
+        self.set("steps", serde_json::json!(request.steps));
+        self.0.remove("command");
+        self.0.remove("more_steps");
+    }
+}
+
 /// One JSON line per event, for the journal.
 pub fn audit(event: &str, host: &str, who: &Requester, detail: serde_json::Value) {
     eprintln!(
@@ -304,17 +339,20 @@ impl Daemon {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let Ok(writer) = stream.try_clone() else { return };
         let cli = Arc::new(Out::Cli(Mutex::new(Some(writer))));
-        let result = self.handle(&stream, &cli, who);
-        cli.send(&self.ended(who, result));
+        let mut asked = Asked::default();
+        let result = self.handle(&stream, &cli, who, &mut asked);
+        cli.send(&self.ended(who, asked, result));
         let _ = stream.shutdown(Shutdown::Both);
     }
 
     /// The last thing that whoever asked hears.
-    pub fn ended(&self, who: &Requester, result: Result<i32, Stop>) -> CliEvent {
+    pub fn ended(&self, who: &Requester, mut asked: Asked, result: Result<i32, Stop>) -> CliEvent {
         match result {
             Ok(exit) => CliEvent::Done { exit },
             Err((exit, why)) => {
-                audit("refused", &self.config.host, who, serde_json::json!({ "exit": exit, "why": why }));
+                asked.set("exit", exit);
+                asked.set("why", why.as_str());
+                audit("refused", &self.config.host, who, asked.0.into());
                 CliEvent::Refused { exit, why }
             }
         }
@@ -363,33 +401,36 @@ impl Daemon {
         config::policy(&self.dir)
     }
 
-    fn handle(self: &Arc<Self>, stream: &UnixStream, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
+    fn handle(self: &Arc<Self>, stream: &UnixStream, cli: &Arc<Out>, who: &Requester, asked: &mut Asked) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let mut from = BufReader::new(stream);
         let line = nedry_http::read_line(&mut from, MAX_MESSAGE_BYTES).map_err(|e| refuse(e.to_string()))?;
-        if let Ok(read) = serde_json::from_str(&line) {
+        if let Ok(read) = serde_json::from_str::<AskRead>(&line) {
+            asked.set("kind", "read");
+            asked.set("repo", read.git_read.to_string());
             return self.read(stream, cli, who, &read);
         }
         if let Ok(push) = serde_json::from_str(&line) {
             // With what may have come already of the pack.
-            return self.push(&mut from, cli, who, push);
+            return self.push(&mut from, cli, who, push, asked);
         }
         if let Ok(ask) = serde_json::from_str(&line) {
-            return self.access(cli, who, ask);
+            return self.access(cli, who, ask, asked);
         }
         if let Ok(ask) = serde_json::from_str::<AskReport>(&line) {
             cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who), ask.hosts)) });
             return Ok(0);
         }
         let ask: Ask = serde_json::from_str(&line).map_err(|e| refuse(format!("request not understood: {e}")))?;
+        asked.command(&ask);
         if ask.on.is_some() {
-            return self.ask_another(stream, cli, who, ask);
+            return self.ask_another(stream, cli, who, ask, asked);
         }
-        self.process(ask, cli, who)
+        self.process(ask, cli, who, asked)
     }
 
     /// From a request to its exit code, wherever it comes from.
-    pub fn process(&self, ask: Ask, cli: &Arc<Out>, who: &Requester) -> Result<i32, Stop> {
+    pub fn process(&self, ask: Ask, cli: &Arc<Out>, who: &Requester, asked: &mut Asked) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         // Policy first: what it does not allow never reaches the hub or the phone.
         let policy = self.policy_for(who).map_err(refuse)?;
@@ -420,6 +461,7 @@ impl Daemon {
             HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now(), seconds };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
+        asked.shown(pending.request());
         let event = self.event(&id, &code(pending.bytes()), pending.request().expires_at);
         let tell = |kind| self.tell(&event, kind);
 
@@ -667,5 +709,27 @@ impl Daemon {
                 Err((EXIT_UNAVAILABLE, BAD_APPROVAL.into()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nedry_core::Step;
+
+    use super::*;
+
+    #[test]
+    fn a_refused_command_has_a_limit_in_the_log() {
+        let long = "x".repeat(100_000);
+        let step = Step { argv: vec![long.clone(); 5], cwd: long.clone() };
+        let ask =
+            Ask { steps: vec![step; 9], run_as: Some(long.clone()), on: Some(long.clone()), reason: long, ..Ask::default() };
+        let mut asked = Asked::default();
+        asked.command(&ask);
+        assert_eq!(asked.0.get("more_steps"), Some(&8.into()));
+        assert!(serde_json::to_string(&asked.0).unwrap().len() < 1000);
+        // Without any step, which is refused later.
+        asked.command(&Ask::default());
+        assert_eq!((asked.0.get("as"), asked.0.get("command")), (Some(&"root".into()), Some(&"".into())));
     }
 }

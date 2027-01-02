@@ -10,7 +10,7 @@ import { bar, card, el, icon, post, safe, section, small, title } from './ui.js'
 export function pageFoot(code, { expires_at }) {
   const today = expires_at - Date.now() / 1000 <= 3600;
   const when = new Date(expires_at * 1000).toLocaleString(spanish ? 'es' : 'en', { timeStyle: 'short', ...(today ? {} : { dateStyle: 'short' }) });
-  return el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', {}, `${today ? T.expires : T.expiresOn} ${when}`));
+  return el('footer', {}, el('span', { id: 'code' }, `${T.code} ${code}`), el('span', { id: 'expires' }, `${today ? T.expires : T.expiresOn} ${when}`));
 }
 
 const name = (text) => el('strong', {}, ...safe(text));

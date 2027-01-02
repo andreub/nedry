@@ -46,7 +46,7 @@ async function approvalPage() {
 
   const what = cell(null, 'wide what', ...(kind === 'update' ? [versions(data.host_version, update(item.command, 0).to)] : []),
     steps.length > 1 ? el('ol', { class: 'steps' }, steps.map((s, i) => el('li', {}, s, ...(folders.length > 1 ? [small(`${T.inDir} `, ...safe(r.steps[i].cwd))] : [])))) : steps[0]);
-  const body = panel(kind, heading(item), ...cells, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)), what, ...warnings);
+  const body = panel(kind, heading(item), ...warnings, ...cells, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)), what);
   const { controls, start } = answer({ data, bytes, request: r, context: 'nedry/v1/approve', phases: T.phases, panel: body });
   // Variables change what a command does, so they are never behind a tap.
   const fact = (name, ...is) => el('div', {}, el('dt', {}, `${name}:`), el('dd', {}, ...is));

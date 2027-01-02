@@ -155,6 +155,20 @@ const operations = {
     await other.close();
     return closes;
   },
+  top: async ({ at }) => page.$eval(at, (e) => e.getBoundingClientRect().top),
+  width: async ({ is }) => page.setViewport({ ...page.viewport(), width: is }),
+  // The page of a host, as a device in that time zone shows it.
+  hostPage: async ({ html, zone }) => {
+    const other = await browser.newPage();
+    await other.emulateTimezone(zone);
+    // Not `setContent`, which writes from a script: this one is read like any page.
+    await other.setRequestInterception(true);
+    other.on('request', (r) => (r.isNavigationRequest() ? r.respond({ contentType: 'text/html; charset=utf-8', body: html }) : r.abort()));
+    await other.goto('https://view.example.com/');
+    const seen = { title: await other.title(), text: await other.evaluate(() => document.body.innerText) };
+    await other.close();
+    return seen;
+  },
   height: async ({ is }) => page.setViewport({ ...page.viewport(), height: is }),
   // Presses the button for what is below. How far it went, and how much of the page was in view.
   further: async () => {

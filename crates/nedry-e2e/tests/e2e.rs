@@ -502,6 +502,33 @@ fn the_log_says_who_what_and_why() {
     assert!(log.contains("ALERT bad approval") && log.contains("UnknownCredential"));
 }
 
+/// A request that did not run is in the log too, with what it was.
+#[test]
+fn the_log_says_what_was_refused() {
+    let w = World::new();
+    let refused = |why: &str| {
+        w.logged("host-a", why);
+        let log = w.log("host-a");
+        let line = log.lines().find(|l| l.contains(r#""audit":"refused""#) && l.contains(why)).unwrap();
+        serde_json::from_str::<serde_json::Value>(line).unwrap()
+    };
+    let asked = w.ask("host-a", &["--", "echo", "not this one"]);
+    let id = asked.id.clone();
+    w.deny(&id);
+    assert_eq!(asked.end().code, 120);
+    let line = refused(r#""why":"denied""#);
+    assert_eq!((line["requester"].as_str(), line["detail"]["id"].as_str()), (Some("bot"), Some(id.as_str())));
+    assert_eq!((&line["detail"]["kind"], &line["detail"]["as"]), (&"run".into(), &"root".into()));
+    assert_eq!(line["detail"]["steps"][0]["argv"], serde_json::json!(["/usr/bin/echo", "not this one"]));
+
+    // Nobody was asked, so it has no id.
+    let end = w.nedry("host-a", "bot", BOT, &["--as", "nobody", "--", "true"]).output().unwrap();
+    assert_eq!(end.status.code(), Some(122));
+    let detail = refused("the policy does not allow it").get("detail").cloned().unwrap();
+    assert_eq!((&detail["as"], &detail["command"]), (&"nobody".into(), &"true".into()), "{detail}");
+    assert!(detail["id"].is_null());
+}
+
 #[test]
 fn without_a_passkey_on_the_host_nobody_is_asked() {
     let w = World::new();

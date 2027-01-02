@@ -16,7 +16,7 @@ use nedry_core::{
 };
 
 use crate::config::{self, Runner};
-use crate::daemon::{Daemon, Out, Question, Reading, Stop, audit, now, state_of};
+use crate::daemon::{Asked, Daemon, Out, Question, Reading, Stop, audit, now, state_of};
 use crate::hub::{Answer, Kind};
 use crate::look::{MAX_PACK_BYTES, Tag};
 use crate::{host_key::HostKey, keys, runner};
@@ -45,10 +45,23 @@ impl Daemon {
         }
     }
 
-    pub fn push(&self, from: &mut BufReader<&UnixStream>, cli: &Arc<Out>, who: &Requester, ask: AskPush) -> Result<i32, Stop> {
+    pub fn push(
+        &self,
+        from: &mut BufReader<&UnixStream>,
+        cli: &Arc<Out>,
+        who: &Requester,
+        ask: AskPush,
+        asked: &mut Asked,
+    ) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
         let AskPush { git_push: repo, branch, old, new, pack_bytes, reason, pull_request } = ask;
+        asked.set("kind", "push");
+        asked.set("repo", repo.to_string());
+        asked.set("branch", branch.as_str());
+        // `null` deletes the branch.
+        asked.set("old", old.as_ref().map(|c| c.as_str()));
+        asked.set("new", new.as_ref().map(|c| c.as_str()));
         if branch.tag().is_some() && (old.is_some() || new.is_none()) {
             return Err(refuse("a tag cannot be moved or deleted through Nedry".into()));
         }
@@ -172,6 +185,7 @@ impl Daemon {
         drop(theirs);
         let pending = PendingPush::new(facts).map_err(refuse)?;
         let id = pending.push().id.clone();
+        asked.set("id", id.as_str());
         let code = push_code(pending.bytes());
         let event = self.event(&id, &code, pending.push().expires_at);
         let shown = self.view.show_push(&pending, &code);

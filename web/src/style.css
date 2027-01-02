@@ -146,13 +146,16 @@ button:disabled { opacity: .5; cursor: default; }
 .item .panel .cmd { font-size: .95rem; }
 .calm { margin: 0 -1rem; padding: 1rem; background: var(--surface); color: var(--soft); } .calm b { display: block; color: var(--ink); font: 700 1.25rem/1.3 var(--sign); }
 .recent { margin-top: 1.5rem; }
-.filters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; margin: 0 -1rem; }
+.filters { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; margin: 0 -1rem; }
 .filters button { min-height: 58px; padding: .3rem .1rem; border: 0; border-radius: 0; background: var(--surface); color: inherit; font: 500 .9rem/1.2 var(--sign); }
 .filters b { display: block; font-size: 1.3rem; }
 .filters [aria-pressed="true"] { background: var(--ink); color: var(--ground); }
 /* Finished ones have no block, because there is nothing to do with them. The square says how they ended. */
 .old { position: relative; display: grid; grid-template-columns: 38px 1fr auto; gap: .1rem .75rem; margin: 0 -1rem; padding: .7rem 2rem .7rem 1rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-a.old::after { content: ""; position: absolute; right: 1rem; top: 50%; width: .5rem; height: .5rem; border: solid var(--soft); border-width: 2px 2px 0 0; transform: translateY(-50%) rotate(45deg); }
+a.old::after, a.ask .kind::after { content: ""; width: .5rem; height: .5rem; border: solid var(--soft); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+a.old::after { position: absolute; right: 1rem; top: calc(50% - .25rem); }
+/* One that waits opens too. */
+a.ask .kind::after { flex: none; margin-left: auto; }
 .dot { grid-row: 1 / 4; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--tone); color: var(--on); }
 .broke .dot, .late .dot { box-shadow: 0 0 0 1.5px var(--soft); }
 .tag { display: flex; align-items: center; gap: .4rem; font: 700 1rem/1.3 var(--sign); }
