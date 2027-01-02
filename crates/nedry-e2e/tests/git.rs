@@ -511,6 +511,13 @@ fn a_push_reaches_the_repository_once_it_is_approved() {
     assert_eq!(at(&w, "bot/y"), at(&w, "main"));
 }
 
+/// The detail of the last request that did not run.
+fn last_refused(w: &World) -> Value {
+    let log = w.log("host-a");
+    let line = log.lines().rfind(|l| l.contains(r#""audit":"refused""#)).unwrap();
+    serde_json::from_str::<Value>(line).unwrap()["detail"].take()
+}
+
 #[test]
 #[ignore = "needs systemd"]
 fn nothing_is_pushed_without_the_right_approval() {
@@ -519,6 +526,13 @@ fn nothing_is_pushed_without_the_right_approval() {
     w.connected();
     let refused = |args: &[&str], why: &str| fails(&push(&w, args).output().unwrap(), why);
     refused(&["origin", "HEAD:main"], "main changes only through a pull request");
+    w.logged("host-a", r#""branch":"main""#);
+    let line = last_refused(&w);
+    assert_eq!(
+        (&line["kind"], &line["repo"], &line["id"]),
+        (&json!("push"), &json!("github:example/web"), &Value::Null),
+        "{line}"
+    );
     refused(&["origin", "HEAD:refs/heads/Master"], "Master changes only through a pull request");
     refused(&["origin", "HEAD:other"], "the policy does not let bot push to other of github:example/web");
     refused(&["origin", "HEAD:refs/tags/x1"], "the policy does not let bot push to refs/tags/x1 of github:example/web");
@@ -529,7 +543,15 @@ fn nothing_is_pushed_without_the_right_approval() {
     // No.
     let asked = self::asked(&w, &["origin", "HEAD:bot/x"]);
     w.deny(&asked.id);
+    let id = asked.id.clone();
     let ended = asked.end();
+    // The log says which one.
+    w.logged("host-a", r#""why":"denied""#);
+    let line = last_refused(&w);
+    for (name, value) in [("id", id.as_str()), ("kind", "push"), ("repo", "github:example/web"), ("branch", "bot/x")] {
+        assert_eq!(line[name], value, "{line}");
+    }
+    assert!(line["new"].is_string() && line["exit"] == 120, "{line}");
     assert!(
         ended.code != 0 && ended.stderr.contains("[remote rejected]") && ended.stderr.contains("(denied)"),
         "{}",
@@ -854,6 +876,9 @@ fn access_to_a_repository_takes_one_approval() {
     let (views, away) = (w.dir.join("view-host-a"), w.dir.join("view-away"));
     std::fs::rename(&views, &away).unwrap();
     fails(&access(&w, &[repo]).output().unwrap(), "the second view could not be written");
+    w.logged("host-a", r#""why":"the second view could not be written"#);
+    let line = last_refused(&w);
+    assert!(line["id"].is_null() && line["kind"] == "access" && line["repo"] == repo, "nobody was asked: {line}");
     std::fs::rename(&away, &views).unwrap();
     assert!(!key.exists() && policy() == before);
 

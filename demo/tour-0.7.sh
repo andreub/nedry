@@ -21,7 +21,8 @@ in_volume() { printf '%s\n' "$3" | docker run --rm -i -u root -v "$1:/at" nedry-
 git_host() {
   docker build -q -t nedry-demo-git --target git -f demo/Dockerfile . >/dev/null
   docker rm -f nedry-demo-host-git nedry-demo-keeper >/dev/null 2>&1 || true
-  docker volume rm nedry-demo-keeper nedry-demo-keeper-sock >/dev/null 2>&1 || true
+  # Emptied, not removed: a container that somebody left using them would keep them, with the App of the last time.
+  for volume in nedry-demo-keeper nedry-demo-keeper-sock; do in_volume "$volume" 'cat > /dev/null; find /at -mindepth 1 -delete' ''; done
   docker exec nedry-demo-hub nedry-hub host remove host-git >/dev/null 2>&1 || true
   ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "nedry-demo").IPAddress}}' nedry-demo-ts)
   # systemd needs its own control groups, so this container is privileged.
@@ -84,7 +85,7 @@ echo "Only look: GitHub and its App are pretend here, so the button that chooses
 enter
 
 step "2/7  The agent asks for a repository"
-echo "It has none yet. Open the request: what it gets, and that it never includes main. Approve it."
+echo "It has none yet. Open the request: what it gets, and that it never includes main. Approve it, holding the button."
 agent . 'nedry access --reason "To fix the title, as you asked" github:example/web'
 enter
 

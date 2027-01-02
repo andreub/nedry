@@ -257,7 +257,7 @@ It installs a small file that sends the agent to `nedry skill show`, so the guid
 
 For notifications sent by the host, such as Telegram, copy `/nedry-notify` next to `nedry` before installing, write `/etc/nedry-notify/channels.yaml`, and add `notify_socket: /run/nedry-notify/notify.sock` to `/etc/nedry/nedryd.yaml`.
 
-For a second view of each pending request, add `view_dir: /run/nedry/view` to `nedryd.yaml` (in memory, and the service can write nowhere else outside `/etc/nedry`). The host writes a plain HTML page there while the request waits, and removes it when it is answered. Serve that folder only to the people who compare: it has no buttons and no script.
+For a second view of each pending request, add `view_dir: /run/nedry/view` to `nedryd.yaml` (in memory, and the service can write nowhere else outside `/etc/nedry`). The host writes a plain HTML page there while the request waits, and removes it when it is answered. Serve that folder only to the people who compare: it has no buttons, and its only script, allowed by its hash, adds the time of your device next to the one in UTC.
 
 ## Git and GitHub, optional
 

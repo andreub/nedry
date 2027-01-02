@@ -87,6 +87,21 @@ fn only_a_rule_of_the_other_host_opens_it() {
     assert_eq!(refused(&w, "host-a", ME, &["--on", "host-b", "--as", "www-data", "--", "true"]).0, 122);
     assert_eq!(refused(&w, "host-a", ("reviewer", REVIEWER), &["--on", "host-b", "--", "true"]).0, 122);
     assert_eq!(refused(&w, "host-b", ME, &["--", "true"]).0, 122);
+    // Nobody was asked, and the log does not look as if somebody was. After a denial both hosts have the id of the request.
+    let logged = |host: &str, why: &str| {
+        w.logged(host, why);
+        let log = w.log(host);
+        let line = log.lines().rfind(|l| l.contains(r#""audit":"refused""#) && l.contains(why)).unwrap();
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["detail"].take()
+    };
+    let detail = logged("host-a", "host-b: the policy does not allow it");
+    assert!(detail["id"].is_null() && detail["forwarded_id"].is_string() && detail["on"] == "host-b", "{detail}");
+    let asked = on_b(&w, &["--", "true"]);
+    let id = asked.id.clone();
+    w.deny(&id);
+    assert_eq!(asked.end().code, 120);
+    assert_eq!(logged("host-a", "host-b: denied")["id"], id.as_str());
+    assert_eq!(logged("host-b", r#""why":"denied""#)["id"], id.as_str());
     // What the other host cannot run is said by it.
     let (code, text) = refused(&w, "host-a", ME, &["--on", "host-b", "--", "not-a-program"]);
     assert!(code == 122 && text.contains("host-b: program not found"), "{text}");

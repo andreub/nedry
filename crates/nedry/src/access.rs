@@ -12,7 +12,7 @@ use nedry_core::{
 };
 use nedry_policy::{Policy, with_access};
 
-use crate::daemon::{Daemon, Out, Question, Stop, audit, now, state_of};
+use crate::daemon::{Asked, Daemon, Out, Question, Stop, audit, now, state_of};
 use crate::host_key::HostKey;
 use crate::hub::{Answer, Kind};
 use crate::{cli, config, keys};
@@ -73,10 +73,12 @@ impl Drop for NewKey<'_> {
 }
 
 impl Daemon {
-    pub fn access(&self, cli: &Arc<Out>, who: &Requester, ask: AskAccess) -> Result<i32, Stop> {
+    pub fn access(&self, cli: &Arc<Out>, who: &Requester, ask: AskAccess, asked: &mut Asked) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
         let AskAccess { git_access: repo, reason } = ask;
+        asked.set("kind", "access");
+        asked.set("repo", repo.to_string());
         self.policy_for(who).map_err(refuse)?;
         self.config.github().map_err(missing)?;
         let Some(view) = self.config.signed_view().map_err(missing)?.map(str::to_owned) else {
@@ -139,7 +141,7 @@ impl Daemon {
         }
         let question = Question { id: &id, kind: Kind::Access, bytes: pending.bytes(), expires_at, event: &event };
         let credentials: Vec<String> = givers.into_iter().map(|k| k.credential_id).collect();
-        let answer = self.wait_answer(cli, &question, &credentials);
+        let answer = self.wait_answer(cli, &question, &credentials, asked);
         self.hub.forget(&id);
         drop(shown);
         let given = answer.and_then(|a| self.give(pending, a, who, &policy, &mut key.stays));

@@ -27,6 +27,9 @@ export function answer({ data, bytes, request, context, phases, panel }) {
     if (phase === 'pending' && s.phase !== 'pending') tidyNotifications();
     phase = s.phase;
     document.body.dataset.phase = phase;
+    const open = ['pending', 'answered', 'running'].includes(phase);
+    // When it expires says nothing once it is over.
+    document.querySelector('#expires').hidden = !open;
     if (phase === 'pending') return;
     // The top says it, and its colour. What happened goes next to it, because there is nothing left to press.
     const now = lamp(phase);
@@ -37,7 +40,7 @@ export function answer({ data, bytes, request, context, phases, panel }) {
     help.hidden = true;
     dock.hidden = approve.hidden = deny.hidden = true;
     top.after(status);
-    if (!['answered', 'running'].includes(phase)) for (const f of document.querySelectorAll('.fold.first')) f.open = true;
+    if (!open) for (const f of document.querySelectorAll('.fold.first')) f.open = true;
     say(phases[phase] + (phase === 'failed' ? ` ${s.exit}.` : ''), { succeeded: 'good', denied: 'bad', rejected: 'bad', failed: 'bad' }[phase]);
   };
   const refused = (statusCode) => { lock(statusCode === 409); say({ 409: T.already, 503: T.offline, 404: T.gone }[statusCode] ?? T.failedSend, 'bad'); };

@@ -23,11 +23,11 @@ export async function pushRequestPage(app, data) {
   const flags = [...(gone ? [T.loses] : look.advances ? [] : [r.old ? T.replaces : T.apart]), ...(tag && !look.tip ? [T.noTip] : []), ...(look.workflows ? [T.workflows] : []),
     ...(more || moreFiles ? [T.tooBig] : []), ...(oddSeen ? [T.flags.odd] : [])];
   const warnings = flags.length ? [el('section', { class: 'cell wide bad warn', 'aria-label': T.warnings }, el('ul', {}, flags.map((f) => el('li', {}, icon('warn'), el('div', {}, f)))))] : [];
-  const body = panel('git', pushes(what), whoCell(r.requester.name, r.host), where, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
+  const body = panel('git', pushes(what), ...warnings, whoCell(r.requester.name, r.host), where, whyCell(el('p', { class: r.reason ? 'claim' : 'small' }, ...reason)),
     cell(['page', gone ? T.lastCommit : tag ? T.tagged : T.commits(look.commits_total)], 'wide what', ...(commits.length ? [el('ol', { class: 'commits' }, commits)] : [small(T.noCommits)]), ...(more ? [small(T.andMore(more))] : []),
-      ...(look.message ? [el('p', { class: 'claim' }, ...safe(look.message, '\n'))] : []), ...(look.older_missing ? [small(T.olderMissing)] : []), ...(r.pull_request ? [el('p', {}, T.pullRequest)] : [])), ...warnings);
+      ...(look.message ? [el('p', { class: 'claim' }, ...safe(look.message, '\n'))] : []), ...(look.older_missing ? [small(T.olderMissing)] : []), ...(r.pull_request ? [el('p', {}, T.pullRequest)] : [])));
   const { controls, start } = answer({ data, bytes, request: r, context: CONTEXT, phases: gone ? { ...T.pushPhases, ...T.deletePhases } : T.pushPhases, panel: body });
-  const changed = fold(T.changedFiles, String(look.files_total), look.files_total <= OPEN, el('ul', { class: 'paths' }, files), ...(moreFiles ? [small(T.andMore(moreFiles))] : []));
+  const changed = fold(T.changedFiles, String(look.files_total), look.files_total <= OPEN, small(T.onlyNames), el('ul', { class: 'paths' }, files), ...(moreFiles ? [small(T.andMore(moreFiles))] : []));
   const fact = (name, ...is) => el('div', {}, el('dt', {}, `${name}:`), el('dd', {}, ...is));
   const details = fold(T.details, '', false, el('dl', { class: 'facts' }, fact(T.before, r.old ? short(r.old) : '-'), fact(T.after, r.new ? short(r.new) : '-'), fact(T.rule, ...rule)));
   changed.classList.add('first');

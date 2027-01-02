@@ -8,8 +8,21 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - **The name of the GitHub App says where a push comes from**: Nedry proposes `nedry-HOST-agents`, and says before you create it that GitHub shows that name as the author.
 
+- **The log of a host says what was refused**: the repository and the branch, or the command, and the id of the request if you were asked. Before, it only said why.
+- **The page of the host also has the time of your device**, next to the one in UTC.
+- **Pull down to load a page again**, on every page of the hub, also in the installed app. A ring shows that it is loading. It does nothing while you sign or an answer is being sent.
+- The history has a filter for hosts and passkeys, so its numbers add up.
+
+### Changed
+
+- **Giving access to a repository has to be held**, like a policy that gives permissions.
+- **The warnings go first**, below the title, and the list of files of a push says that it only shows their names.
+- A request that waits has an arrow in the list. One that is over does not say when it expires.
+
 ### Fixed
 
+- The page to add a host says in your language that the hub does not know the device. Before, it said "unknown device".
+- The page of the host does not repeat the name of a key.
 - If you change the name of the App at GitHub, the button to choose its repositories goes on working.
 
 ## 0.7.0 (2027-01-01)

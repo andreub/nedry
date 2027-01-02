@@ -280,7 +280,7 @@ fn denying_and_failing_are_shown_in_english() {
         "{warnings}"
     );
     assert!(!main.contains("mutable-input"), "{main}");
-    assert!(main.find("Why").unwrap() < main.find("It touches").unwrap(), "the reason is next to the command");
+    assert!(main.find("It touches").unwrap() < main.find("Why").unwrap(), "the warnings go first");
     b.shot("5-warning-dark");
     b.click("button.no");
     b.phase("denied");
@@ -622,6 +622,22 @@ fn a_policy_that_is_not_the_one_of_its_folder_is_explained() {
     b.no_problems();
 }
 
+/// The hub may not know the device of a host, and the page says so in the language of the person.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_says_that_the_device_is_not_known() {
+    let w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    // The host has no device that Tailscale knows, and the phone has.
+    *w.device.lock().unwrap() = None;
+    let terminal = Terminal::another(&w, "host-a");
+    *w.device.lock().unwrap() = Some("phone-id");
+    b.open(&format!("/pair#{}", terminal.secret));
+    let seen = b.text("main");
+    assert!(seen.contains("El hub no sabe desde qué dispositivo lo pide") && !seen.contains("unknown device"), "{seen}");
+    b.no_problems();
+}
+
 /// Everything about passkeys, with one that already exists and a second host.
 #[test]
 #[ignore = "needs the browser image"]
@@ -826,6 +842,63 @@ fn an_open_list_of_an_older_hub_loads_itself_again() {
     b.no_problems();
 }
 
+/// Any page loads again when it is pulled down, and never in the middle of an answer.
+#[test]
+#[ignore = "needs the browser image"]
+fn pulling_down_loads_the_page_again() {
+    let mut w = with_list();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let pull = |b: &mut Browser, by: i32| b.act(json!({ "op": "pull", "by": by }));
+    enroll(&w, &mut b);
+    let asked = w.ask("host-a", &["--", "echo", "hello"]);
+    let request = format!("/r/{}", asked.id);
+    for path in ["/", "/settings", "/policy/host-a", "/passkey", "/pair", &request, "/r/nothing"] {
+        b.open(path);
+        let seen = pull(&mut b, 300);
+        assert_eq!((&seen["state"], &seen["says"]), (&json!("loading"), &json!("Cargando…")), "{path}");
+        assert_eq!(seen["pulled"], 1, "{path}");
+        b.act(json!({ "op": "loadedAgain" }));
+    }
+
+    // Not enough, to the other side, on the buttons of a request, or when it is not at the top.
+    b.open(&request);
+    let seen = pull(&mut b, 80);
+    assert!(seen["pulled"].as_f64().is_some_and(|p| p > 0.0 && p < 1.0), "{seen}");
+    assert_eq!(seen["state"], "");
+    assert_eq!(pull(&mut b, -100)["pulled"], 0);
+    assert_eq!(b.act(json!({ "op": "pull", "at": ".dock .no", "by": 300 }))["state"], json!(""));
+    assert_eq!(b.act(json!({ "op": "stayed" })), true);
+    b.act(json!({ "op": "height", "is": 300 }));
+    assert!(b.act(json!({ "op": "scroll", "to": 60 })).as_f64().is_some_and(|y| y > 0.0));
+    assert_eq!(b.act(json!({ "op": "pull", "at": ".bar", "by": 50 }))["pulled"], 0);
+    b.act(json!({ "op": "height", "is": 852 }));
+    b.act(json!({ "op": "scroll", "to": 0 }));
+
+    // While the phone asks for the passkey it does nothing, and after that it works again.
+    b.act(json!({ "op": "openQuestion" }));
+    b.click("button.go");
+    b.act(json!({ "op": "has", "at": ".status", "text": "" }));
+    assert_eq!(pull(&mut b, 300)["pulled"], 0);
+    assert_eq!(b.act(json!({ "op": "stayed" })), true);
+    b.act(json!({ "op": "closeQuestion" }));
+    b.act(json!({ "op": "text", "at": "button.go:not([disabled])" }));
+    assert_eq!(pull(&mut b, 300)["state"], "loading");
+    b.act(json!({ "op": "loadedAgain" }));
+    b.click("button.go");
+    b.phase("succeeded");
+    asked.end();
+    b.no_problems();
+
+    // Without the hub, the page stays and says it.
+    b.open("/settings");
+    w.stop_hub();
+    pull(&mut b, 300);
+    b.act(json!({ "op": "has", "at": ".pull", "text": "El hub no responde" }));
+    b.shot("pull-lost");
+    assert_eq!(b.act(json!({ "op": "stayed" })), true);
+    w.start_hub();
+}
+
 /// The hub restarts while the pages are open on the phone.
 #[test]
 #[ignore = "needs the browser image"]
@@ -880,6 +953,42 @@ fn the_page_says_when_nobody_waits_any_more() {
         b.click(".brand");
         b.act(json!({ "op": "waiting", "is": 0 }));
     }
+}
+
+/// The page of the host has the time of the device that shows it, and no script but its own.
+#[test]
+#[ignore = "needs the browser image"]
+fn the_page_of_the_host_has_the_time_of_the_device() {
+    let mut w = with_list();
+    w.stop_host("host-a");
+    let (view, config) = (w.dir.join("view"), w.dir.join("host-a/nedryd.yaml"));
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}view_dir: \"{}\"\n", view.display())).unwrap();
+    w.start_host("host-a");
+    let asked = w.ask("host-a", &["--", "true"]);
+    let page = std::fs::read_to_string(view.join(format!("{}.html", asked.id))).unwrap();
+    w.deny(&asked.id);
+    asked.end();
+    let mut b = Browser::new(&w, "es-ES", true);
+    let (from, to) = (page.find("<time").unwrap(), page.find("</time>").unwrap());
+    let at = |utc: &str| {
+        let iso = utc.replace(' ', "T");
+        format!("{}<time datetime=\"{iso}Z\">{utc} UTC{}", &page[..from], &page[to..])
+    };
+    let mut shown = |html: &str, zone: &str| b.act(json!({ "op": "hostPage", "html": html, "zone": zone }));
+    for (utc, zone, local) in [
+        ("2027-01-02 10:54:59", "America/New_York", "5:54:59"),
+        ("2027-07-02 10:54:59", "America/New_York", "6:54:59"),
+        ("2027-01-02 10:54:59", "Asia/Tokyo", "7:54:59"),
+    ] {
+        let seen = shown(&at(utc), zone);
+        let text = seen["text"].as_str().unwrap();
+        assert!(text.contains(&format!("{utc} UTC (")) && text.contains(local), "{zone}: {text}");
+    }
+    // Something that got in does not run, and the time still does.
+    let bad = "<script>document.title = 'bad'</script><img src=x onerror=\"document.title = 'bad'\"></dl>";
+    let seen = shown(&page.replacen("</dl>", bad, 1), "Asia/Tokyo");
+    assert!(seen["title"].as_str().unwrap().starts_with("host-a") && seen["text"].as_str().unwrap().contains("UTC ("), "{seen}");
 }
 
 /// Adding again a host that has the passkey: the page says that nothing changed, and nothing is notified.
@@ -1018,14 +1127,19 @@ fn each_kind_of_request_says_what_it_is() {
     w.deny(&asked.id);
     asked.end();
 
-    // With a long command the warning is out of sight, and the buttons say so.
+    // With a long command the warning is still in view, because it goes first.
     let long = "palabra ".repeat(120);
     let asked = w.ask("host-a", &["--", "sh", "-c", &format!("echo {long}")]);
     b.open(&format!("/r/{}", asked.id));
-    assert_eq!(b.text(".below"), "Hay un aviso más abajo");
+    assert_eq!(b.text(".below"), "Hay más abajo");
     b.shot("k-long");
+    // In a window so low that it does not fit, the buttons say that there is a warning.
+    b.act(json!({ "op": "height", "is": 330 }));
+    b.open(&format!("/r/{}", asked.id));
+    assert_eq!(b.text(".below"), "Hay un aviso más abajo");
     b.click(".below");
     b.act(json!({ "op": "gone", "at": ".below.red:not([hidden])" }));
+    b.act(json!({ "op": "height", "is": 852 }));
     w.deny(&asked.id);
     b.phase("denied");
     asked.end();
@@ -1038,6 +1152,8 @@ fn each_kind_of_request_says_what_it_is() {
 fn the_history_can_be_filtered_and_opened() {
     let mut w = with_list();
     let mut b = Browser::new(&w, "es-ES", true);
+    // So that there is a host and a passkey in the history.
+    enroll(&w, &mut b);
     let run = |command: &str, reason: &str, yes: bool| {
         let asked = w.ask("host-a", &["--reason", reason, "--", command]);
         if yes {
@@ -1059,7 +1175,19 @@ fn the_history_can_be_filtered_and_opened() {
         assert!(b.text("a.old").contains(reason));
         assert!(b.text(&format!("[data-filter={filter}]")).starts_with('1'));
     }
+    // Hosts and passkeys have their own, so the numbers add up, also on a narrow phone.
+    let number = |b: &mut Browser, filter: &str| -> u32 {
+        b.text(&format!("[data-filter={filter}]")).split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let parts: u32 = ["yes", "no", "other", "event"].iter().map(|f| number(&mut b, f)).sum();
+    assert_eq!(number(&mut b, "all"), parts);
+    b.click("[data-filter=event]");
+    assert_eq!(rows(&mut b), 0);
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".event" })), json!(number(&mut b, "event")));
+    b.act(json!({ "op": "width", "is": 320 }));
+    b.text(".filters");
     b.shot("k-filter");
+    b.act(json!({ "op": "width", "is": 393 }));
     // A change of the list keeps the keyboard where it was, and does not move the page.
     b.click("[data-filter=all]");
     for at in ["[data-filter=no]", "a.old:last-of-type"] {
@@ -1100,6 +1228,7 @@ fn the_history_can_be_filtered_and_opened() {
     b.phase("denied");
     assert!(b.text("main").contains("no la quiero") && b.text(".lamp").contains("Rechazada"));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".dock:not([hidden])" })), json!(0), "nothing to press");
+    assert!(b.text("footer").contains("Código") && !b.text("footer").contains("Caduca"), "it is over");
     b.click(".brand");
     b.act(json!({ "op": "text", "at": ".filters" }));
 }
@@ -1405,6 +1534,7 @@ fn a_push_shows_its_commits_and_files() {
         "Añade una prueba",
         "src/login.js",
         "borrado",
+        "Solo se ven los nombres, no lo que cambia dentro",
         "example/web",
         "bot/acceso",
     ] {
@@ -1433,6 +1563,8 @@ fn a_push_shows_its_commits_and_files() {
     assert!(b.text(".commits").contains("<img src=x onerror=alert(1)> aU+202Eb"));
     assert_eq!(b.act(json!({ "op": "elements", "at": "main img:not([alt])" })), json!(0));
     assert_eq!(b.act(json!({ "op": "elements", "at": ".hold" })), json!(1));
+    let place = |b: &mut Browser, at: &str| b.act(json!({ "op": "top", "at": at })).as_f64().unwrap();
+    assert!(place(&mut b, ".warn") < place(&mut b, ".who"), "the warnings go first");
     b.shot("g-warnings");
     end(&id);
     b.phase("denied");
@@ -1612,6 +1744,7 @@ fn the_module_of_github_from_the_phone() {
     {
         assert!(seen.contains(part), "{part:?} is not in {seen}");
     }
+    assert!(b.text("button.go").contains("mantén pulsado"), "it gives something that stays");
     b.shot("G4-access");
     b.click("button.no");
     b.phase("denied");
