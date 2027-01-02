@@ -296,7 +296,8 @@ impl Daemon {
             return Err(away(format!("the hub has Nedry {}, too old for --on: update it", link.version)));
         }
         let id = random_id().ok_or_else(|| away("no randomness available".into()))?;
-        about.set("id", id.as_str());
+        // The one of the line `asked`. The other host gives the request an `id` of its own, if it asks a person.
+        about.set("forwarded_id", id.as_str());
         let detail = serde_json::json!({ "id": id, "on": on, "as": ask.run_as, "steps": ask.steps });
         let body = serde_json::to_vec(&FarAsk { id: id.clone(), on: on.clone(), who: who.name.clone(), ask })
             .map_err(|e| refuse(e.to_string()))?;
@@ -314,7 +315,7 @@ impl Daemon {
         audit("asked", &self.config.host, who, detail);
         let end = Arc::new(End::default());
         self.close_at_the_end(stream, &id, who, &end);
-        self.follow(&id, &on, out, &end)
+        self.follow(&id, &on, out, &end, about)
     }
 
     /// When the CLI leaves, this host locks the requester while it waits, or this ends: the hub forgets it, and the other
@@ -345,7 +346,7 @@ impl Daemon {
         });
     }
 
-    fn follow(&self, id: &str, on: &str, out: &Out, end: &End) -> std::result::Result<i32, Stop> {
+    fn follow(&self, id: &str, on: &str, out: &Out, end: &End, about: &mut Asked) -> std::result::Result<i32, Stop> {
         let mut seen = 0usize;
         // Since when there is no hub, and since when the hub does not know it.
         let (mut alone, mut unknown): (Option<Instant>, Option<Instant>) = (None, None);
@@ -370,6 +371,10 @@ impl Daemon {
                     Ok(event) => {
                         if matches!(event, CliEvent::Started) {
                             end.runs.store(true, Ordering::SeqCst);
+                        }
+                        // It comes through the hub, so it has a limit.
+                        if let CliEvent::Pending { id, .. } = &event {
+                            about.set("id", id.chars().take(64).collect::<String>());
                         }
                         out.send(&event);
                     }

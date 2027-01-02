@@ -185,13 +185,12 @@ impl Daemon {
         drop(theirs);
         let pending = PendingPush::new(facts).map_err(refuse)?;
         let id = pending.push().id.clone();
-        asked.set("id", id.as_str());
         let code = push_code(pending.bytes());
         let event = self.event(&id, &code, pending.push().expires_at);
         let shown = self.view.show_push(&pending, &code);
         let question =
             Question { id: &id, kind: Kind::Push, bytes: pending.bytes(), expires_at: pending.push().expires_at, event: &event };
-        let answer = self.wait_answer(cli, &question, &credentials);
+        let answer = self.wait_answer(cli, &question, &credentials, asked);
         self.hub.forget(&id);
         drop(shown);
         let authorized = answer.and_then(|a| self.decide_push(pending, pack, a, who));

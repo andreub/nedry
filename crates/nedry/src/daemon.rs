@@ -139,9 +139,8 @@ impl Asked {
         self.set("more_steps", ask.steps.len().saturating_sub(1));
     }
 
-    /// The command that a person was asked about: whole, as the line of one that runs.
-    fn shown(&mut self, request: &Request) {
-        self.set("id", request.id.as_str());
+    /// The command that a person is going to see: whole, as the line of one that runs.
+    fn whole(&mut self, request: &Request) {
         self.set("steps", serde_json::json!(request.steps));
         self.0.remove("command");
         self.0.remove("more_steps");
@@ -461,7 +460,7 @@ impl Daemon {
             HostFacts { host: self.config.host.clone(), requester: who.clone(), run_as, rule, flags, now: now(), seconds };
         let pending = build(ask, facts).map_err(refuse)?;
         let id = pending.request().id.clone();
-        asked.shown(pending.request());
+        asked.whole(pending.request());
         let event = self.event(&id, &code(pending.bytes()), pending.request().expires_at);
         let tell = |kind| self.tell(&event, kind);
 
@@ -469,7 +468,7 @@ impl Daemon {
         let shown = self.view.show(&pending, &event.code);
         let expires_at = pending.request().expires_at;
         let question = Question { id: &id, kind: Kind::Run, bytes: pending.bytes(), expires_at, event: &event };
-        let answer = self.wait_answer(cli, &question, &credentials);
+        let answer = self.wait_answer(cli, &question, &credentials, asked);
         self.hub.forget(&id);
         drop(shown);
         let authorized = answer.and_then(|a| self.decide(pending, a, who));
@@ -644,12 +643,20 @@ impl Daemon {
         self.notifier.send(Event { kind, ..event.clone() }, |_| {});
     }
 
-    pub fn wait_answer(&self, cli: &Arc<Out>, question: &Question, credentials: &[String]) -> Result<Answer, Stop> {
+    pub fn wait_answer(
+        &self,
+        cli: &Arc<Out>,
+        question: &Question,
+        credentials: &[String],
+        asked: &mut Asked,
+    ) -> Result<Answer, Stop> {
         let Question { id, kind, bytes, expires_at, event } = question;
         let (tx, rx) = channel();
         self.hub
             .publish(*kind, id, bytes, credentials, tx.clone())
             .map_err(|e| (EXIT_UNAVAILABLE, format!("hub not available: {e}")))?;
+        // From here on, somebody can see it.
+        asked.set("id", *id);
         cli.send(&CliEvent::Pending { id: (*id).to_owned(), code: event.code.clone(), url: event.approve_url.clone() });
         let to = cli.clone();
         self.notifier.send((*event).clone(), move |r| to.send(&CliEvent::Notified { channel: r.channel, ok: r.ok }));

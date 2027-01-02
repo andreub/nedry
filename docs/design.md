@@ -605,7 +605,7 @@ Container at `https://nedry.example.com`, tailnet only, **post-quantum only** (T
 - **Its container needs its own DNS**: a new node is not allowed to use the tailnet's DNS server, so name lookups fail (seen in the phone test). It uses a public resolver, or gets a grant for that server.
 - **Viewing**: the link to one request (256-bit id) opens that request. The live list and the history need the `viewer` role.
 - **Denying** needs no signature, only the link: at worst, someone blocks a request.
-- **Page order**: a block in the colour of its state with the time left; the kind of request, with its icon and colour; who asks and where it runs (`user@host`); the requester's reason, between «», because it is only a claim; the commands; the warnings; the attached files; and the details, closed unless there are variables. The code is at the end. The reason goes before the commands so that they can be checked against it, and a long command does not hide it.
+- **Page order**: a block in the colour of its state with the time left; the kind of request, with its icon and colour; the warnings; who asks and where it runs (`user@host`); the requester's reason, between «», because it is only a claim; the commands; the attached files; and the details, closed unless there are variables. The code is at the end. The reason goes before the commands so that they can be checked against it. A long command hides neither the reason nor the warnings.
 - **The buttons are always in view**, so the page says when a warning, or anything else, is still below them.
 - **Only the updater is called an update**: `/usr/local/sbin/nedry-update` or `nedry-hub-update` with one version and nothing else (`update` in `web/src/panel.js`). The whole command is shown too.
 - In the list only requests that wait for an answer have that block: finished ones are plain lines. Control and bidirectional characters are shown escaped. The page
@@ -878,7 +878,7 @@ When Apple supports ML-DSA passkeys, the key will live in the authenticator and 
 `nedryd` logs every request and its decision, who approved it and how, and the exit code to the journal. The hub keeps its own copy of the last 200 requests, which cannot be answered again, so root on a host cannot erase
 what was already sent.
 
-What did not run has a line too, `refused`, with the reason and what was asked: `kind` (`run`, `push`, `access` or `read`), the repository and the branch, or the user and the command. It has the `id` if a person was asked. Before that nothing limits how often somebody asks, so only the start of a command is kept. It does not say who denied it: a denial carries no signature, so the host would only have the word of the hub.
+What did not run has a line too, `refused`, with the reason and what was asked: `kind` (`run`, `push`, `access` or `read`), the repository and the branch, or the user and the command. It has the `id` if a person was asked. With `--on`, the host where it was asked has the `id` that the other one gave it, and `forwarded_id`, which is the one of its line `asked`. Before that nothing limits how often somebody asks, so only the start of a command is kept. It does not say who denied it: a denial carries no signature, so the host would only have the word of the hub.
 
 ### Post-quantum
 
