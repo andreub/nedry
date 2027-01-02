@@ -5,8 +5,8 @@ use std::path::Path;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use nedry_core::{
-    ACCESS_HOST_CONTEXT, Assertion, HostSeal, HostTrust, Order, OrderKind, PUSH_HOST_CONTEXT, Question, SEE_HOST_CONTEXT,
-    SealedQuestion, TrustedKey, b64, challenge, host_key_id, unb64,
+    ACCESS_HOST_CONTEXT, Assertion, HostSeal, HostTrust, Order, OrderKind, PULL_HOST_CONTEXT, PUSH_HOST_CONTEXT, Question,
+    SEE_HOST_CONTEXT, SealedQuestion, TrustedKey, b64, challenge, host_key_id, unb64,
 };
 
 use crate::config;
@@ -119,6 +119,7 @@ impl HostKey {
         let context = match kind {
             OrderKind::Push => PUSH_HOST_CONTEXT,
             OrderKind::Access => ACCESS_HOST_CONTEXT,
+            OrderKind::Pull => PULL_HOST_CONTEXT,
         };
         Ok(Order { kind, bytes: b64(bytes), host: self.seal(bytes, context)?, answer: answer.clone() })
     }

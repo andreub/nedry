@@ -10,12 +10,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nedry_core::{Order, OrderKind, Repo, SealedQuestion, sha256_of};
 
 use crate::github::{self, Calls};
-use crate::order::{self, GRACE, GoodAccess, GoodPush};
+use crate::order::{self, GRACE, GoodAccess, GoodPull, GoodPush};
 use crate::see;
 use crate::send::Move;
 use crate::ssh::{self, Server};
 use crate::trust;
 use crate::used::Used;
+use crate::write;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -65,6 +66,7 @@ impl<A: Calls> Keeper<A> {
         match (order.kind, pack) {
             (OrderKind::Push, Some(pack)) => self.push(&order::push(order, &hosts, now())?, pack),
             (OrderKind::Access, None) => self.access(&order::access(order, &hosts, now())?),
+            (OrderKind::Pull, None) => self.pull(&order::pull(order, &hosts, now())?),
             _ => Err("the order is not complete".into()),
         }
     }
@@ -121,6 +123,19 @@ impl<A: Calls> Keeper<A> {
         // The push is done, whatever happens now.
         Ok(github::pull_request(&self.api, push, &main)
             .unwrap_or_else(|e| format!("it is pushed, but there is no pull request: {e}")))
+    }
+
+    fn pull(&self, good: &GoodPull) -> Result<String> {
+        let what = good.write();
+        if !lock(&self.given).contains(&place(&what.host, &what.repo)) {
+            return Err(format!("the keeper has no access to {} for that host: ask for it first", what.repo));
+        }
+        let ready = write::ready(&self.api, what)?;
+        self.use_up(&what.host, &what.id, what.expires_at)?;
+        let done = write::write(&self.api, &ready, what);
+        let end = done.as_ref().map(|_| ()).map_err(Clone::clone);
+        log("pull request", good.by(), &format!("{} {} {}", what.host, what.repo, what.number), &end);
+        done
     }
 
     fn access(&self, good: &GoodAccess) -> Result<String> {

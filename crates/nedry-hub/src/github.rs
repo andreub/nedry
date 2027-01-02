@@ -178,7 +178,7 @@ pub async fn order(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderM
     };
     let pack = match order.kind {
         OrderKind::Push => Some(pack),
-        OrderKind::Access => None,
+        OrderKind::Access | OrderKind::Pull => None,
     };
     let (size, pack) = pack.map_or((None, None), |(file, size)| (Some(size), Some(file)));
     match module.ask(Ask::Order { order, pack: size }, pack).await {

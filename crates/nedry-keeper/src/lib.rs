@@ -11,6 +11,7 @@ pub mod serve;
 pub mod ssh;
 pub mod trust;
 pub mod used;
+pub mod write;
 
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;

@@ -1,5 +1,6 @@
 //! The request: what the requester asks, what the host builds from it, and the exact bytes that get signed.
 
+mod pull;
 mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,9 +20,12 @@ pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
 pub const PUSH_CONTEXT: &[u8] = b"nedry/v1/push";
 /// Access to a repository.
 pub const ACCESS_CONTEXT: &[u8] = b"nedry/v1/access";
+/// Something written on a pull request.
+pub const PULL_CONTEXT: &[u8] = b"nedry/v1/pull";
 /// What a host signs for the keeper, over the bytes that the approver signs too. Nobody can take one for the other.
 pub const PUSH_HOST_CONTEXT: &[u8] = b"nedry/v1/push-host";
 pub const ACCESS_HOST_CONTEXT: &[u8] = b"nedry/v1/access-host";
+pub const PULL_HOST_CONTEXT: &[u8] = b"nedry/v1/pull-host";
 /// A question about pull requests. Only the host signs it: nobody is asked.
 pub const SEE_HOST_CONTEXT: &[u8] = b"nedry/v1/see-host";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
@@ -42,6 +46,7 @@ pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
+pub use pull::{AskPull, MAX_PULL_TEXT, PendingPull, PullAct, PullFacts, PullNow, PullWrite};
 pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, PROTOCOL_LONG, Speaks, about};
 
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
@@ -115,6 +120,10 @@ pub fn access_code(access_bytes: &[u8]) -> String {
 
 pub fn push_code(push_bytes: &[u8]) -> String {
     code_in(PUSH_CONTEXT, push_bytes)
+}
+
+pub fn pull_code(pull_bytes: &[u8]) -> String {
+    code_in(PULL_CONTEXT, pull_bytes)
 }
 
 fn code_in(context: &[u8], bytes: &[u8]) -> String {
@@ -905,6 +914,7 @@ pub const MAX_SEEN: usize = 640 * 1024;
 pub enum OrderKind {
     Push,
     Access,
+    Pull,
 }
 
 /// What the host knows about the access before it asks.

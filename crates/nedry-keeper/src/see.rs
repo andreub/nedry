@@ -115,6 +115,7 @@ fn pull(api: &impl Calls, repo: &Repo, number: u64) -> Result<Value> {
     let mut said = short(&one);
     if let Some(said) = said.as_object_mut() {
         said.insert("body".into(), field(&one, "body"));
+        said.insert("mark".into(), crate::write::mark(&one).into());
         said.insert("mergeable".into(), field(&one, "mergeable"));
         said.insert("mergeable_state".into(), field(&one, "mergeable_state"));
         said.insert("comments".into(), comments.into());

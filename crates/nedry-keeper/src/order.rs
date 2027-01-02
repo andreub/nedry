@@ -3,8 +3,9 @@
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_approval::{PinnedKey, Site, signer};
 use nedry_core::{
-    ACCESS_CONTEXT, ACCESS_HOST_CONTEXT, Access, HostSeal, MAX_REQUEST_SECONDS, Order, OrderKind, PUSH_CONTEXT,
-    PUSH_HOST_CONTEXT, Push, Question, SEE_HOST_CONTEXT, SealedQuestion, challenge, unb64,
+    ACCESS_CONTEXT, ACCESS_HOST_CONTEXT, Access, HostSeal, MAX_REQUEST_SECONDS, Order, OrderKind, PULL_CONTEXT,
+    PULL_HOST_CONTEXT, PUSH_CONTEXT, PUSH_HOST_CONTEXT, PullWrite, Push, Question, SEE_HOST_CONTEXT, SealedQuestion, challenge,
+    unb64,
 };
 use serde::de::DeserializeOwned;
 
@@ -50,6 +51,22 @@ pub struct GoodAccess {
 impl GoodAccess {
     pub fn access(&self) -> &Access {
         &self.access
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+/// The same for something written on a pull request.
+#[derive(Debug)]
+pub struct GoodPull {
+    write: PullWrite,
+    by: String,
+}
+
+impl GoodPull {
+    pub fn write(&self) -> &PullWrite {
+        &self.write
     }
     pub fn by(&self) -> &str {
         &self.by
@@ -106,6 +123,16 @@ pub fn access(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodAccess, 
     Ok(GoodAccess { access, by })
 }
 
+pub fn pull(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPull, String> {
+    let (write, by) = open::<PullWrite>(order, OrderKind::Pull, hosts, |w| &w.host)?;
+    in_time(write.created_at, write.expires_at, now)?;
+    if write.v != 1 {
+        return Err("the order is of another version of Nedry".into());
+    }
+    write.act.check()?;
+    Ok(GoodPull { write, by })
+}
+
 fn in_time(created: u64, expires: u64, now: u64) -> Result<(), String> {
     if now >= expires.saturating_add(GRACE) {
         return Err("the approval came too late".into());
@@ -129,6 +156,7 @@ fn open<T: DeserializeOwned>(
     let (of_host, of_approver) = match kind {
         OrderKind::Push => (PUSH_HOST_CONTEXT, PUSH_CONTEXT),
         OrderKind::Access => (ACCESS_HOST_CONTEXT, ACCESS_CONTEXT),
+        OrderKind::Pull => (PULL_HOST_CONTEXT, PULL_CONTEXT),
     };
     let (bytes, said) = from_host::<T>(&order.bytes, &order.host, of_host, hosts, &name)?;
     let host = hosts.iter().find(|h| h.host == name(&said)).ok_or("the keeper does not know that host")?;
@@ -338,6 +366,39 @@ pub(crate) mod tests {
             let mut what = asked();
             (what["branch"], what["old"], what["new"]) = (json!("refs/tags/v1"), old, new);
             assert!(push(&order_for(&w, &what), &w.known, 1100).unwrap_err().contains("a tag"));
+        }
+    }
+
+    pub fn pull_for(w: &World, what: &Value) -> Order {
+        let bytes = serde_json::to_vec(what).unwrap();
+        let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(PULL_CONTEXT, &bytes));
+        Order { kind: OrderKind::Pull, bytes: b64(&bytes), host: w.host.seal(&bytes, PULL_HOST_CONTEXT), answer }
+    }
+
+    #[test]
+    fn a_pull_request_takes_both_signatures_made_for_that() {
+        let w = world();
+        let said = json!({ "v": 1, "id": "three", "host": "host-a", "requester": { "uid": 1002, "name": "bot" },
+            "repo": "github:example/web", "number": 7, "act": { "comment": { "body": "Hi" } }, "reason": "", "rule": "r",
+            "now": { "title": "Fix", "author": "someone", "open": true, "commit": "1".repeat(40), "mark": "" },
+            "created_at": 1000, "expires_at": 1300 });
+        let good = pull_for(&w, &said);
+        assert_eq!(pull(&good, &w.known, 1100).unwrap().write().number, 7);
+        let bytes = unb64(&good.bytes).unwrap();
+        for bad in [
+            Order { host: w.host.seal(&bytes, PUSH_HOST_CONTEXT), ..good.clone() },
+            Order { answer: w.phone.sign(&bytes, ORIGIN, RP, &as_used(PUSH_CONTEXT, &bytes)), ..good.clone() },
+            Order { kind: OrderKind::Push, ..good.clone() },
+        ] {
+            assert!(pull(&bad, &w.known, 1100).is_err());
+        }
+        assert!(pull(&good, &w.known, 1360).is_err() && pull(&good, &[], 1100).is_err());
+        for (field, value) in
+            [("act", json!("merge")), ("act", json!({ "comment": { "body": "" } })), ("v", json!(2)), ("more", json!(1))]
+        {
+            let mut what = said.clone();
+            what[field] = value.clone();
+            assert!(pull(&pull_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
         }
     }
 
