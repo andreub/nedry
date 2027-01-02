@@ -191,13 +191,21 @@ fn log(api: &impl Calls, repo: &Repo, job: u64) -> Result<Value> {
     let (bytes, mut cut) = api.log(&key, &format!("{path}/logs"), LOG)?;
     let all = String::from_utf8_lossy(&bytes);
     // The first line of a part is rarely whole.
-    let whole = if cut { all.split_once('\n').map_or("", |(_, rest)| rest) } else { &all };
+    let whole = if cut { all.split_once('\n').map_or(&*all, |(_, rest)| rest) } else { &all };
     let mut lines: Vec<String> = whole.lines().map(|l| plain_line(l.trim_start_matches('\u{feff}'))).collect();
     // What is short in a log may be long as JSON.
     let mut size: usize = lines.iter().map(|l| as_json(l)).sum();
     let mut skip = 0usize;
     while size > MAX_SEEN / 2 {
         let Some(line) = lines.get(skip) else { break };
+        if skip.saturating_add(1) == lines.len() {
+            // Only one is left: its end is better than nothing. Each character takes at most 6 bytes.
+            let start = line.chars().count().saturating_sub(MAX_SEEN / 12);
+            let end = line.chars().skip(start).collect();
+            lines = vec![end];
+            (skip, cut) = (0, true);
+            break;
+        }
         size = size.saturating_sub(as_json(line));
         skip = skip.saturating_add(1);
         cut = true;
@@ -501,6 +509,11 @@ mod tests {
         let long = "\"\\\t\n".repeat(100_000) + "last";
         let found = ask(&Fake { has: has(), log: (long.into(), false), ..Fake::default() }, Seen::Log(3)).unwrap();
         assert!(found["cut"] == true && found["log"].as_str().unwrap().ends_with("last"));
+        // A line that is too long on its own, or longer than what was read.
+        for (long, cut) in [("\"".repeat(180_000) + "last", false), ("x".repeat(1000) + "last", true)] {
+            let found = ask(&Fake { has: has(), log: (long.into(), cut), ..Fake::default() }, Seen::Log(3)).unwrap();
+            assert!(found["cut"] == true && found["log"].as_str().unwrap().ends_with("last"));
+        }
     }
 
     #[test]
