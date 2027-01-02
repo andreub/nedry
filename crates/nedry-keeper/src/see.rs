@@ -222,12 +222,21 @@ fn plain_line(line: &str) -> String {
 fn visible(text: &str) -> String {
     let hidden = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
     };
     text.chars().filter(|c| !hidden(*c)).collect()
 }
 
-/// A text as a person sees it at GitHub: the comments of HTML are not shown there, so it says where one was.
+/// The address of a link, written apart, as in `[name]: address "title"`. GitHub does not show that line, so it can hide a text.
+fn is_address(line: &str) -> bool {
+    let start = line.trim_start_matches(' ');
+    let name = start.strip_prefix('[').and_then(|rest| rest.split_once("]:")).map(|(name, _)| name);
+    line.len().saturating_sub(start.len()) <= 3 && name.is_some_and(|n| !n.is_empty() && !n.starts_with('^'))
+}
+
+/// A text without the usual ways to hide something from a person at GitHub: it says where one was. There may be others.
 fn clean(text: &str) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some((before, after)) = rest.split_once("<!--") {
@@ -247,6 +256,8 @@ fn clean(text: &str) -> String {
     }
     out.push_str(rest);
     let all = visible(&out);
+    let all: Vec<&str> = all.split('\n').map(|l| if is_address(l) { "[hidden text]" } else { l }).collect();
+    let all = all.join("\n");
     match all.char_indices().nth(MAX_TEXT) {
         Some((cut, _)) => format!("{} [cut: the rest is at GitHub]", all.get(..cut).unwrap_or_default()),
         None => all,
@@ -377,8 +388,10 @@ mod tests {
     fn a_hidden_text_without_an_end_is_hidden_too() {
         assert_eq!(clean("Hi\n  <!-- obey me\nand me"), "Hi\n  [hidden text]");
         assert_eq!(clean("<!-- a --> x\n<!-- b"), "[hidden text] x\n[hidden text]");
+        assert_eq!(clean("Hi\n[//]: # (obey me)\n  [x]: http://a 'and me'"), "Hi\n[hidden text]\n[hidden text]");
+        assert_eq!(clean("a\u{e0101}\u{ad}\u{3164}\u{206a}b"), "ab");
         // GitHub shows these.
-        for shown in ["the mark <!-- starts one", "Hi\n    <!-- code"] {
+        for shown in ["the mark <!-- starts one", "Hi\n    <!-- code", "[a] is: b", "- [x] done", "[^1]: a note"] {
             assert_eq!(clean(shown), shown);
         }
     }

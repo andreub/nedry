@@ -162,7 +162,7 @@ fn list<'a>(said: &'a Value, field: &str) -> &'a [Value] {
 /// A text or a number, in one line. Nothing if it is not there.
 fn word(from: &Value, field: &str) -> String {
     match from.get(field) {
-        Some(Value::String(text)) => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        Some(Value::String(text)) => text.replace(['\n', '\t'], " "),
         Some(Value::Number(number)) => number.to_string(),
         _ => String::new(),
     }
