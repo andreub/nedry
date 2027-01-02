@@ -1,4 +1,4 @@
-# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` passes and a maintainer approved (the owner can skip the approval, not the tests).
+# Every test, on each pull request and on main. `main` only takes pull requests where `all-tests` and `conventional-title` pass and a maintainer approved (the owner can skip the approval, not the tests).
 name: test
 on:
   pull_request:
@@ -20,6 +20,8 @@ jobs:
         include:
           - name: normal
             run: |
+              # In the pull request of a version, this fails until its changelog has the date. In the others, it is the last one published.
+              ./changelog.sh "$(jq -er '."."' .release-please-manifest.json)" > /dev/null
               web/build.sh --check
               ./dev.sh sh -c 'cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo build --locked && cargo test --locked --workspace'
           - name: browser

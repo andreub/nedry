@@ -341,13 +341,39 @@ Then the agent asks with `nedry access`. Your approval makes the keys, and chang
     approvers: [admin]
 ```
 
+### If your repository publishes versions by itself
+
+Many repositories publish on each merge to `main`, with the version from the [Conventional Commits](https://www.conventionalcommits.org). It works together with `nedry access`: the agent pushes its branch, you merge, and the merge publishes. What to look at, by how yours does it:
+
+| The workflow | With `nedry access` |
+|---|---|
+| Makes a tag and a release | Works. It needs `permissions: contents: write` written in it, and `packages: write` if it publishes images |
+| Also pushes a commit to `main`, such as the changelog | Works in a private repository. In a public one GitHub refuses that commit, because `main` only takes pull requests: put those changes in a pull request, or only in the release |
+| Opens a pull request with the next version, such as [release-please](https://github.com/googleapis/release-please-action) | Needs a token of its own, because `nedry access` turns off "Allow GitHub Actions to create and approve pull requests". With that on, a workflow in the branch of an agent could approve its own pull request |
+
+For that token, make a fine-grained one, only for that repository, that can write contents, issues and pull requests. Keep it as a secret of an environment that only `main` can use, and not as a secret of the repository, which the workflows of any branch can read. [`release-please.yml`](.github/workflows/release-please.yml) is an example.
+
 **To turn it off:** remove `keeper` from `hub.yaml` (level 2: also `COMPOSE_FILE` from `.env`, and `docker compose up -d --remove-orphans`), and run `docker compose restart hub`. Take `github` out of each `nedryd.yaml`, and `sudo systemctl restart nedryd` there. To revoke what it had, uninstall the App at GitHub and delete the keys called `nedry/…` in the settings of each repository.
 
 **Post-quantum:** reading and pushing go over SSH with a post-quantum key exchange, or not at all. The API of GitHub does not offer it. Only keys, permissions and the text of pull requests go that way, never your code.
 
 ## Publish a version
 
-Set `version` in `Cargo.toml` and the date in `CHANGELOG.md`, merge, and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, also as `latest`, signed as made by it, and the section of the changelog as a release.
+[release-please](https://github.com/googleapis/release-please) does it, from the titles of the pull requests. They follow [Conventional Commits](https://www.conventionalcommits.org) (`feat: …`, `fix(hub): …`), and the check `conventional-title` fails if one does not. Merge them with **squash**, the only way that the repository allows, so that the title is the commit that release-please reads. The repository needs "Default commit message: Pull request title" for it (Settings, General, Pull Requests): without that, GitHub takes the commit instead of the title when there is only one.
+
+| Title | Next version while it is `0.x` | From `1.0.0` on |
+|---|---|---|
+| `feat!: …`: it breaks something | second number | first number |
+| `feat: …` | second number | second number |
+| `fix: …`, `perf: …` | third number | third number |
+| The other types | nothing to publish | nothing to publish |
+
+1. After each merge, release-please opens or updates the pull request `chore(main): release X.Y.Z`. It has the version, and the date in `CHANGELOG.md`. Do not change it by hand: it is made again each time.
+2. To publish, merge it. That makes the tag and starts the `release` workflow, with nothing else to do.
+
+To choose the version, for example to leave `0.x`, merge a commit with `Release-As: X.Y.Z` in its last line. release-please writes with a token of its own, the secret `RELEASE_PLEASE_TOKEN` of the environment `release`, which only `main` can use: a fine-grained one, only for this repository, that can write contents, issues and pull requests. So "Allow GitHub Actions to create and approve pull requests" stays off, as `nedry access` leaves it.
+
+The `release` workflow runs the tests and publishes `nedry-hub` and `nedry-host` on GHCR, also as `latest`, signed as made by it, and the section of the changelog as a release.
 
 To try the amd64 program on an Apple silicon Mac, in a container with systemd: `nedryd` ends with `signal=TRAP`, because Rosetta cannot run anything under `MemoryDenyWriteExecute` (not even `/bin/true`). Turn it off in a
 drop-in, only in that container. A real amd64 host does not need it.

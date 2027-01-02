@@ -1,0 +1,45 @@
+# After each merge, keeps a pull request with the next version. When it is merged, makes its tag, which starts `release`.
+name: release-please
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: release-please
+jobs:
+  release-please:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # It has the token, and only gives it to `main`. What this token writes starts the other workflows; `github.token` does not.
+    environment:
+      name: release
+      deployment: false
+    steps:
+      - id: please
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.please.outputs.prs_created == 'true'
+        with:
+          ref: release-please--branches--main
+          persist-credentials: false
+      # The changelog is written by hand, for whoever uses Nedry: release-please does not touch it.
+      - name: Date the changelog of the next version
+        if: steps.please.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          v=$(jq -er '."."' .release-please-manifest.json)
+          if ./changelog.sh "$v" > /dev/null 2>&1; then exit; fi
+          sed -i "s/^## Not published yet\$/## $v ($(date -u +%F))/" CHANGELOG.md
+          if ! ./changelog.sh "$v" > /dev/null; then
+            echo "::error::Write what is new in CHANGELOG.md, under \"## Not published yet\""
+            exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          git commit -qam "chore: date the changelog of $v"
+          git push origin HEAD:release-please--branches--main

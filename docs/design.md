@@ -1211,7 +1211,9 @@ The history has the last 50 requests that ended and the last 50 changes of hosts
 
 ### Releases
 
-`git push origin v0.1.0` publishes two images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
+release-please keeps a pull request open with the next version, from the [Conventional Commits](https://www.conventionalcommits.org) since the last one. Merging it is the decision of a person to publish: it makes the tag and a draft of the release, which nobody sees until the images are there. It writes with a token that only the workflows of `main` can read, and not with the setting that lets every workflow create pull requests: GitHub joins that one with approving them, and then a workflow in the branch of an agent could approve its own pull request and merge it.
+
+A tag publishes two images, for amd64 and arm64, after running the tests: `nedry-hub`, which runs the hub (distroless, no shell, uid 65532), and `nedry-host`, which only carries
 `nedry` and `nedry-notify`; the systemd units are inside `nedry`. The section of the version in `CHANGELOG.md` becomes the release on GitHub; without that section, and its date, nothing is published. GitHub signs which workflow and commit made each image (`gh attestation verify`), and each one carries the licences of the libraries inside. The hub uses a renewed certificate without a restart; if the new one is not usable, the old one stays.
 
 ### Versions that work together

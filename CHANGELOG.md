@@ -2,7 +2,7 @@
 
 What changes for whoever uses Nedry. The newest version is first. Update the hub first, and then the hosts.
 
-## 0.8.0 (not published yet)
+## Not published yet
 
 ### New
 
