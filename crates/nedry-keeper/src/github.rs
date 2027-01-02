@@ -1,4 +1,5 @@
 //! What the keeper does with the API of GitHub: it sets a repository up, and opens pull requests. No code goes this way.
+//! What it reads for a requester is in `see.rs`.
 
 use nedry_core::{Access, Push, Repo};
 use serde_json::{Value, json};
@@ -20,9 +21,12 @@ pub enum As<'a> {
 /// One call to the API: the status and the answer. An error means that it is not known if GitHub did it.
 pub trait Calls {
     fn call(&self, who: As, method: &str, path: &str, body: &Value) -> Result<(u16, Value)>;
+
+    /// The last `keep` bytes of a log, and whether there is more before them. GitHub keeps the logs on another server.
+    fn log(&self, token: &str, path: &str, keep: u64) -> Result<(Vec<u8>, bool)>;
 }
 
-fn good((status, said): (u16, Value), what: &str) -> Result<Value> {
+pub(crate) fn good((status, said): (u16, Value), what: &str) -> Result<Value> {
     match status {
         200..=299 => Ok(said),
         _ => {
@@ -45,7 +49,7 @@ pub(crate) fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 
-fn text<'a>(from: &'a Value, field: &str) -> &'a str {
+pub(crate) fn text<'a>(from: &'a Value, field: &str) -> &'a str {
     from.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -64,13 +68,13 @@ fn token(api: &impl Calls, installation: &Value, wants: &Value) -> Result<String
 }
 
 /// A token for one repository.
-fn token_for(api: &impl Calls, repo: &Repo, permissions: &Value) -> Result<String> {
+pub(crate) fn token_for(api: &impl Calls, repo: &Repo, permissions: &Value) -> Result<String> {
     let found = installation(api, &format!("{}/installation", at(repo)))?;
     token(api, &found, &json!({ "repositories": [repo.name()], "permissions": permissions }))
 }
 
 /// `Repo` has only letters, digits, `-`, `_` and `.`.
-fn at(repo: &Repo) -> String {
+pub(crate) fn at(repo: &Repo) -> String {
     format!("/repos/{}/{}", repo.owner(), repo.name())
 }
 
@@ -102,10 +106,12 @@ pub fn pull_request(api: &impl Calls, push: &Push, main: &str) -> Result<String>
     let path = format!("{at}/pulls?state=open&base={}&head={}:{}", safe(main), push.repo.owner(), safe(branch));
     let open = good(api.call(As::Token(&key), "GET", &path, &Value::Null)?, "the pull requests")?;
     if let Some(one) = open.as_array().and_then(|all| all.first()) {
-        return Ok(plain(text(one, "html_url")));
+        let address = plain(text(one, "html_url"));
+        let other = push.title.as_ref().is_some_and(|t| t != text(one, "title"));
+        let note = if other { " (it was open already and keeps its title: nedry pr edit changes it)" } else { "" };
+        return Ok(address + note);
     }
-    let title = push.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty()).unwrap_or(branch);
-    let body = json!({ "title": title, "head": branch, "base": main, "body": push.reason });
+    let body = json!({ "title": push.pull_title(), "head": branch, "base": main, "body": push.reason });
     let made = good(api.call(As::Token(&key), "POST", &format!("{at}/pulls"), &body)?, "the pull request")?;
     Ok(plain(text(&made, "html_url")))
 }
@@ -243,6 +249,10 @@ pub(crate) mod tests {
     }
 
     impl Calls for Fake {
+        fn log(&self, _: &str, _: &str, _: u64) -> Result<(Vec<u8>, bool)> {
+            unreachable!()
+        }
+
         fn call(&self, who: As, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
             let what = format!("{method} {path}");
             let of_app = path.ends_with("/installation") || path.starts_with("/app/");
@@ -382,6 +392,9 @@ pub(crate) mod tests {
         // GitHub adds the key, its answer is lost, and it does not answer any more.
         struct Gone(Fake, std::cell::Cell<bool>);
         impl Calls for Gone {
+            fn log(&self, _: &str, _: &str, _: u64) -> Result<(Vec<u8>, bool)> {
+                unreachable!()
+            }
             fn call(&self, who: As, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
                 if self.1.get() {
                     return Err("GitHub did not answer".into());
@@ -408,6 +421,9 @@ pub(crate) mod tests {
         assert!(main_branch(&api, &"github:example/other".parse().unwrap()).unwrap_err().contains("no access"));
         struct Moved(Fake);
         impl Calls for Moved {
+            fn log(&self, _: &str, _: &str, _: u64) -> Result<(Vec<u8>, bool)> {
+                unreachable!()
+            }
             fn call(&self, who: As, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
                 let (status, mut said) = self.0.call(who, method, path, body)?;
                 if said.get("full_name").is_some() {

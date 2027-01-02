@@ -1359,13 +1359,93 @@ fn show_push(w: &World, passkey: &str, branch: &str, change: impl FnOnce(&mut Va
         "reason": "El acceso falla con espacios", "rule": "bot-push", "created_at": now(), "expires_at": now() + 200
     });
     change(&mut push);
+    publish(w, passkey, "/api/v1/pushes", &push)
+}
+
+fn publish(w: &World, passkey: &str, path: &str, what: &Value) -> String {
     let client = w.client(Some(w.token("host-b")));
     let mut conn = client.connect(std::time::Duration::from_secs(5)).unwrap();
     let credentials = [(nedry_core::CREDENTIALS_HEADER, passkey)];
-    let body = serde_json::to_vec(&push).unwrap();
-    let answer = client.send_with(&mut conn, "POST", "/api/v1/pushes", &credentials, &body, 1024).unwrap();
+    let body = serde_json::to_vec(what).unwrap();
+    let answer = client.send_with(&mut conn, "POST", path, &credentials, &body, 1024).unwrap();
     assert_eq!(answer.status, 200);
-    push["id"].as_str().unwrap().to_owned()
+    what["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "needs the browser image"]
+fn what_is_written_on_a_pull_request_is_shown_whole() {
+    let mut w = with_github();
+    w.connected();
+    w.stop_host("host-b");
+    // Without it there is nobody to give the answer to.
+    let client = w.client(Some(w.token("host-b")));
+    let _stream =
+        client.open_stream(client.connect(std::time::Duration::from_secs(30)).unwrap(), "/api/v1/stream?started=true").unwrap();
+    let token = w.token("host-b");
+    let mut b = Browser::new(&w, "es-ES", true);
+    let ask = |act: Value| {
+        let pull = json!({ "v": 1, "id": nedry_core::random_id().unwrap(), "host": "host-b", "requester": { "uid": BOT, "name": "bot" },
+            "repo": "github:example/web", "number": 7, "act": act, "reason": "Para responder", "rule": "bot-push",
+            "now": { "title": "Corrige el <b>acceso</b>", "author": "alguien", "open": true, "commit": "1".repeat(40), "body": "Texto viejo", "mark": "00" },
+            "created_at": now(), "expires_at": now() + 200 });
+        publish(&w, &w.key.id, "/api/v1/pulls", &pull)
+    };
+    let end = |id: &str| {
+        w.deny(id);
+        let path = format!("/api/v1/requests/{id}/result");
+        assert_eq!(w.call(Some(token.clone()), "POST", &path, br#"{"state":"denied","exit":null}"#).0, 200);
+    };
+    let common = ["example/web", "#7", "Corrige el <b>acceso</b>", "alguien", "Para responder"];
+    for (name, act, parts) in [
+        (
+            "comment",
+            json!({ "comment": { "body": "Hecho.\n- uno\n<img src=x onerror=alert(1)>" } }),
+            vec!["Comentar en un pull request", "Hecho.\n- uno\n", "<img src=x onerror=alert(1)>"],
+        ),
+        ("review", json!({ "review": { "body": "Bien", "changes": false } }), vec!["sin aprobarlo", "Bien"]),
+        (
+            "changes",
+            json!({ "review": { "body": "Falta una prueba", "changes": true } }),
+            vec!["Pedir cambios", "Falta una prueba"],
+        ),
+        (
+            "edit",
+            json!({ "edit": { "title": "Otro título", "body": "Texto nuevo de verdad" } }),
+            vec!["Otro título", "Texto nuevo de verdad", "El texto que tiene ahora"],
+        ),
+        ("close", json!("close"), vec!["Cerrar un pull request"]),
+    ] {
+        let id = ask(act);
+        b.open("/");
+        let seen = b.text(".item.ask");
+        assert!(seen.contains(parts[0]) || name == "edit", "{name}: {seen}");
+        b.click(".item.ask");
+        b.phase("pending");
+        let seen = b.text("main");
+        for part in common.iter().chain(&parts) {
+            assert!(seen.contains(part), "{name}: {part:?} is not in {seen}");
+        }
+        assert_eq!(b.act(json!({ "op": "elements", "at": "main img:not([alt]), .warn, .hold" })), json!(0));
+        b.shot(&format!("p-{name}"));
+        if name == "edit" {
+            assert!(!seen.contains("Texto viejo"));
+            b.click("details.fold:not(:last-of-type) summary");
+            assert!(b.text("details.fold[open]").contains("Texto viejo"));
+        }
+        end(&id);
+        b.phase("denied");
+        assert!(b.text(".status").contains("No se ha escrito nada"));
+    }
+    // What does not look like what it is is said in red.
+    let id = ask(json!({ "comment": { "body": "a\u{202e}b" } }));
+    b.open(&format!("/r/{id}"));
+    assert!(b.text(".warn").contains("caracteres invisibles") && b.text("main").contains("aU+202Eb"));
+    end(&id);
+    b.phase("denied");
+    b.open("/");
+    assert_eq!(b.act(json!({ "op": "elements", "at": ".old.k-pull" })), json!(6));
+    b.no_problems();
 }
 
 #[test]
@@ -1445,6 +1525,23 @@ fn a_push_shows_its_commits_and_files() {
     assert!(b.text(".target").contains("La rama es nueva") && b.text(".warn").contains("No parte de la rama principal"));
     end(&id);
     b.phase("denied");
+    // The title of the pull request: the chosen one, or the one of the last commit.
+    for (title, shown) in [(None, "Corrige el acceso"), (Some("feat: <b>a</b>\u{202e}b"), "feat: <b>a</b>U+202Eb")] {
+        let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
+            p["pull_request"] = json!(true);
+            if let Some(title) = title {
+                p["title"] = json!(title);
+            }
+        });
+        b.open(&format!("/r/{id}"));
+        b.phase("pending");
+        let seen = b.text("main");
+        assert!(seen.contains(&format!("Título del pull request\n\n{shown}")), "{seen}");
+        assert_eq!(seen.contains("caracteres invisibles"), title.is_some());
+        b.shot(if title.is_some() { "g-title" } else { "g-title-commit" });
+        end(&id);
+        b.phase("denied");
+    }
     // A branch that goes away, and a tag: with a branch at that commit, and without one.
     let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
         p["new"] = Value::Null;
@@ -1493,7 +1590,7 @@ fn a_push_shows_its_commits_and_files() {
         b.phase("denied");
     }
     b.open("/");
-    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(6));
+    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(8));
     b.shot("g-history");
 
     // The signature of the page, with the passkey of this browser, is the one that the host asks for.
@@ -1557,7 +1654,8 @@ fn the_module_of_github_from_the_phone() {
     b.phase("ready");
     b.shot("G3-ready");
     let asked = b.act(json!({ "op": "manifest" }));
-    let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read" });
+    let wanted = json!({ "administration": "write", "pull_requests": "write", "contents": "read", "metadata": "read",
+        "checks": "read", "statuses": "read", "actions": "read" });
     assert_eq!(asked["name"], "nedry-host-a-agents");
     assert_eq!((&asked["default_permissions"], &asked["public"]), (&wanted, &json!(false)));
     let to = b.act(json!({ "op": "attribute", "at": "a.go", "name": "href" }));

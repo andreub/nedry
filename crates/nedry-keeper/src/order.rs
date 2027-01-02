@@ -3,8 +3,9 @@
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_approval::{PinnedKey, Site, signer};
 use nedry_core::{
-    ACCESS_CONTEXT, ACCESS_HOST_CONTEXT, Access, HostSeal, MAX_REQUEST_SECONDS, Order, OrderKind, PUSH_CONTEXT,
-    PUSH_HOST_CONTEXT, Push, challenge, unb64,
+    ACCESS_CONTEXT, ACCESS_HOST_CONTEXT, Access, HostSeal, MAX_REQUEST_SECONDS, Order, OrderKind, PULL_CONTEXT,
+    PULL_HOST_CONTEXT, PUSH_CONTEXT, PUSH_HOST_CONTEXT, PullWrite, Push, Question, SEE_HOST_CONTEXT, SealedQuestion, challenge,
+    unb64,
 };
 use serde::de::DeserializeOwned;
 
@@ -56,6 +57,44 @@ impl GoodAccess {
     }
 }
 
+/// The same for something written on a pull request.
+#[derive(Debug)]
+pub struct GoodPull {
+    write: PullWrite,
+    by: String,
+}
+
+impl GoodPull {
+    pub fn write(&self) -> &PullWrite {
+        &self.write
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+/// A question that a host asked. Nobody approves it, so it is never enough to change something.
+#[derive(Debug)]
+pub struct GoodQuestion(Question);
+
+impl GoodQuestion {
+    pub fn question(&self) -> &Question {
+        &self.0
+    }
+}
+
+/// It can be brought twice while it is new: it changes nothing, and whoever brings it saw the first answer already.
+pub fn question(sealed: &SealedQuestion, hosts: &[Trusted], now: u64) -> Result<GoodQuestion, String> {
+    let (_, question) = from_host::<Question>(&sealed.bytes, &sealed.host, SEE_HOST_CONTEXT, hosts, |q| &q.host)?;
+    if question.v != 1 {
+        return Err("the question is of another version of Nedry".into());
+    }
+    if question.created_at.abs_diff(now) > AHEAD {
+        return Err("the time of the question is not right: look at the clock of the host".into());
+    }
+    Ok(GoodQuestion(question))
+}
+
 pub fn push(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPush, String> {
     let (push, by) = open::<Push>(order, OrderKind::Push, hosts, |p| &p.host)?;
     in_time(push.created_at, push.expires_at, now)?;
@@ -72,6 +111,7 @@ pub fn push(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPush, Stri
     if push.old.is_none() && push.new.is_none() {
         return Err("there is nothing to push".into());
     }
+    Push::check_title(push.pull_request, push.title.as_deref())?;
     Ok(GoodPush { push, by })
 }
 
@@ -82,6 +122,16 @@ pub fn access(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodAccess, 
         return Err("the access is of another version of Nedry".into());
     }
     Ok(GoodAccess { access, by })
+}
+
+pub fn pull(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPull, String> {
+    let (write, by) = open::<PullWrite>(order, OrderKind::Pull, hosts, |w| &w.host)?;
+    in_time(write.created_at, write.expires_at, now)?;
+    if write.v != 1 {
+        return Err("the order is of another version of Nedry".into());
+    }
+    write.act.check()?;
+    Ok(GoodPull { write, by })
 }
 
 fn in_time(created: u64, expires: u64, now: u64) -> Result<(), String> {
@@ -107,13 +157,10 @@ fn open<T: DeserializeOwned>(
     let (of_host, of_approver) = match kind {
         OrderKind::Push => (PUSH_HOST_CONTEXT, PUSH_CONTEXT),
         OrderKind::Access => (ACCESS_HOST_CONTEXT, ACCESS_CONTEXT),
+        OrderKind::Pull => (PULL_HOST_CONTEXT, PULL_CONTEXT),
     };
-    let bytes = unb64(&order.bytes).ok_or("the order is not valid")?;
-    let said: T = serde_json::from_slice(&bytes).map_err(|_| "the order is not valid")?;
+    let (bytes, said) = from_host::<T>(&order.bytes, &order.host, of_host, hosts, &name)?;
     let host = hosts.iter().find(|h| h.host == name(&said)).ok_or("the keeper does not know that host")?;
-    if !sealed(&bytes, &order.host, of_host, host) {
-        return Err("that host did not sign this order".into());
-    }
     let site = Site { origin: &host.origin, rp_id: &host.rp_id };
     let key = signer(of_approver, &bytes, &order.answer, &site, &host.approvers)
         .map_err(|why| format!("the approval is not valid: {why:?}"))?;
@@ -122,6 +169,23 @@ fn open<T: DeserializeOwned>(
         return Err("that passkey may not give access".into());
     }
     Ok((said, format!("signature:{}:{}", key.approver, key.credential_id)))
+}
+
+/// The bytes and what they say, if the host that they name signed them.
+fn from_host<T: DeserializeOwned>(
+    bytes: &str,
+    seal: &HostSeal,
+    context: &[u8],
+    hosts: &[Trusted],
+    name: impl Fn(&T) -> &str,
+) -> Result<(Vec<u8>, T), String> {
+    let bytes = unb64(bytes).ok_or("the order is not valid")?;
+    let said: T = serde_json::from_slice(&bytes).map_err(|_| "the order is not valid")?;
+    let host = hosts.iter().find(|h| h.host == name(&said)).ok_or("the keeper does not know that host")?;
+    if !sealed(&bytes, seal, context, host) {
+        return Err("that host did not sign this order".into());
+    }
+    Ok((bytes, said))
 }
 
 fn sealed(bytes: &[u8], seal: &HostSeal, context: &[u8], host: &Trusted) -> bool {
@@ -252,6 +316,13 @@ pub(crate) mod tests {
         other["branch"] = "bot/y".into();
         let other = order_for(&w, &other);
         let bytes = unb64(&good.bytes).unwrap();
+        let titled = |title: &str| {
+            let mut what = asked();
+            (what["pull_request"], what["title"]) = (true.into(), title.into());
+            order_for(&w, &what)
+        };
+        let (title, title_later) = (titled("feat: x"), titled("fix: x"));
+        assert_eq!(push(&title, &w.known, 1100).unwrap().push().pull_title(), "feat: x");
         let stranger = HostKey::new();
         let half = HostSeal { es256: good.host.es256.clone(), mldsa65: stranger.seal(&bytes, PUSH_HOST_CONTEXT).mldsa65 };
         let (ends_host, ends_approval) = ("did not sign", "approval is not valid");
@@ -271,6 +342,8 @@ pub(crate) mod tests {
                 Order { answer: w.phone.sign(&bytes, ORIGIN, RP, &Forge::default()), ..good.clone() },
                 ends_approval,
             ),
+            ("a title changed after the signatures", Order { bytes: title_later.bytes.clone(), ..title.clone() }, ends_host),
+            ("the approval of another title", Order { answer: title.answer.clone(), ..title_later.clone() }, ends_approval),
             ("another kind", Order { kind: OrderKind::Access, ..good.clone() }, "another kind"),
         ] {
             let said = push(&bad, &w.known, 1100).unwrap_err();
@@ -299,10 +372,88 @@ pub(crate) mod tests {
             what[field] = value.clone();
             assert!(push(&order_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
         }
+        for (title, pull_request) in
+            [("x".repeat(257), true), (String::new(), true), ("a\nb".into(), true), ("feat: x".into(), false)]
+        {
+            let mut what = asked();
+            (what["title"], what["pull_request"]) = (title.clone().into(), pull_request.into());
+            assert!(push(&order_for(&w, &what), &w.known, 1100).unwrap_err().contains("the title"), "{title:?}");
+        }
         for (old, new) in [(one.clone(), json!(null)), (one.clone(), json!("2".repeat(40)))] {
             let mut what = asked();
             (what["branch"], what["old"], what["new"]) = (json!("refs/tags/v1"), old, new);
             assert!(push(&order_for(&w, &what), &w.known, 1100).unwrap_err().contains("a tag"));
+        }
+    }
+
+    pub fn pull_for(w: &World, what: &Value) -> Order {
+        let bytes = serde_json::to_vec(what).unwrap();
+        let answer = w.phone.sign(&bytes, ORIGIN, RP, &as_used(PULL_CONTEXT, &bytes));
+        Order { kind: OrderKind::Pull, bytes: b64(&bytes), host: w.host.seal(&bytes, PULL_HOST_CONTEXT), answer }
+    }
+
+    #[test]
+    fn a_pull_request_takes_both_signatures_made_for_that() {
+        let w = world();
+        let said = json!({ "v": 1, "id": "three", "host": "host-a", "requester": { "uid": 1002, "name": "bot" },
+            "repo": "github:example/web", "number": 7, "act": { "comment": { "body": "Hi" } }, "reason": "", "rule": "r",
+            "now": { "title": "Fix", "author": "someone", "open": true, "commit": "1".repeat(40), "mark": "" },
+            "created_at": 1000, "expires_at": 1300 });
+        let good = pull_for(&w, &said);
+        assert_eq!(pull(&good, &w.known, 1100).unwrap().write().number, 7);
+        let bytes = unb64(&good.bytes).unwrap();
+        for bad in [
+            Order { host: w.host.seal(&bytes, PUSH_HOST_CONTEXT), ..good.clone() },
+            Order { answer: w.phone.sign(&bytes, ORIGIN, RP, &as_used(PUSH_CONTEXT, &bytes)), ..good.clone() },
+            Order { kind: OrderKind::Push, ..good.clone() },
+        ] {
+            assert!(pull(&bad, &w.known, 1100).is_err());
+        }
+        assert!(pull(&good, &w.known, 1360).is_err() && pull(&good, &[], 1100).is_err());
+        for (field, value) in
+            [("act", json!("merge")), ("act", json!({ "comment": { "body": "" } })), ("v", json!(2)), ("more", json!(1))]
+        {
+            let mut what = said.clone();
+            what[field] = value.clone();
+            assert!(pull(&pull_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
+        }
+    }
+
+    pub fn question_for(w: &World, what: &Value) -> SealedQuestion {
+        let bytes = serde_json::to_vec(what).unwrap();
+        SealedQuestion { bytes: b64(&bytes), host: w.host.seal(&bytes, SEE_HOST_CONTEXT) }
+    }
+    pub fn wonders(created: u64) -> Value {
+        json!({ "v": 1, "host": "host-a", "requester": "bot", "repo": "github:example/web", "what": { "pull": 7 }, "created_at": created })
+    }
+
+    #[test]
+    fn only_a_new_question_of_a_known_host_is_answered() {
+        let w = world();
+        let good = question_for(&w, &wonders(1000));
+        assert_eq!(question(&good, &w.known, 1100).unwrap().question().what, nedry_core::Seen::Pull(7));
+        for now in [1121, 879] {
+            assert!(question(&good, &w.known, now).unwrap_err().contains("clock"), "{now}");
+        }
+        assert!(question(&good, &[], 1100).unwrap_err().contains("does not know"));
+        let other = question_for(
+            &w,
+            &json!({ "v": 1, "host": "host-a", "requester": "bot", "repo": "github:example/other", "what": { "pull": 7 }, "created_at": 1000 }),
+        );
+        let bytes = unb64(&good.bytes).unwrap();
+        for host in [other.host, HostKey::new().seal(&bytes, SEE_HOST_CONTEXT), w.host.seal(&bytes, PUSH_HOST_CONTEXT)] {
+            assert!(question(&SealedQuestion { host, ..good.clone() }, &w.known, 1100).unwrap_err().contains("did not sign"));
+        }
+        for (field, value) in [
+            ("v", json!(2)),
+            ("what", json!({ "pull": "7/../../other" })),
+            ("what", json!({ "merge": 7 })),
+            ("repo", json!("github:example/../other")),
+            ("more", json!(1)),
+        ] {
+            let mut what = wonders(1000);
+            what[field] = value.clone();
+            assert!(question(&question_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
         }
     }
 

@@ -784,8 +784,64 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("https://github.example/pull/1"));
     assert_eq!(seen("POST /repos/example/web/pulls").len(), before + 1);
 
+    // With a title it says that the one of GitHub stays.
+    let titled = |title: &str, to: &str| {
+        Asked::wait(push(&w, &["origin", to]).env("NEDRY_PULL_REQUEST", "1").env("NEDRY_TITLE", title).spawn().unwrap())
+    };
+    commit(&w, "test: more", "titled");
+    assert!(yes(titled("feat: other", "HEAD:bot/x")).contains("keeps its title"));
+    commit(&w, "test: one for another branch", "another-branch");
+    let asked = titled("feat: <b>spaces</b> in the login", "HEAD:bot/z");
+    assert_eq!(request(&asked)["title"], "feat: <b>spaces</b> in the login");
+    yes(asked);
+    let last = seen("POST /repos/example/web/pulls").pop().unwrap();
+    assert_eq!((&last["title"], &last["head"]), (&json!("feat: <b>spaces</b> in the login"), &json!("bot/z")));
+    // Nobody is asked for these.
+    for (title, pull, why) in [("feat: x", "0", "with --pr"), (&*"x".repeat(257), "1", "256 characters")] {
+        let mut refused = push(&w, &["origin", "HEAD:bot/w"]);
+        fails(&refused.env("NEDRY_PULL_REQUEST", pull).env("NEDRY_TITLE", title).output().unwrap(), why);
+    }
+
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
     fails(&out, "a pull request is for a branch that is pushed");
+}
+
+/// The page of an older hub would not show the title, so nobody is asked to sign it.
+#[test]
+#[ignore = "needs systemd"]
+fn a_title_is_refused_if_the_hub_is_too_old_to_show_it() {
+    let (mut w, _server, api) = pushing();
+    let (port, asked) = older_hub(&w, "3 0 0.7.0");
+    let real = w.hub_port.to_string();
+    w.restart_with("host-a", "nedryd.yaml", |t| {
+        assert!(t.contains(&real));
+        t.replace(&real, &port.to_string())
+    });
+    w.connected();
+    let pushes = || asked.lock().unwrap().iter().filter(|l| l.contains("/api/v1/pushes")).count();
+    let opened = || api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with("POST /repos/")).count();
+    let before = opened();
+
+    let args = ["push", "--reason", "Please", "--pr", "--title", "feat: x", "origin", "HEAD:bot/x"];
+    let mut command = Command::new(binary("nedry"));
+    command.args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT));
+    // It starts Git, which looks for `nedry`.
+    let folder = binary("nedry").parent().unwrap().display().to_string();
+    command.env("PATH", format!("{folder}:{}", std::env::var("PATH").unwrap()));
+    command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null());
+    let out = command.output().unwrap();
+    fails(&out, "the hub has Nedry 0.7.0, too old for --title: update it");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("/r/"));
+    assert_eq!((pushes(), at(&w, "bot/x"), opened()), (0, String::new(), before));
+
+    // The rest goes on as with that version.
+    let asked = Asked::wait(push(&w, &["origin", "HEAD:bot/x"]).env("NEDRY_PULL_REQUEST", "1").spawn().unwrap());
+    let request: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    assert_eq!((request.get("title"), &request["pull_request"]), (None, &json!(true)));
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code == 0 && ended.stderr.contains("https://github.example/pull/1"), "{}", ended.stderr);
+    assert!(pushes() == 1 && !at(&w, "bot/x").is_empty());
 }
 
 #[test]
@@ -898,4 +954,163 @@ fn access_to_a_repository_takes_one_approval() {
     fails(&access(&w, &[repo]).output().unwrap(), "already");
     // The same answer again is for nobody.
     assert_ne!(w.answer(&id, &answer), 200);
+}
+
+/// As `bot` in its copy of the repository.
+fn pr(w: &World, args: &str) -> (i32, String) {
+    let mut command = Command::new(binary("nedry"));
+    command.arg("pr").args(args.split(' ')).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT));
+    let out = command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null()).output().unwrap();
+    (out.status.code().unwrap(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+}
+
+/// One that is there, as if somebody had opened it at GitHub.
+fn opened(api: &nedry_testkey::github::Api) {
+    at_github(
+        api,
+        "POST",
+        "/repos/example/web/pulls",
+        &json!({ "title": "Fix the login", "head": "main", "base": "main", "body": "Done" }),
+    );
+}
+fn at_github(api: &nedry_testkey::github::Api, method: &str, path: &str, body: &Value) {
+    let client = nedry_http::Client {
+        tls: nedry_http::client_config(&std::fs::read(&api.ca).unwrap()).unwrap(),
+        name: "localhost".into(),
+        address: format!("localhost:{}", api.port),
+        token: Some("ghs_pretend".into()),
+        says: Some(("User-Agent", "nedry".into())),
+    };
+    let mut open = client.connect(PATIENCE).unwrap();
+    assert!(client.send(&mut open, method, path, body.to_string().as_bytes(), 9999).unwrap().status < 300);
+}
+
+/// Each thing is written once, after its own approval, and only if the pull request is still the one that was shown.
+#[test]
+#[ignore = "needs systemd"]
+fn writing_on_a_pull_request_takes_an_approval() {
+    for apart in [false, true] {
+        let (w, _server, api) = pushing_at(apart);
+        opened(&api);
+        let ask = |args: &[&str]| {
+            let mut command = Command::new(binary("nedry"));
+            command.arg("pr").args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT));
+            command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null());
+            Asked::wait(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+        };
+        let sign = |id: &str| w.key.prove(nedry_core::PULL_CONTEXT, &w.look(id).1, ORIGIN, NAME).assertion;
+        let wrote = || {
+            let mut seen = api.seen.lock().unwrap();
+            let all: Vec<_> =
+                seen.drain(..).filter(|(what, _)| !what.starts_with("GET ") && !what.ends_with("/access_tokens")).collect();
+            all
+        };
+        wrote();
+
+        // What the approver sees comes from GitHub.
+        let asked = ask(&["comment", "1", "--body", "Done in the last commit", "--reason", "To answer"]);
+        let seen: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+        assert_eq!((&seen["now"]["title"], &seen["now"]["author"]), (&json!("Fix the login"), &json!("nedry-x[bot]")));
+        assert!(wrote().is_empty());
+        let answer = sign(&asked.id);
+        assert_eq!(w.answer(&asked.id, &answer), 200);
+        let end = asked.end();
+        assert!(end.code == 0 && end.stdout == "https://github.example/pull/1#1\n", "{} {}", end.stdout, end.stderr);
+        let said = json!({ "body": "Done in the last commit" });
+        assert_eq!(wrote(), [("POST /repos/example/web/issues/1/comments".to_owned(), said)]);
+
+        // The signature of a push is good for nothing else.
+        let asked = ask(&["comment", "1", "--body", "With the key of a push"]);
+        assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+        assert_eq!(asked.end().code, 123);
+        let asked = ask(&["close", "1"]);
+        w.deny(&asked.id);
+        assert_eq!(asked.end().code, 120);
+        assert!(wrote().is_empty());
+
+        // Somebody changes it meanwhile.
+        let asked = ask(&["edit", "1", "--body", "All new"]);
+        assert_eq!(serde_json::from_slice::<Value>(&w.look(&asked.id).1).unwrap()["now"]["body"], "Done");
+        at_github(&api, "PATCH", "/repos/example/web/pulls/1", &json!({ "body": "Done, and more" }));
+        let other = json!({ "body": "Done, and more" });
+        assert_eq!(wrote(), [("PATCH /repos/example/web/pulls/1".to_owned(), other)]);
+        assert_eq!(w.answer(&asked.id, &sign(&asked.id)), 200);
+        let end = asked.end();
+        assert!(end.code == 1 && end.stderr.contains("another title, author or text"), "{}", end.stderr);
+        assert!(wrote().is_empty());
+
+        for (args, state) in [(["close", "1"], "closed"), (["reopen", "1"], "open")] {
+            let asked = ask(&args);
+            assert_eq!(w.answer(&asked.id, &sign(&asked.id)), 200);
+            assert_eq!(asked.end().code, 0);
+            assert_eq!(wrote(), [("PATCH /repos/example/web/pulls/1".to_owned(), json!({ "state": state }))]);
+            assert!(pr(&w, "view 1").1.contains(state));
+        }
+        let log = w.log("host-a");
+        assert!(log.contains(r#""audit":"pull request done""#) && !log.contains("Done in the last commit"), "{log}");
+
+        // Nobody is asked for these.
+        for (args, why) in [
+            ("reopen 1", "it is open already"),
+            ("comment 9 --body x", "pull request 9 is not there"),
+            ("close 1 -R example/secret", "needs a git-push rule"),
+            ("review 1 --body x --approve", "a person does it at GitHub"),
+            ("merge 1", "not understood"),
+        ] {
+            let (code, said) = pr(&w, args);
+            assert!(code != 0 && said.contains(why) && !said.contains("/r/"), "{args}: {said}");
+        }
+    }
+}
+
+/// The list, one with its comments, the checks and a log, without asking anybody, and only what the policy lets read.
+#[test]
+#[ignore = "needs systemd"]
+fn pull_requests_are_read_without_asking() {
+    for apart in [false, true] {
+        let (w, _server, api) = pushing_at(apart);
+        assert_eq!(pr(&w, "list"), (0, "No pull requests.\n".into()));
+        opened(&api);
+        let long: String = (0..60_000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(w.dir.join("api/log"), format!("{long}the test failed\n")).unwrap();
+        api.seen.lock().unwrap().clear();
+
+        let (code, said) = pr(&w, "list");
+        assert!(code == 0 && said.contains("#1\topen\tFix the login"), "{said}");
+        let (code, said) = pr(&w, "view 1");
+        assert!(code == 0 && said.contains("comment by admin (OWNER)") && said.contains("Please add a test"), "{said}");
+        let (code, said) = pr(&w, "checks 1");
+        assert!(code == 1 && said.contains("fail\ttests\tfailure\tjob 3"), "{said}");
+        let (code, said) = pr(&w, "log 3");
+        assert!(code == 0 && said.contains("(Only the end.)") && said.ends_with("the test failed\n"), "{said}");
+        assert!(!said.contains("line 59000\n") && pr(&w, "log 3 --all").1.contains("line 59000\n"));
+        // Nothing was written, and every token could only read.
+        for (what, body) in api.seen.lock().unwrap().iter().filter(|(what, _)| !what.starts_with("GET ")) {
+            assert!(what.ends_with("/access_tokens"), "{what}");
+            assert!(body["permissions"].as_object().unwrap().values().all(|v| v == "read"), "{body}");
+        }
+        let log = w.log("host-a");
+        assert!(log.contains(r#""audit":"see""#) && !log.contains("Please add a test"), "{log}");
+
+        // What is not there, or not allowed.
+        let (code, said) = pr(&w, "view 9");
+        assert!(code == 1 && said.contains("pull request 9 is not there"), "{said}");
+        let (code, said) = pr(&w, "list -R example/secret");
+        assert!(code == 122 && said.contains("the policy does not let bot read"), "{said}");
+        std::fs::write(w.dir.join("api/lacks"), "checks\n").unwrap();
+        let (code, said) = pr(&w, "checks 1");
+        assert!(code == 1 && said.contains("Its owner gives it these permissions"), "{said}");
+
+        // A hub that invents a question, or a host without a token.
+        let call = |token, body: &Value| w.call(token, "POST", "/api/v1/keeper/see", body.to_string().as_bytes());
+        let invented = json!({ "bytes": nedry_core::b64(&serde_json::to_vec(&json!({ "v": 1, "host": "host-a", "requester": "bot",
+            "repo": "github:example/web", "what": { "pull": 1 }, "created_at": 0 })).unwrap()), "host": { "es256": "", "mldsa65": "" } });
+        let (status, said) = call(Some(w.token("host-a")), &invented);
+        assert!(status == 422 && String::from_utf8_lossy(&said).contains("did not sign"), "{status}");
+        assert_eq!(call(None, &invented).0, 401);
+        let lock =
+            |order: &str| Command::new(binary("nedry")).args([order, "--config"]).arg(w.dir.join("host-a")).status().unwrap();
+        assert!(lock("lock").success());
+        assert_eq!(pr(&w, "list").0, 122);
+    }
 }

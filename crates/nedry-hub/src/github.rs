@@ -13,7 +13,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{KeeperState, MAX_MESSAGE_BYTES, MAX_PACK, Order, OrderKind};
+use nedry_core::{KeeperState, MAX_MESSAGE_BYTES, MAX_PACK, Order, OrderKind, SealedQuestion};
 use nedry_keeper::serve::{Answer, Ask, Place, Service, Settings};
 use nedry_keeper::ssh::Server;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,8 @@ use crate::{From, Shared};
 /// An order has the signed bytes in base64, and two signatures.
 const MAX_ORDER: usize = MAX_MESSAGE_BYTES * 2;
 const AT_ONCE: usize = 2;
+/// How long a question waits for its turn.
+const TURN: Duration = Duration::from_secs(20);
 /// The next bytes of a host.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// All of them: a slow host does not keep the place of another one for long.
@@ -65,6 +67,8 @@ pub struct Module {
     /// Where a pack waits, in a file without a name.
     data: PathBuf,
     room: Semaphore,
+    /// Of the questions, which never take the place of an order.
+    questions: Semaphore,
 }
 
 /// For the page of the settings.
@@ -110,7 +114,13 @@ impl Module {
                 (Place::Inside(Box::new(Service::load(&settings)?)), 1)
             }
         };
-        Ok(Some(Arc::new(Module { place, level, data: data.to_owned(), room: Semaphore::new(AT_ONCE) })))
+        Ok(Some(Arc::new(Module {
+            place,
+            level,
+            data: data.to_owned(),
+            room: Semaphore::new(AT_ONCE),
+            questions: Semaphore::new(AT_ONCE),
+        })))
     }
 
     async fn ask(self: &Arc<Self>, ask: Ask, pack: Option<File>) -> Result<Answer, String> {
@@ -168,7 +178,7 @@ pub async fn order(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderM
     };
     let pack = match order.kind {
         OrderKind::Push => Some(pack),
-        OrderKind::Access => None,
+        OrderKind::Access | OrderKind::Pull => None,
     };
     let (size, pack) = pack.map_or((None, None), |(file, size)| (Some(size), Some(file)));
     match module.ask(Ask::Order { order, pack: size }, pack).await {
@@ -177,6 +187,33 @@ pub async fn order(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderM
         Ok(Answer::State { .. }) => no(StatusCode::BAD_GATEWAY, "the keeper answered something else".into()),
         Err(why) => {
             eprintln!("nedry-hub: an order of {host}: {why}");
+            no(StatusCode::BAD_GATEWAY, why)
+        }
+    }
+}
+
+/// Takes a question about pull requests to the keeper, and its answer back. Nobody is asked: the keeper looks at who signed it.
+pub async fn see(
+    State(hub): Shared,
+    ConnectInfo(peer): From,
+    headers: HeaderMap,
+    Json(question): Json<SealedQuestion>,
+) -> Response {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status.into_response(),
+    };
+    let Some(module) = &hub.keeper else { return StatusCode::NOT_FOUND.into_response() };
+    let no = |status: StatusCode, why: String| (status, Json(json!({ "why": why }))).into_response();
+    let Ok(Ok(_room)) = tokio::time::timeout(TURN, module.questions.acquire()).await else {
+        return no(StatusCode::TOO_MANY_REQUESTS, "the hub has too many questions now: try again in a minute".into());
+    };
+    match module.ask(Ask::See { question }, None).await {
+        Ok(Answer::Done(said)) => ([(axum::http::header::CONTENT_TYPE, "application/json")], said).into_response(),
+        Ok(Answer::Failed(why)) => no(StatusCode::UNPROCESSABLE_ENTITY, why),
+        Ok(Answer::State { .. }) => no(StatusCode::BAD_GATEWAY, "the keeper answered something else".into()),
+        Err(why) => {
+            eprintln!("nedry-hub: a question of {host}: {why}");
             no(StatusCode::BAD_GATEWAY, why)
         }
     }

@@ -2,13 +2,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine;
 use nedry_core::b64;
-use nedry_http::{Client, ClientTls};
+use nedry_http::{Client, ClientTls, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,7 +16,10 @@ use crate::github::{As, Calls, plain};
 
 type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_ANSWER: usize = 1024 * 1024;
+/// The longest that one answer takes, whole.
+const WHOLE: Duration = Duration::from_secs(40);
+/// A page of 100 long comments fits. What is kept of it is much less.
+const MAX_ANSWER: usize = 8 * 1024 * 1024;
 
 /// What GitHub gives for a new app. It is kept in the folder of the keeper, and nowhere else.
 #[derive(Serialize, Deserialize)]
@@ -116,7 +119,7 @@ impl Api {
         Ok(slug)
     }
 
-    fn send(&self, token: Option<String>, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+    fn ask(&self, token: Option<String>, method: &str, path: &str, body: &Value) -> Result<Response> {
         let client = Client {
             tls: self.tls.clone(),
             name: self.name.clone(),
@@ -127,8 +130,12 @@ impl Api {
         let path = format!("{}{path}", self.base);
         let extra = [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28")];
         let body = if body.is_null() { Vec::new() } else { body.to_string().into_bytes() };
-        let answer = client.send_reusing(&mut None, TIMEOUT, method, &path, &extra, &body, MAX_ANSWER);
-        let answer = answer.map_err(|e| format!("GitHub did not answer: {e}"))?;
+        let answer = fetch(&client, WHOLE, method, &path, &extra, &body, MAX_ANSWER);
+        answer.map_err(|e| format!("GitHub did not answer: {e}"))
+    }
+
+    fn send(&self, token: Option<String>, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+        let answer = self.ask(token, method, path, body)?;
         let wait = match answer.status {
             403 | 429 => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -143,6 +150,32 @@ impl Api {
         };
         read(answer.status, &answer.body, wait)
     }
+}
+
+/// One request, which ends in `time` also if the answer comes little by little.
+fn fetch(
+    client: &Client,
+    time: Duration,
+    method: &str,
+    path: &str,
+    extra: &[(&str, &str)],
+    body: &[u8],
+    max: usize,
+) -> std::io::Result<Response> {
+    let mut open = client.connect(TIMEOUT)?;
+    let now = Instant::now();
+    open.ends(now.checked_add(time).unwrap_or(now));
+    client.send_with(&mut open, method, path, extra, body, max)
+}
+
+/// Where GitHub keeps its logs. The address has its own permission for some minutes, so the token does not go there.
+fn of_logs(name: &str) -> bool {
+    [".blob.core.windows.net", ".actions.githubusercontent.com"].iter().any(|end| name.ends_with(end))
+}
+
+/// The size of the whole, in `bytes 0-0/1234`.
+fn whole(range: Option<&str>) -> Option<u64> {
+    range?.rsplit_once('/')?.1.parse().ok()
 }
 
 /// The name in what GitHub says of the App `id`. It goes in an address.
@@ -190,6 +223,41 @@ impl Calls for Api {
             }
         };
         self.send(Some(token), method, path, body)
+    }
+
+    fn log(&self, token: &str, path: &str, keep: u64) -> Result<(Vec<u8>, bool)> {
+        let first = self.ask(Some(token.to_owned()), "GET", path, &Value::Null)?;
+        match first.status {
+            302 => {}
+            404 | 410 => return Err("GitHub has no log of that job: it did not end yet, or it is too old".into()),
+            status => return Err(format!("the log: GitHub answered {status}")),
+        }
+        let to = first.head.header("location").ok_or("GitHub answered something else")?;
+        let (name, address, path) = nedry_http::parse_url(to).map_err(|_| "GitHub answered something else")?;
+        if !of_logs(&name) && (&name, &address) != (&self.name, &self.address) {
+            return Err(format!("the log is at a server that is not known: {name}"));
+        }
+        let client = Client { tls: self.tls.clone(), name, address, token: None, says: None };
+        let max = usize::try_from(keep).map_err(|_| "too long")?;
+        let part = |range: String| {
+            let extra = [("Range", range.as_str())];
+            let answer = fetch(&client, WHOLE, "GET", &path, &extra, b"", max);
+            answer.map_err(|e| format!("the log did not arrive: {e}"))
+        };
+        // First its size, so that a long one is never whole in memory.
+        let size = part("bytes=0-0".into())?;
+        let size = match size.status {
+            206 => whole(size.head.header("content-range")).ok_or("the log did not say its size")?,
+            // It is empty.
+            416 => return Ok((Vec::new(), false)),
+            status => return Err(format!("the log: its server answered {status}")),
+        };
+        let start = size.saturating_sub(keep);
+        let end = part(format!("bytes={start}-{}", size.saturating_sub(1)))?;
+        if end.status != 206 {
+            return Err(format!("the log: its server answered {}", end.status));
+        }
+        Ok((end.body, start > 0))
     }
 }
 
@@ -242,6 +310,42 @@ pub(crate) mod tests {
         assert_eq!(read(500, b"<html>", None).unwrap(), (500, Value::Null));
         assert_eq!(read(204, b"", None).unwrap(), (204, Value::Null));
         assert!(read(200, b"<html>", None).is_err());
+    }
+
+    /// Each byte comes before the timeout of a read, so only the time for the whole stops it.
+    #[test]
+    fn an_answer_that_never_ends_is_left() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        let sent = std::thread::spawn(move || {
+            let (mut to, _) = server.accept().unwrap();
+            // The start of a long message of TLS.
+            to.write_all(&[0x16, 3, 3, 0x40, 0]).unwrap();
+            let mut sent = 0u32;
+            while sent < 400 && to.write_all(&[2]).is_ok() {
+                sent += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            sent
+        });
+        let tls = nedry_http::github_config(b"").unwrap();
+        let client = Client { tls, name: "localhost".into(), address, token: None, says: None };
+        let start = Instant::now();
+        assert!(fetch(&client, Duration::from_millis(300), "GET", "/", &[], b"", 10).is_err());
+        assert!(start.elapsed() >= Duration::from_millis(300) && start.elapsed() < Duration::from_secs(5));
+        // The other side sees that nobody is there, long before it ends.
+        assert!((2..400).contains(&sent.join().unwrap()));
+    }
+
+    #[test]
+    fn a_log_comes_only_from_the_servers_of_github() {
+        assert!(of_logs("productionresultssa5.blob.core.windows.net") && of_logs("x.actions.githubusercontent.com"));
+        for name in ["blob.core.windows.net.example.com", "example.com", "localhost", "evilblob.core.windows.net"] {
+            assert!(!of_logs(name), "{name}");
+        }
+        assert_eq!(whole(Some("bytes 0-0/27929")), Some(27929));
+        assert!([None, Some("bytes 0-0/*"), Some("")].iter().all(|r| whole(*r).is_none()));
     }
 
     #[test]

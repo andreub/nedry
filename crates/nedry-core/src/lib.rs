@@ -1,5 +1,6 @@
 //! The request: what the requester asks, what the host builds from it, and the exact bytes that get signed.
 
+mod pull;
 mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,9 +20,14 @@ pub const POLICY_CONTEXT: &[u8] = b"nedry/v1/policy";
 pub const PUSH_CONTEXT: &[u8] = b"nedry/v1/push";
 /// Access to a repository.
 pub const ACCESS_CONTEXT: &[u8] = b"nedry/v1/access";
+/// Something written on a pull request.
+pub const PULL_CONTEXT: &[u8] = b"nedry/v1/pull";
 /// What a host signs for the keeper, over the bytes that the approver signs too. Nobody can take one for the other.
 pub const PUSH_HOST_CONTEXT: &[u8] = b"nedry/v1/push-host";
 pub const ACCESS_HOST_CONTEXT: &[u8] = b"nedry/v1/access-host";
+pub const PULL_HOST_CONTEXT: &[u8] = b"nedry/v1/pull-host";
+/// A question about pull requests. Only the host signs it: nobody is asked.
+pub const SEE_HOST_CONTEXT: &[u8] = b"nedry/v1/see-host";
 pub const FORGET_CONTEXT: &[u8] = b"nedry/v1/forget";
 pub const TRUST_CONTEXT: &[u8] = b"nedry/v1/trust";
 pub const REMOVE_HOST_CONTEXT: &[u8] = b"nedry/v1/remove-host";
@@ -40,7 +46,8 @@ pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
-pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, PROTOCOL_LONG, Speaks, about};
+pub use pull::{AskPull, MAX_PULL_TEXT, PendingPull, PullAct, PullFacts, PullNow, PullWrite, check_title};
+pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, PROTOCOL_LONG, PROTOCOL_TITLE, Speaks, about};
 
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
@@ -115,6 +122,10 @@ pub fn push_code(push_bytes: &[u8]) -> String {
     code_in(PUSH_CONTEXT, push_bytes)
 }
 
+pub fn pull_code(pull_bytes: &[u8]) -> String {
+    code_in(PULL_CONTEXT, pull_bytes)
+}
+
 fn code_in(context: &[u8], bytes: &[u8]) -> String {
     hex(&challenge(context, bytes)).chars().take(8).collect()
 }
@@ -173,6 +184,9 @@ pub struct AskPush {
     /// To open a pull request too.
     #[serde(default)]
     pub pull_request: bool,
+    /// Of the pull request. Without it, the one of the last commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// To get access to a repository. Somebody has to approve it.
@@ -182,6 +196,38 @@ pub struct AskAccess {
     pub git_access: Repo,
     #[serde(default)]
     pub reason: String,
+}
+
+/// To read about pull requests, which nobody has to approve if the policy lets that requester read the repository.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSee {
+    pub git_see: Repo,
+    pub what: Seen,
+}
+
+/// What can be read. Only numbers and fixed words, so nothing of the requester ends in an address of GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Seen {
+    /// The list of them.
+    Pulls(PullState),
+    /// One, with its comments and reviews.
+    Pull(u64),
+    /// One, without its comments: what is needed to write on it.
+    Alone(u64),
+    /// What the tests say of its last commit.
+    Checks(u64),
+    /// The end of the log of one job of GitHub Actions.
+    Log(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Open,
+    Closed,
+    All,
 }
 
 /// `github:owner/name`, always in lowercase: GitHub makes no difference. It ends in a path and in a command of the other
@@ -608,9 +654,29 @@ pub struct Push {
     /// After it, a pull request from that branch to the main one is opened, with the reason in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pull_request: bool,
+    /// Of the pull request, if the requester chose one. An older keeper refuses it instead of using another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub rule: String,
     pub created_at: u64,
     pub expires_at: u64,
+}
+
+impl Push {
+    /// The title of the pull request that it opens. Without a chosen one, the last commit has it, which is signed too.
+    pub fn pull_title(&self) -> &str {
+        let commit = || self.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty());
+        self.title.as_deref().or_else(commit).unwrap_or(self.branch.as_str())
+    }
+
+    /// The host looks at it before it asks, and the keeper before it pushes.
+    pub fn check_title(pull_request: bool, title: Option<&str>) -> Result<(), String> {
+        match title {
+            Some(_) if !pull_request => Err("the title is for a pull request: ask for one too, with --pr".into()),
+            Some(title) => check_title(title),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What the host knows about a push before it asks.
@@ -626,6 +692,7 @@ pub struct PushFacts {
     pub look: Look,
     pub reason: String,
     pub pull_request: bool,
+    pub title: Option<String>,
     pub rule: String,
     pub now: u64,
 }
@@ -656,6 +723,7 @@ impl PendingPush {
             look: facts.look,
             reason: facts.reason,
             pull_request: facts.pull_request,
+            title: facts.title,
             rule: facts.rule,
             created_at: facts.now,
             expires_at: facts.now.saturating_add(REQUEST_SECONDS),
@@ -843,11 +911,37 @@ pub struct Order {
     pub answer: Assertion,
 }
 
+/// A question of a host for the keeper, which only reads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Question {
+    pub v: u32,
+    pub host: String,
+    /// Only for the log of the keeper.
+    pub requester: String,
+    pub repo: Repo,
+    pub what: Seen,
+    pub created_at: u64,
+}
+
+/// The same with the signature of the host.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedQuestion {
+    /// The exact bytes that were signed, in base64url.
+    pub bytes: String,
+    pub host: HostSeal,
+}
+
+/// The longest answer to a question, as JSON. It fits in one message for the requester, in base64.
+pub const MAX_SEEN: usize = 640 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrderKind {
     Push,
     Access,
+    Pull,
 }
 
 /// What the host knows about the access before it asks.

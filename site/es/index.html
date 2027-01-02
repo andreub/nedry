@@ -311,6 +311,10 @@ nedry access --reason "Para arreglar el login" github:example/web
 git clone git@github.com:example/web.git
 <span class="k"># un push te espera, y puede abrir la pull request</span>
 nedry push --reason "Arregla el login" --pr origin bot/login
+<span class="k"># leer sus comentarios, checks y logs no pregunta</span>
+nedry pr checks 7 --wait
+<span class="k"># un comentario también te espera</span>
+nedry pr comment 7 --body "Hecho"
 <span class="k"># ni con tu aprobación</span>
 nedry push --reason "Un arreglo rápido" origin main</code></pre>
     <h3 class="subhead">dónde están las credenciales</h3>
@@ -354,7 +358,7 @@ nedry push --reason "Un arreglo rápido" origin main</code></pre>
     <h3 class="subhead">todavía no</h3>
     <ul class="list">
       <li>Una auditoría de seguridad hecha por otra persona.</li>
-      <li>Comentarios y revisiones de pull requests. Un push ya puede abrir una.</li>
+      <li>Comentarios en una línea de una pull request. Los agentes pueden escribir los demás, cada uno con tu aprobación.</li>
     </ul>
   </div>
 </section>

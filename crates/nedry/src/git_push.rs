@@ -10,22 +10,27 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nedry_core::{AskPush, AskRead, Branch, CliEvent, Commit, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Repo, unb64};
+use nedry_core::{
+    AskPush, AskRead, Branch, CliEvent, Commit, EXIT_REFUSED, EXIT_UNAVAILABLE, MAX_MESSAGE_BYTES, Push, Repo, unb64,
+};
 
 use crate::{cli, pushes};
 use nedry_core::MAX_PACK;
 
 pub const USAGE: &str = "\
-nedry push [--reason TEXT] [--pr] [ARGUMENTS OF GIT PUSH]
+nedry push [--reason TEXT] [--pr [--title TEXT]] [ARGUMENTS OF GIT PUSH]
 Push, make or delete one branch at GitHub, or make one tag, once a person has seen it and approved it. Examples:
   nedry push --reason 'Fixes the login' origin bot/login
   nedry push --reason 'Fixes the login' --pr origin bot/login   # and open a pull request with that reason
+  nedry push --reason 'Fixes the login' --pr --title 'fix: spaces in the login' origin bot/login
   nedry push --reason 'It is merged' origin --delete bot/login
   nedry push --reason 'New version' origin v1.2.0
+Without --title, the pull request has the one of the last commit.
 After nedry git setup, a plain git push does the same, with the reason in $NEDRY_REASON.
 A tag is only for a commit that GitHub has, and nobody moves or deletes one.";
 const REASON: &str = "NEDRY_REASON";
 const PULL_REQUEST: &str = "NEDRY_PULL_REQUEST";
+const TITLE: &str = "NEDRY_TITLE";
 
 /// What Git allows for one line.
 const MAX_LINE: usize = 65520;
@@ -50,26 +55,48 @@ fn line(from: &mut impl BufRead) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// `nedry push`: Git with the helper, even if it is not set up.
-pub fn main(args: &[String]) -> i32 {
-    let (mut reason, mut pull_request, mut rest) = (None, false, args);
+#[derive(Debug, Default, PartialEq)]
+struct Words<'a> {
+    reason: Option<&'a String>,
+    pull_request: bool,
+    title: Option<&'a String>,
+    rest: &'a [String],
+}
+
+/// An empty error: show how it is used.
+fn words(args: &[String]) -> std::result::Result<Words<'_>, String> {
+    let mut said = Words { rest: args, ..Words::default() };
     loop {
-        rest = match rest {
-            [option, text, rest @ ..] if option == "--reason" && reason.is_none() => {
-                reason = Some(text);
+        said.rest = match said.rest {
+            [option, text, rest @ ..] if option == "--reason" && said.reason.is_none() => {
+                said.reason = Some(text);
                 rest
             }
-            [option, rest @ ..] if option == "--pr" && !pull_request => {
-                pull_request = true;
+            [option, text, rest @ ..] if option == "--title" && said.title.is_none() => {
+                said.title = Some(text);
                 rest
             }
-            [option, ..] if option == "--reason" || option == "--pr" => {
-                eprintln!("{USAGE}");
-                return EXIT_REFUSED;
+            [option, rest @ ..] if option == "--pr" && !said.pull_request => {
+                said.pull_request = true;
+                rest
             }
+            [option, ..] if ["--reason", "--title", "--pr"].contains(&option.as_str()) => return Err(String::new()),
             _ => break,
         };
     }
+    Push::check_title(said.pull_request, said.title.map(String::as_str))?;
+    Ok(said)
+}
+
+/// `nedry push`: Git with the helper, even if it is not set up.
+pub fn main(args: &[String]) -> i32 {
+    let Words { reason, pull_request, title, rest } = match words(args) {
+        Ok(said) => said,
+        Err(why) => {
+            eprintln!("{}", if why.is_empty() { USAGE.to_owned() } else { format!("nedry: {why}") });
+            return EXIT_REFUSED;
+        }
+    };
     let mut git = Command::new("git");
     git.args(["-c", "core.sshCommand=nedry git-ssh", "-c", "ssh.variant=ssh", "push"]).args(rest);
     if let Some(reason) = reason {
@@ -77,6 +104,9 @@ pub fn main(args: &[String]) -> i32 {
     }
     if pull_request {
         git.env(PULL_REQUEST, "1");
+    }
+    if let Some(title) = title {
+        git.env(TITLE, title);
     }
     let e = git.exec();
     eprintln!("nedry: git: {e}");
@@ -236,6 +266,7 @@ fn ask(repo: &Repo, order: &Order, mut pack: File, pack_bytes: u64) -> std::resu
         pack_bytes,
         reason: std::env::var(REASON).unwrap_or_default(),
         pull_request: std::env::var(PULL_REQUEST).is_ok_and(|v| v == "1"),
+        title: std::env::var(TITLE).ok(),
     };
     talk(&push, &mut pack).unwrap_or_else(|e| Err(e.to_string()))
 }
@@ -271,6 +302,21 @@ mod tests {
         assert_eq!((line(&mut &b"0000"[..]).unwrap(), line(&mut &b"0004"[..]).unwrap()), (None, Some(Vec::new())));
         for bad in ["", "zzzz", "0001", "0003", "+004", "fff5", "ffff", "0009ab"] {
             assert!(line(&mut bad.as_bytes()).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_for_nedry_and_what_is_for_git() {
+        let all = |args: &str| args.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let args = all("--pr --title feat:x --reason why origin --title");
+        let said = words(&args).unwrap();
+        assert_eq!((said.title.unwrap().as_str(), said.reason.unwrap().as_str()), ("feat:x", "why"));
+        assert!(said.pull_request && said.rest == all("origin --title"));
+        assert!(words(&all("--title feat:x origin b")).unwrap_err().contains("--pr"));
+        let long = all(&format!("--pr --title {} origin b", "x".repeat(257)));
+        assert!(words(&long).unwrap_err().contains("256"));
+        for bad in ["--title", "--pr --pr", "--pr --title a --title b", "--reason"] {
+            assert_eq!(words(&all(bad)), Err(String::new()), "{bad}");
         }
     }
 

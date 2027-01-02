@@ -716,6 +716,68 @@ pub fn pretend_hub(w: &World, status: &'static str, says: &'static str) -> Prete
     PretendHub(over, w.hub_port)
 }
 
+/// The real hub, as if it was an older one: it passes everything on, and only the version that it says is another. Gives its port,
+/// and the first line of each request that goes through it.
+pub fn older_hub(w: &World, says: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+    let pem = |name: &str| std::fs::read(w.dir.join(name)).unwrap();
+    let tls = nedry_http::server_config(&pem("cert.pem"), &pem("key.pem")).unwrap();
+    let (inside, to) = (w.client(None).tls, w.hub_port);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (port, seen) = (listener.local_addr().unwrap().port(), Arc::<Mutex<Vec<String>>>::default());
+    let asked = seen.clone();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming().flatten() {
+            let (tls, inside, asked) = (tls.clone(), inside.clone(), asked.clone());
+            std::thread::spawn(move || {
+                let hub = rustls::ClientConnection::new(inside, NAME.try_into().unwrap()).unwrap();
+                let mut hub = BufReader::new(rustls::StreamOwned::new(hub, TcpStream::connect(("127.0.0.1", to)).unwrap()));
+                let mut host = BufReader::new(rustls::StreamOwned::new(rustls::ServerConnection::new(tls).unwrap(), tcp));
+                // It ends when one of the two sides leaves.
+                while let Some((head, size)) = head_of(&mut host) {
+                    asked.lock().unwrap().push(head.lines().next().unwrap().to_owned());
+                    if pass(&mut host, hub.get_mut(), &head, size.unwrap_or(0)).is_none() {
+                        return;
+                    }
+                    let Some((head, size)) = head_of(&mut hub) else { return };
+                    let other = |l: &str| l.to_ascii_lowercase().starts_with(nedry_core::PROTOCOL_HEADER);
+                    let head: String = head
+                        .split_inclusive("\r\n")
+                        .map(|l| if other(l) { format!("{}: {says}\r\n", nedry_core::PROTOCOL_HEADER) } else { l.to_owned() })
+                        .collect();
+                    // Without a size it is the stream, which goes on until somebody closes it.
+                    if pass(&mut hub, host.get_mut(), &head, size.unwrap_or(u64::MAX)).is_none() || size.is_none() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// The start of a message of HTTP, and the size of the rest if it says it.
+fn head_of(from: &mut impl BufRead) -> Option<(String, Option<u64>)> {
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        from.read_line(&mut head).ok().filter(|n| *n > 0)?;
+    }
+    let size = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+    Some((head, size))
+}
+
+/// `head`, and then `size` bytes as they come.
+fn pass(from: &mut impl BufRead, to: &mut impl Write, head: &str, mut size: u64) -> Option<()> {
+    to.write_all(head.as_bytes()).and_then(|()| to.flush()).ok()?;
+    while size > 0 {
+        let some = from.fill_buf().ok().filter(|b| !b.is_empty())?;
+        let n = some.len().min(usize::try_from(size).unwrap_or(usize::MAX));
+        to.write_all(&some[..n]).and_then(|()| to.flush()).ok()?;
+        from.consume(n);
+        size -= n as u64;
+    }
+    Some(())
+}
+
 /// A pretend platform (Telegram, or any webhook) that keeps what it receives.
 pub struct Platform {
     pub port: u16,

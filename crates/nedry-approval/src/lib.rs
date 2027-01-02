@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ML_DSA_65, ParsedPublicKey, PqdsaVerifier, UnparsedPublicKey};
 use nedry_core::{
     ACCESS_CONTEXT, APPROVE_CONTEXT, Access, Assertion, ENROLL_CONTEXT, Endorsement, FORGET_CONTEXT, HostRemoval, NewPasskey,
-    ORDER_SECONDS, PAIR_CONTEXT, POLICY_CONTEXT, PUSH_CONTEXT, PendingAccess, PendingPolicy, PendingPush, PendingRequest,
-    PolicyChange, Push, REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge, sha256, sha256_of, unb64,
+    ORDER_SECONDS, PAIR_CONTEXT, POLICY_CONTEXT, PULL_CONTEXT, PUSH_CONTEXT, PendingAccess, PendingPolicy, PendingPull,
+    PendingPush, PendingRequest, PolicyChange, PullWrite, Push, REMOVE_HOST_CONTEXT, Removal, Request, TRUST_CONTEXT, challenge,
+    sha256, sha256_of, unb64,
 };
 use serde::Deserialize;
 
@@ -228,6 +229,49 @@ pub fn authorize_push<P: Read + Seek>(
     let by = format!("signature:{}:{}", key.approver, key.credential_id);
     let signed = pending.bytes().to_vec();
     Ok(AuthorizedPush { push: pending.into_push(), pack, by, signed, answer: answer.clone() })
+}
+
+/// Something for a pull request that somebody approved. Only this crate can create it.
+#[derive(Debug)]
+pub struct AuthorizedPull {
+    write: PullWrite,
+    by: String,
+    signed: Vec<u8>,
+    answer: Assertion,
+}
+
+impl AuthorizedPull {
+    pub fn write(&self) -> &PullWrite {
+        &self.write
+    }
+    /// What was signed, and the answer: the keeper checks them again.
+    pub fn proof(&self) -> (&[u8], &Assertion) {
+        (&self.signed, &self.answer)
+    }
+    pub fn by(&self) -> &str {
+        &self.by
+    }
+}
+
+pub fn authorize_pull(
+    pending: PendingPull,
+    answer: &Assertion,
+    site: &Site,
+    pinned: &[PinnedKey],
+    approvers: &[String],
+    now: u64,
+) -> Result<AuthorizedPull, Reject> {
+    if now >= pending.write().expires_at {
+        return Err(Reject::Expired);
+    }
+    let key = pinned.iter().find(|k| k.credential_id == answer.credential_id).ok_or(Reject::UnknownCredential)?;
+    if !approvers.contains(&key.approver) {
+        return Err(Reject::ApproverNotAllowed);
+    }
+    verify(PULL_CONTEXT, pending.bytes(), answer, site, key)?;
+    let by = format!("signature:{}:{}", key.approver, key.credential_id);
+    let signed = pending.bytes().to_vec();
+    Ok(AuthorizedPull { write: pending.into_write(), by, signed, answer: answer.clone() })
 }
 
 /// For the keeper, which did not make the request: the key that signed those bytes, if it is one of `pinned`. Whoever calls it
@@ -573,7 +617,7 @@ mod tests {
         let site = Site { origin: ORIGIN, rp_id: RP };
         let pinned = [pin(&key, "admin")];
         let commit = |c: &str| Commit::try_from(c.repeat(40)).unwrap();
-        let push = |branch: &str| {
+        let titled = |branch: &str, title: &str| {
             let look = Look {
                 commits: vec![],
                 commits_total: 1,
@@ -596,12 +640,14 @@ mod tests {
                 pack_bytes: 4,
                 look,
                 reason: "why".into(),
-                pull_request: false,
+                pull_request: true,
+                title: Some(title.into()),
                 rule: "r".into(),
                 now: 1000,
             };
             PendingPush::new(facts).unwrap()
         };
+        let push = |branch: &str| titled(branch, "feat: x");
         let sign = |p: &PendingPush| key.prove(PUSH_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
         let try_it = |pack: &[u8], who: &str, now: u64, make: &dyn Fn(&PendingPush) -> Assertion| {
             let p = push("bot/x");
@@ -618,6 +664,8 @@ mod tests {
         assert_eq!(refused(b"PACk", "admin", 1001, &sign), Reject::Outdated);
         assert_eq!(refused(b"PACK", "other", 1001, &sign), Reject::ApproverNotAllowed);
         assert_eq!(refused(b"PACK", "admin", 1001, &|_| sign(&push("main"))), Reject::ClientData);
+        // The same push, with another title for its pull request.
+        assert_eq!(refused(b"PACK", "admin", 1001, &|_| sign(&titled("bot/x", "fix: x"))), Reject::ClientData);
         // The signature of a command or of a policy over the same bytes, and half of it.
         assert_eq!(refused(b"PACK", "admin", 1001, &|p| key.sign(p.bytes(), ORIGIN, RP, &Forge::default())), Reject::ClientData);
         let as_policy = |p: &PendingPush| key.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;

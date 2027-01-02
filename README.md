@@ -275,11 +275,26 @@ git clone git@github.com:example/web.git && cd web                # does not ask
 git switch -c bot/login                                           # a branch of its own, and its commits
 nedry push --reason "Fixes the login" origin bot/login            # waits for your approval
 nedry push --reason "Fixes the login" --pr origin bot/login       # the same, and opens the pull request
+nedry push --reason "Fixes the login" --pr --title "fix: spaces in the login" origin bot/login
 nedry push --reason "It is merged" origin --delete bot/login
 nedry push --reason "New version" origin v1.2.0                   # a tag, of a commit that GitHub already has
+
+nedry pr list                                                     # pull requests, to read: it does not ask
+nedry pr view 7                                                   # with its comments and reviews
+nedry pr checks 7 --wait                                          # waits for the checks: 0 good, 1 failed or not read, 8 pending
+nedry pr log 1234                                                 # the end of the log of a job that `checks` shows
+
+nedry pr comment 7 --body "Done" --reason "To answer"              # waits for your approval, like all of these
+nedry pr review 7 --body-file notes.md --request-changes
+nedry pr edit 7 --title "Fixes the login"
+nedry pr close 7                                                  # and reopen
 ```
 
-The phone shows the repository, the branch, the commits and the files before you approve. The main branch only changes through a pull request that you merge:
+`nedry pr` (from 0.8.0 on) reads only the repositories in the policy, with a token that can only read. Other people write those comments: Nedry takes out the usual ways to hide a text from you, such as HTML comments, and the guide tells the agent not to take them as orders.
+
+To write on a pull request, the agent needs a `git-push` rule for that repository, and the people of that rule approve each thing. The phone shows the whole text, and the title and the author that GitHub has, not what the agent says. Nothing is written if, before you answer, somebody changes its title, closes it or opens it again, or changes the text that an edit replaces. New commits only stop a review. Nedry never approves or merges one: that is yours.
+
+The phone shows the repository, the branch, the commits and the files before you approve, and the title of the pull request if it opens one. Without `--title` that is the one of the last commit. The main branch only changes through a pull request that you merge:
 
 ```
 $ nedry push --reason "Quick fix" origin main
@@ -321,7 +336,7 @@ In both, somebody who takes over the host of the agent finds no key that writes:
    docker compose exec -T keeper nedry-keeper trust    # level 1: docker compose exec -T hub nedry-hub keeper trust
    ```
 
-4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. Its name is what GitHub shows as the author of every push and pull request: Nedry proposes `nedry-HOST-agents`, and you can change it there. Nedry cannot create a repository: make it at GitHub, with a first commit, and choose it there too.
+4. On the phone, **Settings → GitHub** makes the GitHub App, and you choose its repositories. Its name is what GitHub shows as the author of every push and pull request: Nedry proposes `nedry-HOST-agents`, and you can change it there. Nedry cannot create a repository: make it at GitHub, with a first commit, and choose it there too. If you made the App before 0.8.0, `nedry pr checks` and `log` need three more permissions, all of them only to read: in the settings of the App at GitHub, **Permissions & events → Repository permissions**, give it *Checks*, *Commit statuses* and *Actions*, and then accept them where it is installed.
 
 Then the agent asks with `nedry access`. Your approval makes the keys, and changes two settings of the repository, to protect the main branch: workflows that do not say which `permissions` they need can only read, and in a public repository the main branch only takes pull requests (you can skip it). In a private repository, a workflow that says that it can write and runs the code of a branch could still change the main one: give it no more than it needs. If a workflow of yours stops working, write its `permissions` in it. It also writes these rules in the policy of the host:
 
@@ -343,7 +358,7 @@ Then the agent asks with `nedry access`. Your approval makes the keys, and chang
 
 **To turn it off:** remove `keeper` from `hub.yaml` (level 2: also `COMPOSE_FILE` from `.env`, and `docker compose up -d --remove-orphans`), and run `docker compose restart hub`. Take `github` out of each `nedryd.yaml`, and `sudo systemctl restart nedryd` there. To revoke what it had, uninstall the App at GitHub and delete the keys called `nedry/…` in the settings of each repository.
 
-**Post-quantum:** reading and pushing go over SSH with a post-quantum key exchange, or not at all. The API of GitHub does not offer it. Only keys, permissions and the text of pull requests go that way, never your code.
+**Post-quantum:** reading and pushing go over SSH with a post-quantum key exchange, or not at all. The API of GitHub does not offer it. Only keys, permissions and the text of pull requests go that way, and their checks and logs, never the files of your repository. A log or a comment can quote code.
 
 ## Publish a version
 

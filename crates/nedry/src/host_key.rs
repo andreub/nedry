@@ -5,8 +5,8 @@ use std::path::Path;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair, ML_DSA_65_SIGNING, PqdsaKeyPair};
 use nedry_core::{
-    ACCESS_HOST_CONTEXT, Assertion, HostSeal, HostTrust, Order, OrderKind, PUSH_HOST_CONTEXT, TrustedKey, b64, challenge,
-    host_key_id, unb64,
+    ACCESS_HOST_CONTEXT, Assertion, HostSeal, HostTrust, Order, OrderKind, PULL_HOST_CONTEXT, PUSH_HOST_CONTEXT, Question,
+    SEE_HOST_CONTEXT, SealedQuestion, TrustedKey, b64, challenge, host_key_id, unb64,
 };
 
 use crate::config;
@@ -106,17 +106,27 @@ impl HostKey {
         host_key_id(&es256, &mldsa65)
     }
 
-    /// For the keeper: what was approved here, with the signature of this host next to the one of the approver.
-    pub fn order(&self, kind: OrderKind, bytes: &[u8], answer: &Assertion) -> Result<Order, String> {
+    fn seal(&self, bytes: &[u8], context: &[u8]) -> Result<HostSeal, String> {
         let no = |_| "it could not be signed".to_owned();
-        let context = match kind {
-            OrderKind::Push => PUSH_HOST_CONTEXT,
-            OrderKind::Access => ACCESS_HOST_CONTEXT,
-        };
         let es256 = self.es256.sign(&SystemRandom::new(), &challenge(context, bytes)).map_err(no)?;
         let mut mldsa65 = vec![0; ML_DSA_65_SIGNING.signature_len()];
         self.mldsa65.sign_with_context(bytes, context, &mut mldsa65).map_err(no)?;
-        let host = HostSeal { es256: b64(es256.as_ref()), mldsa65: b64(&mldsa65) };
-        Ok(Order { kind, bytes: b64(bytes), host, answer: answer.clone() })
+        Ok(HostSeal { es256: b64(es256.as_ref()), mldsa65: b64(&mldsa65) })
+    }
+
+    /// For the keeper: what was approved here, with the signature of this host next to the one of the approver.
+    pub fn order(&self, kind: OrderKind, bytes: &[u8], answer: &Assertion) -> Result<Order, String> {
+        let context = match kind {
+            OrderKind::Push => PUSH_HOST_CONTEXT,
+            OrderKind::Access => ACCESS_HOST_CONTEXT,
+            OrderKind::Pull => PULL_HOST_CONTEXT,
+        };
+        Ok(Order { kind, bytes: b64(bytes), host: self.seal(bytes, context)?, answer: answer.clone() })
+    }
+
+    /// For the keeper: a question that the policy of this host allows.
+    pub fn question(&self, question: &Question) -> Result<SealedQuestion, String> {
+        let bytes = serde_json::to_vec(question).map_err(|e| e.to_string())?;
+        Ok(SealedQuestion { bytes: b64(&bytes), host: self.seal(&bytes, SEE_HOST_CONTEXT)? })
     }
 }

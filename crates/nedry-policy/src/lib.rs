@@ -359,6 +359,14 @@ impl Policy {
         Some(PushRule { rule: rule.id.clone(), approvers: rule.approvers.clone() })
     }
 
+    /// The first rule that lets that requester ask to push something to that repository. With it, it may ask to write on its pull
+    /// requests too, and the same people approve that.
+    pub fn pull_rule(&self, requester: &str, repo: &Repo) -> Option<PushRule> {
+        let mine = |r: &&Rule| r.can == Can::GitPush && r.from.is_none() && r.who == requester && r.repos.contains(repo);
+        let rule = self.rules.iter().find(mine)?;
+        Some(PushRule { rule: rule.id.clone(), approvers: rule.approvers.clone() })
+    }
+
     /// Every rule of this host that lets somebody push to that repository: branches, tags and approvers.
     pub fn push_rules(&self, repo: &Repo) -> impl Iterator<Item = (Vec<&str>, Vec<&str>, &[String])> {
         fn texts(list: &[Branches]) -> Vec<&str> {

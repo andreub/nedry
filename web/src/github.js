@@ -3,7 +3,7 @@ import { T } from './texts.js';
 import { b64, hex } from './sign.js';
 import { bar, card, el, post, section, title } from './ui.js';
 
-const PERMISSIONS = { administration: 'write', pull_requests: 'write', contents: 'read', metadata: 'read' };
+const PERMISSIONS = { administration: 'write', pull_requests: 'write', contents: 'read', metadata: 'read', checks: 'read', statuses: 'read', actions: 'read' };
 // GitHub shows it as the author of what Nedry does there, so it says where that comes from. At most 34 characters, and nobody else may have it.
 const proposed = (hosts) => (hosts.length === 1 ? `nedry-${hosts[0]}-agents`.slice(0, 34) : `nedry-agents-${hex(random(4))}`);
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
