@@ -211,6 +211,8 @@ pub enum Seen {
     Pulls(PullState),
     /// One, with its comments and reviews.
     Pull(u64),
+    /// One, without its comments: what is needed to write on it.
+    Alone(u64),
     /// What the tests say of its last commit.
     Checks(u64),
     /// The end of the log of one job of GitHub Actions.

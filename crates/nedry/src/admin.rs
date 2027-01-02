@@ -157,6 +157,9 @@ fn line(change: &Change) -> String {
         What::Push { requester, repo, branches, approver } => {
             format!("{requester} may ask to push to {branches} of {repo}, and {approver} may approve it")
         }
+        What::Pulls { requester, repo, approver } => {
+            format!("{approver} may approve what {requester} writes on the pull requests of {repo}")
+        }
         What::Output { requester, user } => format!("{requester} gets the output of what it runs as {user}, through the hub"),
         What::Approver { requester, user, approver } => format!("{approver} may approve {requester} as {user}"),
     };

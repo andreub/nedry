@@ -16,7 +16,8 @@ use crate::github::{As, Calls, plain};
 
 type Result<T> = std::result::Result<T, String>;
 const TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_ANSWER: usize = 1024 * 1024;
+/// A page of 100 long comments fits. What is kept of it is much less.
+const MAX_ANSWER: usize = 8 * 1024 * 1024;
 
 /// What GitHub gives for a new app. It is kept in the folder of the keeper, and nowhere else.
 #[derive(Serialize, Deserialize)]

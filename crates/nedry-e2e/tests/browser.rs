@@ -1400,8 +1400,8 @@ fn what_is_written_on_a_pull_request_is_shown_whole() {
     for (name, act, parts) in [
         (
             "comment",
-            json!({ "comment": { "body": "Hecho.\n<img src=x onerror=alert(1)>" } }),
-            vec!["Comentar en un pull request", "<img src=x onerror=alert(1)>"],
+            json!({ "comment": { "body": "Hecho.\n- uno\n<img src=x onerror=alert(1)>" } }),
+            vec!["Comentar en un pull request", "Hecho.\n- uno\n", "<img src=x onerror=alert(1)>"],
         ),
         ("review", json!({ "review": { "body": "Bien", "changes": false } }), vec!["sin aprobarlo", "Bien"]),
         (
@@ -1428,6 +1428,11 @@ fn what_is_written_on_a_pull_request_is_shown_whole() {
         }
         assert_eq!(b.act(json!({ "op": "elements", "at": "main img:not([alt]), .warn, .hold" })), json!(0));
         b.shot(&format!("p-{name}"));
+        if name == "edit" {
+            assert!(!seen.contains("Texto viejo"));
+            b.click("details.fold:not(:last-of-type) summary");
+            assert!(b.text("details.fold[open]").contains("Texto viejo"));
+        }
         end(&id);
         b.phase("denied");
         assert!(b.text(".status").contains("No se ha escrito nada"));

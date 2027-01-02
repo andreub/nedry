@@ -3,6 +3,7 @@
 
 use nedry_core::{Commit, MAX_SEEN, PullState, Repo, Seen};
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 use crate::github::{As, Calls, at, good, text, token_for};
 
@@ -18,10 +19,41 @@ const MAX_TEXT: usize = 20_000;
 /// How much of the end of a log is read.
 const LOG: u64 = 256 * 1024;
 
+/// The hub waits five minutes for an answer. This is less, also with a last call that is slow: nobody reads for a hub that left.
+const ENOUGH: Duration = Duration::from_secs(150);
+
+/// Makes no more calls after a moment.
+struct Until<'a, A> {
+    api: &'a A,
+    end: Instant,
+}
+impl<A> Until<'_, A> {
+    fn still(&self) -> Result<()> {
+        if Instant::now() < self.end { Ok(()) } else { Err("GitHub takes too long: try again later".into()) }
+    }
+}
+impl<A: Calls> Calls for Until<'_, A> {
+    fn call(&self, who: As, method: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
+        self.still()?;
+        self.api.call(who, method, path, body)
+    }
+    fn log(&self, token: &str, path: &str, keep: u64) -> Result<(Vec<u8>, bool)> {
+        self.still()?;
+        self.api.log(token, path, keep)
+    }
+}
+
 pub fn see(api: &impl Calls, repo: &Repo, what: &Seen) -> Result<String> {
+    within(api, repo, what, ENOUGH)
+}
+
+fn within(api: &impl Calls, repo: &Repo, what: &Seen, time: Duration) -> Result<String> {
+    let now = Instant::now();
+    let api = &Until { api, end: now.checked_add(time).unwrap_or(now) };
     let found = match what {
         Seen::Pulls(state) => pulls(api, repo, *state),
-        Seen::Pull(number) => pull(api, repo, *number),
+        Seen::Pull(number) => pull(api, repo, *number, true),
+        Seen::Alone(number) => pull(api, repo, *number, false),
         Seen::Checks(number) => checks(api, repo, *number),
         Seen::Log(job) => log(api, repo, *job),
     }?;
@@ -52,17 +84,32 @@ fn get(api: &impl Calls, key: &str, path: &str, what: &str) -> Result<Value> {
     good(answer, what)
 }
 
-/// The last `MOST` of a list, after reading `pages` pages of 100 at most, and whether there is more. `field` is where the list is, if it is not
-/// the whole answer.
-fn all(api: &impl Calls, key: &str, path: &str, field: Option<&str>, pages: u64, what: &str) -> Result<(Vec<Value>, bool)> {
-    let mut list = Vec::new();
+/// A list at GitHub.
+struct List<'a> {
+    path: String,
+    /// Where it is, if it is not the whole answer.
+    field: Option<&'a str>,
+    pages: u64,
+    what: &'a str,
+}
+
+/// The last `MOST` of a list, after reading its pages of 100, and whether there is more. Only what `keep` gives of each one stays in
+/// memory, and never more than fits in an answer.
+fn all(api: &impl Calls, key: &str, from: &List, keep: impl Fn(&Value) -> Option<Value>) -> Result<(Vec<Value>, bool)> {
+    let List { path, field, pages, what } = from;
+    let mut list: Vec<Value> = Vec::new();
     let mut cut = false;
-    for page in 1..=pages {
+    for page in 1..=*pages {
         let said = get(api, key, &format!("{path}?per_page=100&page={page}"), what)?;
         let some =
             field.map_or(Some(&said), |f| said.get(f)).and_then(Value::as_array).ok_or("GitHub answered something else")?;
-        list.extend(some.iter().cloned());
-        let old = list.len().saturating_sub(MOST);
+        list.extend(some.iter().filter_map(&keep));
+        let mut size = 0usize;
+        let fits = list.iter().rev().take(MOST).take_while(|one| {
+            size = size.saturating_add(one.to_string().len());
+            size <= MAX_SEEN
+        });
+        let old = list.len().saturating_sub(fits.count());
         list.drain(..old);
         cut |= old > 0;
         if some.len() < 100 {
@@ -109,17 +156,24 @@ fn pulls(api: &impl Calls, repo: &Repo, state: PullState) -> Result<Value> {
     Ok(json!({ "pulls": list.iter().map(short).collect::<Vec<_>>(), "more": list.len() >= 50 }))
 }
 
-fn pull(api: &impl Calls, repo: &Repo, number: u64) -> Result<Value> {
+/// The title, the author and the text, as they are shown.
+pub fn shown(pull: &Value) -> [String; 3] {
+    [field(pull, "title"), who(pull), field(pull, "body")].map(|v| v.as_str().unwrap_or_default().to_owned())
+}
+
+fn pull(api: &impl Calls, repo: &Repo, number: u64, with_comments: bool) -> Result<Value> {
     let key = key(api, repo, &["pull_requests"])?;
     let (at, what) = (at(repo), format!("pull request {number}"));
     let one = get(api, &key, &format!("{at}/pulls/{number}"), &what)?;
     let mut comments = Vec::new();
     let mut more = false;
-    for (kind, path) in [("comment", "issues"), ("review", "pulls"), ("line", "pulls")] {
+    let kinds = [("comment", "issues"), ("review", "pulls"), ("line", "pulls")];
+    for (kind, path) in kinds.into_iter().filter(|_| with_comments) {
         let end = if kind == "review" { "reviews" } else { "comments" };
-        let (some, cut) = all(api, &key, &format!("{at}/{path}/{number}/{end}"), None, DEEP, &what)?;
+        let list = List { path: format!("{at}/{path}/{number}/{end}"), field: None, pages: DEEP, what: &what };
+        let (some, cut) = all(api, &key, &list, |c| comment(kind, c))?;
         more |= cut;
-        comments.extend(some.iter().filter_map(|c| comment(kind, c)));
+        comments.extend(some);
     }
     comments.sort_by(|a, b| text(a, "at").cmp(text(b, "at")));
     let mut said = short(&one);
@@ -155,33 +209,35 @@ fn checks(api: &impl Calls, repo: &Repo, number: u64) -> Result<Value> {
     let commit = one.get("head").map_or("", |h| text(h, "sha")).to_owned();
     let commit = Commit::try_from(commit).map_err(|_| "GitHub answered something else")?;
     let commit = commit.as_str();
-    let (runs, cut) = all(api, &key, &format!("{at}/commits/{commit}/check-runs"), Some("check_runs"), PAGES, "the checks")?;
-    let (old, cut_too) = all(api, &key, &format!("{at}/commits/{commit}/status"), Some("statuses"), PAGES, "the checks")?;
-    let mut list: Vec<Value> = runs
-        .iter()
-        .map(|run| {
-            let end = text(run, "conclusion");
-            let state = match (text(run, "status"), end) {
-                ("completed", "success" | "neutral") => "pass",
-                ("completed", "skipped") => "skipped",
-                ("completed", _) => "fail",
-                _ => "pending",
-            };
-            let app = run.get("app").map_or("", |a| text(a, "slug"));
-            // Only GitHub Actions has logs here, with the same number.
-            let job = if app == "github-actions" { field(run, "id") } else { Value::Null };
-            json!({ "name": field(run, "name"), "state": state, "detail": clean(end), "by": clean(app), "job": job, "url": field(run, "details_url") })
-        })
-        .collect();
-    list.extend(old.iter().map(|status| {
+    let list =
+        |end, field| List { path: format!("{at}/commits/{commit}/{end}"), field: Some(field), pages: PAGES, what: "the checks" };
+    let (mut checks, cut) = all(api, &key, &list("check-runs", "check_runs"), |run| {
+        let end = text(run, "conclusion");
+        let state = match (text(run, "status"), end) {
+            ("completed", "success" | "neutral") => "pass",
+            ("completed", "skipped") => "skipped",
+            ("completed", _) => "fail",
+            _ => "pending",
+        };
+        let app = run.get("app").map_or("", |a| text(a, "slug"));
+        // Only GitHub Actions has logs here, with the same number.
+        let job = if app == "github-actions" { field(run, "id") } else { Value::Null };
+        Some(
+            json!({ "name": field(run, "name"), "state": state, "detail": clean(end), "by": clean(app), "job": job, "url": field(run, "details_url") }),
+        )
+    })?;
+    let (old, cut_too) = all(api, &key, &list("status", "statuses"), |status| {
         let state = match text(status, "state") {
             "success" => "pass",
             "pending" => "pending",
             _ => "fail",
         };
-        json!({ "name": field(status, "context"), "state": state, "detail": field(status, "description"), "by": null, "job": null, "url": field(status, "target_url") })
-    }));
-    Ok(json!({ "number": number, "commit": commit, "checks": list, "more": cut || cut_too }))
+        Some(
+            json!({ "name": field(status, "context"), "state": state, "detail": field(status, "description"), "by": null, "job": null, "url": field(status, "target_url") }),
+        )
+    })?;
+    checks.extend(old);
+    Ok(json!({ "number": number, "commit": commit, "checks": checks, "more": cut || cut_too }))
 }
 
 fn log(api: &impl Calls, repo: &Repo, job: u64) -> Result<Value> {
@@ -441,10 +497,30 @@ mod tests {
     #[test]
     fn the_last_comments_are_the_ones_that_stay() {
         for (many, first, cut) in [(30, 0, false), (500, 0, false), (501, 1, true), (750, 250, true)] {
-            let (list, more) = all(&Many(many), "t", "/x", None, DEEP, "x").unwrap();
+            let (list, more) =
+                all(&Many(many), "t", &List { path: "/x".into(), field: None, pages: DEEP, what: "x" }, |v| Some(v.clone()))
+                    .unwrap();
             assert_eq!((list[0].as_u64(), list.last().unwrap().as_u64()), (Some(first), many.checked_sub(1)), "{many}");
             assert_eq!(more, cut, "{many}");
         }
+    }
+
+    #[test]
+    fn no_call_is_made_once_the_time_is_over() {
+        let api = Fake { has: vec![("/pulls/7", one())], ..Fake::default() };
+        let repo = "github:example/web".parse().unwrap();
+        for what in [Seen::Pull(7), Seen::Log(3)] {
+            assert!(within(&api, &repo, &what, Duration::ZERO).unwrap_err().contains("takes too long"));
+        }
+        assert!(api.seen.borrow().is_empty());
+    }
+
+    #[test]
+    fn to_write_on_one_its_comments_are_not_read() {
+        let api = Fake { has: vec![("/pulls/7", one())], ..Fake::default() };
+        let found = ask(&api, Seen::Alone(7)).unwrap();
+        assert!(found["title"] == "Fix[2J" && found["mark"].is_string() && found["comments"] == json!([]));
+        assert!(!api.seen.borrow().iter().any(|(what, _)| what.contains("comments") || what.contains("reviews")));
     }
 
     #[test]

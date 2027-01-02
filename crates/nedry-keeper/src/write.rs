@@ -5,6 +5,7 @@ use nedry_core::{PullAct, PullWrite, hex, sha256};
 use serde_json::{Value, json};
 
 use crate::github::{As, Calls, at, good, plain, text, token_for};
+use crate::see::shown;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -27,6 +28,11 @@ pub fn ready(api: &impl Calls, write: &PullWrite) -> Result<Ready> {
     let moved = |why: &str| Err(format!("{what} {why} since it was asked: ask again"));
     if (text(&there, "state") == "open") != write.now.open {
         return moved("was closed or opened");
+    }
+    // The hub carried what the host showed. With this, one that lies about it gets nothing done.
+    let [title, author, body] = shown(&there);
+    if (&title, &author) != (&write.now.title, &write.now.author) || write.now.body.as_ref().is_some_and(|b| *b != body) {
+        return moved("has another title, author or text");
     }
     match write.act {
         PullAct::Edit { .. } if mark(&there) != write.now.mark => moved("has another title or text"),
@@ -100,7 +106,7 @@ mod tests {
     }
 
     fn there() -> Value {
-        json!({ "title": "Fix", "body": "Old <!-- x -->", "state": "open", "head": { "sha": "1".repeat(40) } })
+        json!({ "title": "Fix", "user": { "login": "someone" }, "body": "Old <!-- x -->", "state": "open", "head": { "sha": "1".repeat(40) } })
     }
     fn approved(act: Value) -> PullWrite {
         serde_json::from_value(json!({ "v": 1, "id": "one", "host": "host-a", "requester": { "uid": 1002, "name": "bot" },
@@ -115,6 +121,23 @@ mod tests {
         let seen = api.seen.into_inner();
         assert_eq!(seen[1].1, json!({ "repositories": ["web"], "permissions": { "pull_requests": "write" } }));
         (end, seen.into_iter().skip(3).collect())
+    }
+
+    /// A hub that keeps the mark and changes what the host shows.
+    #[test]
+    fn what_was_shown_has_to_be_what_github_has() {
+        for (field, value, good) in [
+            ("title", "Other", false),
+            ("author", "other", false),
+            ("body", "Invented", false),
+            ("body", "Old [hidden text]", true),
+        ] {
+            let api = Fake { pull: there(), status: 200, seen: RefCell::default() };
+            let mut what = serde_json::to_value(approved(json!({ "edit": { "body": "New" } }))).unwrap();
+            what["now"][field] = value.into();
+            let what: PullWrite = serde_json::from_value(what).unwrap();
+            assert_eq!(ready(&api, &what).is_ok(), good, "{field}: {value}");
+        }
     }
 
     #[test]
@@ -158,8 +181,9 @@ mod tests {
             let (end, seen) = run(pull, 200, act);
             assert!(end.unwrap_err().contains(why) && seen.is_empty(), "{why}");
         }
-        // A comment does not replace anything.
-        assert!(run(with("title", "Other".into()), 201, json!({ "comment": { "body": "Hi" } })).0.is_ok());
+        // A comment does not replace the text, but it is for the pull request that was shown.
+        assert!(run(with("title", "Other".into()), 201, json!({ "comment": { "body": "Hi" } })).0.is_err());
+        assert!(run(with("body", "Other".into()), 201, json!({ "comment": { "body": "Hi" } })).0.is_ok());
     }
 
     #[test]

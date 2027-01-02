@@ -30,6 +30,8 @@ pub struct Keeper<A> {
     given: Mutex<BTreeSet<String>>,
     /// Held while a repository is set up: one at a time, so that two do not make the key of the same one.
     giving: Mutex<()>,
+    /// Held while something is written on a pull request, so that two edits of the same text do not both find it as it was.
+    writing: Mutex<()>,
     pub(crate) api: A,
     server: Server,
 }
@@ -56,7 +58,15 @@ impl<A: Calls> Keeper<A> {
             Err(e) => return Err(format!("{}: {e}", data.join("given").display())),
         };
         ssh::known_hosts(&data, &server)?;
-        Ok(Keeper { data, used: Mutex::new(used), given: Mutex::new(given), giving: Mutex::new(()), api, server })
+        Ok(Keeper {
+            data,
+            used: Mutex::new(used),
+            given: Mutex::new(given),
+            giving: Mutex::new(()),
+            writing: Mutex::new(()),
+            api,
+            server,
+        })
     }
 
     /// Does what the order says. `pack` is what goes with a push. What it returns is for the requester.
@@ -130,6 +140,7 @@ impl<A: Calls> Keeper<A> {
         if !lock(&self.given).contains(&place(&what.host, &what.repo)) {
             return Err(format!("the keeper has no access to {} for that host: ask for it first", what.repo));
         }
+        let _writing = lock(&self.writing);
         let ready = write::ready(&self.api, what)?;
         self.use_up(&what.host, &what.id, what.expires_at)?;
         let done = write::write(&self.api, &ready, what);

@@ -133,7 +133,7 @@ impl Daemon {
             host: self.config.host.clone(),
             requester: who.name.clone(),
             repo: repo.clone(),
-            what: Seen::Pull(number),
+            what: Seen::Alone(number),
             created_at: now(),
         };
         let said = HostKey::load(&self.dir).and_then(|key| key.question(&question)).and_then(|q| self.hub.see(&q));

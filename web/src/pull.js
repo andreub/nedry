@@ -13,7 +13,7 @@ export async function pullRequestPage(app, data) {
   const code = hex(await challenge(CONTEXT, bytes)).slice(0, 8);
   document.title = `Nedry: ${r.host}`;
   const [act, said] = typeof r.act === 'string' ? [r.act, {}] : Object.entries(r.act)[0], what = said.changes ? 'changes' : act;
-  const text = (words) => (words ? el('p', { class: 'claim' }, ...safe(words, '\n\t')) : small(T.noText));
+  const text = (words) => (words ? el('p', { class: 'claim whole' }, ...safe(words, '\n\t')) : small(T.noText));
   const has = (field) => typeof said[field] === 'string';
   const parts = [...(has('title') ? [cell(['page', T.newTitle], 'wide what', el('p', { class: 'name' }, ...safe(said.title)))] : []),
     ...(has('body') ? [cell(['speech', act === 'edit' ? T.newText : T.itSays], 'wide what', text(said.body))] : [])];

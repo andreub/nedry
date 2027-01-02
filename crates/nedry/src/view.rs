@@ -317,6 +317,12 @@ fn what(what: &What) -> String {
             b(repo),
             b(approver)
         ),
+        What::Pulls { requester, repo, approver } => format!(
+            "{}: write on the pull requests of / escribir en los pull requests de {}. {} approves / aprueba",
+            b(requester),
+            b(repo),
+            b(approver)
+        ),
         What::Read { requester, repo } => {
             format!("{}: read without asking / leer sin preguntar {}", b(requester), b(repo))
         }

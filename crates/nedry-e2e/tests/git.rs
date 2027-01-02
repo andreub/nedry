@@ -976,16 +976,18 @@ fn writing_on_a_pull_request_takes_an_approval() {
         let asked = ask(&["edit", "1", "--body", "All new"]);
         assert_eq!(serde_json::from_slice::<Value>(&w.look(&asked.id).1).unwrap()["now"]["body"], "Done");
         at_github(&api, "PATCH", "/repos/example/web/pulls/1", &json!({ "body": "Done, and more" }));
-        wrote();
+        let other = json!({ "body": "Done, and more" });
+        assert_eq!(wrote(), [("PATCH /repos/example/web/pulls/1".to_owned(), other)]);
         assert_eq!(w.answer(&asked.id, &sign(&asked.id)), 200);
         let end = asked.end();
-        assert!(end.code == 1 && end.stderr.contains("another title or text"), "{}", end.stderr);
+        assert!(end.code == 1 && end.stderr.contains("another title, author or text"), "{}", end.stderr);
         assert!(wrote().is_empty());
 
         for (args, state) in [(["close", "1"], "closed"), (["reopen", "1"], "open")] {
             let asked = ask(&args);
             assert_eq!(w.answer(&asked.id, &sign(&asked.id)), 200);
             assert_eq!(asked.end().code, 0);
+            assert_eq!(wrote(), [("PATCH /repos/example/web/pulls/1".to_owned(), json!({ "state": state }))]);
             assert!(pr(&w, "view 1").1.contains(state));
         }
         let log = w.log("host-a");

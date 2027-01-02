@@ -33,6 +33,8 @@ pub enum What {
     Read { requester: String, repo: String },
     /// May ask to push to those branches, and who may approve it.
     Push { requester: String, repo: String, branches: String, approver: String },
+    /// Who may approve what it writes on the pull requests of that repository. Not said of a repository where it could not push, or can no longer.
+    Pulls { requester: String, repo: String, approver: String },
     /// Who may approve it.
     Approver { requester: String, user: String, approver: String },
     /// What the command prints leaves this host, through the hub. Only for who asks from another one.
@@ -94,6 +96,19 @@ fn pushes(policy: &Policy) -> BTreeSet<(String, String, String, String)> {
         found
     };
     rules.flat_map(one).collect()
+}
+
+/// Who approves what each requester writes on the pull requests of each repository: the order of its rules decides it.
+fn pulls(policy: &Policy) -> BTreeMap<(String, String), BTreeSet<String>> {
+    let mut found = BTreeMap::new();
+    for rule in policy.rules.iter().filter(|r| r.can == Can::GitPush) {
+        for repo in &rule.repos {
+            if let Some(first) = policy.pull_rule(&rule.who, repo) {
+                found.insert((rule.who.clone(), repo.to_string()), first.approvers.into_iter().collect());
+            }
+        }
+    }
+    found
 }
 
 fn change(gain: bool, what: What) -> Change {
@@ -170,6 +185,16 @@ pub fn changes(old: &Policy, new: &Policy) -> Vec<Change> {
     };
     found.extend(after.difference(&before).map(|p| push(true, p)));
     found.extend(before.difference(&after).map(|p| push(false, p)));
+    // With a new rule for pushes, or without the last one, the lines above say it.
+    let (before, after) = (pulls(old), pulls(new));
+    for ((requester, repo), now) in &after {
+        let Some(was) = before.get(&(requester.clone(), repo.clone())) else { continue };
+        let says = |gain, approver: &String| {
+            change(gain, What::Pulls { requester: requester.clone(), repo: repo.clone(), approver: approver.clone() })
+        };
+        found.extend(now.difference(was).map(|a| says(true, a)));
+        found.extend(was.difference(now).map(|a| says(false, a)));
+    }
     found.sort_by(|a, b| order(a).cmp(&order(b)));
     // What changes for any command may change for updates in the same way.
     let mut once: Vec<Change> = Vec::new();
@@ -214,6 +239,7 @@ fn order(c: &Change) -> (u8, &str, &str, &str) {
         }
         What::Read { requester, repo } => (requester.as_str(), "", repo.as_str()),
         What::Push { requester, repo, branches, .. } => (requester.as_str(), repo.as_str(), branches.as_str()),
+        What::Pulls { requester, repo, approver } => (requester.as_str(), repo.as_str(), approver.as_str()),
         What::Account { requester, account } => (requester.as_str(), "", account.as_str()),
         What::Approver { requester, user, approver } => (requester.as_str(), user.as_str(), approver.as_str()),
     };
@@ -272,10 +298,31 @@ mod tests {
                 approver: approver.into(),
             },
         };
+        let pulls = |gain, approver: &str| {
+            change(gain, What::Pulls { requester: "bot".into(), repo: "github:a/b".into(), approver: approver.into() })
+        };
         let old = policy("\"bot/*\"", "admin");
         assert_eq!(changes(&old, &policy("\"*\"", "admin")), [push(true, "*", "admin"), push(false, "bot/*", "admin")]);
-        assert_eq!(changes(&old, &policy("\"bot/*\"", "admin, other")), [push(true, "bot/*", "other")]);
+        assert_eq!(changes(&old, &policy("\"bot/*\"", "admin, other")), [push(true, "bot/*", "other"), pulls(true, "other")]);
         assert_eq!(changes(&old, &old), []);
+    }
+
+    /// The first rule decides who approves what is written on a pull request.
+    #[test]
+    fn the_order_of_two_push_rules_is_a_change() {
+        let rule = |branch: &str, approver: &str| {
+            format!(
+                "  - id: {approver}\n    who: bot\n    can: git-push\n    repos: [\"github:a/b\"]\n    approval: required\n    branches: [\"{branch}/*\"]\n    approvers: [{approver}]\n"
+            )
+        };
+        let (one, two) = (rule("feature", "admin"), rule("release", "reviewer"));
+        let read = "  - id: r\n    who: bot\n    can: git-read\n    repos: [\"github:a/b\"]\n    approval: never\n";
+        let policy = |rules: String| Policy::parse(&format!("version: 1\nrules:\n{read}{rules}")).unwrap();
+        let pulls = |gain, approver: &str| {
+            change(gain, What::Pulls { requester: "bot".into(), repo: "github:a/b".into(), approver: approver.into() })
+        };
+        let found = changes(&policy(format!("{one}{two}")), &policy(format!("{two}{one}")));
+        assert_eq!(found, [pulls(true, "reviewer"), pulls(false, "admin")]);
     }
 
     #[test]

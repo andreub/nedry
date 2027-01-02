@@ -230,7 +230,7 @@ fn show(asked: &Asked, said: &Value) -> String {
                 text += "There are more: these are the last ones that changed.\n";
             }
         }
-        Seen::Pull(_) => {
+        Seen::Pull(_) | Seen::Alone(_) => {
             text += &format!("#{} {}\n", word(said, "number"), word(said, "title"));
             text += &format!("{} · {} · {} -> {}\n", state(said), word(said, "author"), word(said, "branch"), word(said, "base"));
             text +=

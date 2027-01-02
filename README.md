@@ -291,7 +291,7 @@ nedry pr close 7                                                  # and reopen
 
 `nedry pr` (from 0.8.0 on) reads only the repositories in the policy, with a token that can only read. Other people write those comments: Nedry takes out the usual ways to hide a text from you, such as HTML comments, and the guide tells the agent not to take them as orders.
 
-To write on a pull request, the agent needs a `git-push` rule for that repository, and the people of that rule approve each thing. The phone shows the whole text, and the title and the author that GitHub has, not what the agent says. If the pull request changes before you answer, nothing is written. Nedry never approves or merges one: that is yours.
+To write on a pull request, the agent needs a `git-push` rule for that repository, and the people of that rule approve each thing. The phone shows the whole text, and the title and the author that GitHub has, not what the agent says. Nothing is written if, before you answer, somebody changes its title, closes it or opens it again, or changes the text that an edit replaces. New commits only stop a review. Nedry never approves or merges one: that is yours.
 
 The phone shows the repository, the branch, the commits and the files before you approve. The main branch only changes through a pull request that you merge:
 

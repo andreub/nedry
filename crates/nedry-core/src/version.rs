@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 /// What the hub and the hosts say to each other. Add one when a message changes so that the other side has to know it.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// The first one with requests from one host for another.
 pub const PROTOCOL_FAR: u32 = 2;
 /// The first one where a request can wait for hours. An older hub closes it before, so with it every request is short.
