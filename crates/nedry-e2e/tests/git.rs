@@ -806,6 +806,44 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     fails(&out, "a pull request is for a branch that is pushed");
 }
 
+/// The page of an older hub would not show the title, so nobody is asked to sign it.
+#[test]
+#[ignore = "needs systemd"]
+fn a_title_is_refused_if_the_hub_is_too_old_to_show_it() {
+    let (mut w, _server, api) = pushing();
+    let (port, asked) = older_hub(&w, "3 0 0.7.0");
+    let real = w.hub_port.to_string();
+    w.restart_with("host-a", "nedryd.yaml", |t| {
+        assert!(t.contains(&real));
+        t.replace(&real, &port.to_string())
+    });
+    w.connected();
+    let pushes = || asked.lock().unwrap().iter().filter(|l| l.contains("/api/v1/pushes")).count();
+    let opened = || api.seen.lock().unwrap().iter().filter(|(what, _)| what.starts_with("POST /repos/")).count();
+    let before = opened();
+
+    let args = ["push", "--reason", "Please", "--pr", "--title", "feat: x", "origin", "HEAD:bot/x"];
+    let mut command = Command::new(binary("nedry"));
+    command.args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT));
+    // It starts Git, which looks for `nedry`.
+    let folder = binary("nedry").parent().unwrap().display().to_string();
+    command.env("PATH", format!("{folder}:{}", std::env::var("PATH").unwrap()));
+    command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null());
+    let out = command.output().unwrap();
+    fails(&out, "the hub has Nedry 0.7.0, too old for --title: update it");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("/r/"));
+    assert_eq!((pushes(), at(&w, "bot/x"), opened()), (0, String::new(), before));
+
+    // The rest goes on as with that version.
+    let asked = Asked::wait(push(&w, &["origin", "HEAD:bot/x"]).env("NEDRY_PULL_REQUEST", "1").spawn().unwrap());
+    let request: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+    assert_eq!((request.get("title"), &request["pull_request"]), (None, &json!(true)));
+    assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+    let ended = asked.end();
+    assert!(ended.code == 0 && ended.stderr.contains("https://github.example/pull/1"), "{}", ended.stderr);
+    assert!(pushes() == 1 && !at(&w, "bot/x").is_empty());
+}
+
 #[test]
 #[ignore = "needs systemd"]
 fn access_again_tells_a_keeper_that_does_not_know_it() {
