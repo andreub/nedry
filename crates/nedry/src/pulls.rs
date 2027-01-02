@@ -1,4 +1,4 @@
-//! `nedry pr`: pull requests, their comments, checks and logs, to read. Nobody is asked: the policy has to let that requester read
+//! `nedry pr`: pull requests, their comments, checks and logs, to read. What writes is in `pull_write.rs`. Nobody is asked: the policy has to let that requester read
 //! the repository, and the keeper uses a token that can only read. See `docs/design.md`.
 
 use std::io::{BufReader, Write};
@@ -12,22 +12,31 @@ use nedry_core::{
 };
 use serde_json::{Value, json};
 
-use crate::cli;
 use crate::daemon::{Daemon, Out, Reading, Stop, audit, now};
 use crate::host_key::HostKey;
+use crate::{cli, pull_write};
 
 pub const USAGE: &str = "\
 nedry pr list [--state open|closed|all]   the pull requests of a repository
 nedry pr view NUMBER                      one of them, with its comments and reviews
 nedry pr checks NUMBER [--wait]           what the tests say of its last commit
 nedry pr log JOB [--all]                  the end of the log of a job: `checks` gives its number
-It only reads, so nobody is asked. To push and open one: nedry push --pr
+These only read, so nobody is asked. To push and open one: nedry push --pr
+These write, and each one waits for its approval:
+nedry pr comment NUMBER --body TEXT
+nedry pr review NUMBER --body TEXT [--request-changes]
+nedry pr edit NUMBER [--title TEXT] [--body TEXT]
+nedry pr close|reopen NUMBER
+Nedry never approves or merges one: a person does it at GitHub.
 Options:
   -R OWNER/NAME   the repository. Without it, the one of `origin` in this folder
-  --json          everything, as JSON
+  --body-file FILE   the text, from a file (- is the standard input)
+  --reason TEXT   for the person who approves it
+  --json          everything that was read, as JSON
   --wait          wait until no check is pending, up to an hour
   --all           not only the last 200 lines: as much as arrives (the last 256 KB)
-Exit code: 0 good, 1 a check failed, or not all could be read, 8 a check is pending, 122 refused, 123 not available.";
+Exit code: 0 good, 1 a check failed, or not all could be read, 8 a check is pending,
+120 denied, 121 expired, 122 refused, 123 not available.";
 
 const PENDING: i32 = 8;
 /// Between two looks at the checks.
@@ -48,17 +57,21 @@ struct Asked {
     all: bool,
 }
 
+pub fn repo(name: &str) -> Result<Repo, String> {
+    if name.starts_with("github:") { name.parse() } else { format!("github:{name}").parse() }
+}
+
+pub fn number(text: &str) -> Result<u64, String> {
+    text.trim_start_matches('#').parse().map_err(|_| format!("not a number: {text}"))
+}
+
 fn parse(args: &[String]) -> Result<Asked, String> {
     let mut args = args.iter().map(String::as_str);
     let order = args.next().ok_or("list, view, checks or log?")?;
     let (mut repo, mut json, mut wait, mut all, mut state, mut number) = (None, false, false, false, None, None);
     while let Some(arg) = args.next() {
         match arg {
-            "-R" | "--repo" => {
-                let name = args.next().ok_or("-R needs a repository")?;
-                let name = if name.starts_with("github:") { name.to_owned() } else { format!("github:{name}") };
-                repo = Some(name.parse()?);
-            }
+            "-R" | "--repo" => repo = Some(self::repo(args.next().ok_or("-R needs a repository")?)?),
             "--json" => json = true,
             "--wait" if order == "checks" => wait = true,
             "--all" if order == "log" => all = true,
@@ -70,10 +83,7 @@ fn parse(args: &[String]) -> Result<Asked, String> {
                     _ => return Err("--state is open, closed or all".into()),
                 });
             }
-            text if order != "list" && number.is_none() => {
-                let digits = text.trim_start_matches('#');
-                number = Some(digits.parse::<u64>().map_err(|_| format!("not a number: {text}"))?);
-            }
+            text if order != "list" && number.is_none() => number = Some(self::number(text)?),
             other => return Err(format!("not understood: {other}")),
         }
     }
@@ -95,13 +105,16 @@ fn of_address(address: &str) -> Option<Repo> {
     format!("github:{}", path.strip_suffix(".git").unwrap_or(path)).parse().ok()
 }
 
-fn here() -> Result<Repo, String> {
+pub fn here() -> Result<Repo, String> {
     let out = Command::new("git").args(["remote", "get-url", "origin"]).output().map_err(|e| format!("git: {e}"))?;
     of_address(&String::from_utf8_lossy(&out.stdout))
         .ok_or_else(|| "this folder has no repository of GitHub: say it with -R OWNER/NAME".into())
 }
 
 pub fn main(args: &[String]) -> i32 {
+    if args.first().is_some_and(|a| pull_write::ORDERS.contains(&a.as_str())) {
+        return pull_write::main(args);
+    }
     let asked = parse(args).and_then(|a| Ok((a.repo.clone().map_or_else(here, Ok)?, a)));
     let (repo, asked) = match asked {
         Ok(asked) => asked,

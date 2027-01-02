@@ -27,6 +27,7 @@ const KEEPER: Duration = Duration::from_secs(330);
 const REQUESTS: &str = "/api/v1/requests";
 const PUSHES: &str = "/api/v1/pushes";
 const ACCESSES: &str = "/api/v1/accesses";
+const PULLS: &str = "/api/v1/pulls";
 
 /// What a person is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub enum Kind {
     Policy,
     Push,
     Access,
+    Pull,
 }
 
 pub enum Answer {
@@ -149,6 +151,7 @@ impl Hub {
         let path = match kind {
             Kind::Push => PUSHES,
             Kind::Access => ACCESSES,
+            Kind::Pull => PULLS,
             Kind::Run | Kind::Policy => REQUESTS,
         };
         self.publish_at(kind, path.into(), id, bytes, credentials, answer)
@@ -203,7 +206,7 @@ impl Hub {
         }
         match post(&self.client, &self.sending, &w.path, &[(CREDENTIALS_HEADER, &w.credentials)], &w.bytes)? {
             200 => Ok(()),
-            404 if matches!(w.kind, Kind::Push | Kind::Access) => {
+            404 if matches!(w.kind, Kind::Push | Kind::Access | Kind::Pull) => {
                 Err(Error::other("it is older than this host and does not know this kind of request: update it"))
             }
             status => Err(Error::other(format!("the hub answered {status}"))),

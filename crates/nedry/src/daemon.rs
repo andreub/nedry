@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nedry_approval::{AuthorizedRequest, Reject, Site, authorize};
 use nedry_core::{
     Access, Ask, AskRead, AskReport, Assertion, CliEvent, EXIT_DENIED, EXIT_EXPIRED, EXIT_REFUSED, EXIT_UNAVAILABLE, Event,
-    EventKind, HostFacts, MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, Push, REQUEST_SECONDS, Report, Request,
-    Requester, WaitingReport, access_code, b64, build, check, code, policy_code, push_code,
+    EventKind, HostFacts, MAX_MESSAGE_BYTES, PROTOCOL_LONG, PendingRequest, PolicyChange, PullWrite, Push, REQUEST_SECONDS,
+    Report, Request, Requester, WaitingReport, access_code, b64, build, check, code, policy_code, pull_code, push_code,
 };
 use nedry_policy::{Decision, Policy, Wish, can_enter, flags, refused_program};
 
@@ -380,6 +380,9 @@ impl Daemon {
         if let Ok(ask) = serde_json::from_str(&line) {
             return self.access(cli, who, ask);
         }
+        if let Ok(ask) = serde_json::from_str(&line) {
+            return self.pull_request(cli, who, ask);
+        }
         if let Ok(ask) = serde_json::from_str::<AskReport>(&line) {
             cli.send(&CliEvent::Report { report: Box::new(self.report(Some(who), ask.hosts)) });
             return Ok(0);
@@ -504,20 +507,22 @@ impl Daemon {
                 mine |= requester.is_some() && requester.as_ref() == who;
                 WaitingReport { requester: requester.map(|r| r.label()), code, expires_at }
             };
-            let one = match kind {
-                Kind::Policy => {
-                    serde_json::from_slice::<PolicyChange>(&bytes).map(|c| one(None, policy_code(&bytes), c.expires_at))
-                }
-                Kind::Push => {
-                    serde_json::from_slice::<Push>(&bytes).map(|p| one(Some(p.requester), push_code(&bytes), p.expires_at))
-                }
-                Kind::Access => {
-                    serde_json::from_slice::<Access>(&bytes).map(|a| one(Some(a.requester), access_code(&bytes), a.expires_at))
-                }
-                Kind::Run => {
-                    serde_json::from_slice::<Request>(&bytes).map(|r| one(Some(r.requester), code(&bytes), r.expires_at))
-                }
-            };
+            let one =
+                match kind {
+                    Kind::Policy => {
+                        serde_json::from_slice::<PolicyChange>(&bytes).map(|c| one(None, policy_code(&bytes), c.expires_at))
+                    }
+                    Kind::Push => {
+                        serde_json::from_slice::<Push>(&bytes).map(|p| one(Some(p.requester), push_code(&bytes), p.expires_at))
+                    }
+                    Kind::Access => serde_json::from_slice::<Access>(&bytes)
+                        .map(|a| one(Some(a.requester), access_code(&bytes), a.expires_at)),
+                    Kind::Pull => serde_json::from_slice::<PullWrite>(&bytes)
+                        .map(|p| one(Some(p.requester), pull_code(&bytes), p.expires_at)),
+                    Kind::Run => {
+                        serde_json::from_slice::<Request>(&bytes).map(|r| one(Some(r.requester), code(&bytes), r.expires_at))
+                    }
+                };
             report.waiting.extend(one.ok().filter(|_| mine));
         }
         report.waiting.sort_by_key(|w| w.expires_at);

@@ -279,6 +279,21 @@ impl Places {
             ("GET", none) if none.starts_with("/pulls/") && (none.ends_with("/comments") || none.ends_with("/reviews")) => {
                 (200, json!([]))
             }
+            ("POST", to) if (to.starts_with("/issues/") && to.ends_with("/comments")) || to.ends_with("/reviews") => {
+                let number = to.split('/').nth(2).unwrap();
+                if body["event"] == "APPROVE" {
+                    return no(422, "the App must never approve");
+                }
+                (200, json!({ "html_url": format!("https://github.example/pull/{number}#1") }))
+            }
+            ("PATCH", one) if one.starts_with("/pulls/") => {
+                let found = account.pulls.iter_mut().find(|p| p.0 == name && one == format!("/pulls/{}", p.3["number"]));
+                let Some(pull) = found else { return no(404, "Not Found") };
+                for (field, value) in body.as_object().unwrap() {
+                    pull.3[field] = value.clone();
+                }
+                (200, pull.3.clone())
+            }
             ("GET", one) if one.starts_with("/pulls/") => {
                 let found = account.pulls.iter().find(|p| p.0 == name && one == format!("/pulls/{}", p.3["number"]));
                 found.map_or_else(|| no(404, "Not Found"), |p| (200, p.3.clone()))

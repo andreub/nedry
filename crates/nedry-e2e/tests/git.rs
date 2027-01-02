@@ -908,6 +908,103 @@ fn pr(w: &World, args: &str) -> (i32, String) {
     (out.status.code().unwrap(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
 }
 
+/// One that is there, as if somebody had opened it at GitHub.
+fn opened(api: &nedry_testkey::github::Api) {
+    at_github(
+        api,
+        "POST",
+        "/repos/example/web/pulls",
+        &json!({ "title": "Fix the login", "head": "main", "base": "main", "body": "Done" }),
+    );
+}
+fn at_github(api: &nedry_testkey::github::Api, method: &str, path: &str, body: &Value) {
+    let client = nedry_http::Client {
+        tls: nedry_http::client_config(&std::fs::read(&api.ca).unwrap()).unwrap(),
+        name: "localhost".into(),
+        address: format!("localhost:{}", api.port),
+        token: Some("ghs_pretend".into()),
+        says: Some(("User-Agent", "nedry".into())),
+    };
+    let mut open = client.connect(PATIENCE).unwrap();
+    assert!(client.send(&mut open, method, path, body.to_string().as_bytes(), 9999).unwrap().status < 300);
+}
+
+/// Each thing is written once, after its own approval, and only if the pull request is still the one that was shown.
+#[test]
+#[ignore = "needs systemd"]
+fn writing_on_a_pull_request_takes_an_approval() {
+    for apart in [false, true] {
+        let (w, _server, api) = pushing_at(apart);
+        opened(&api);
+        let ask = |args: &[&str]| {
+            let mut command = Command::new(binary("nedry"));
+            command.arg("pr").args(args).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT));
+            command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null());
+            Asked::wait(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+        };
+        let sign = |id: &str| w.key.prove(nedry_core::PULL_CONTEXT, &w.look(id).1, ORIGIN, NAME).assertion;
+        let wrote = || {
+            let mut seen = api.seen.lock().unwrap();
+            let all: Vec<_> =
+                seen.drain(..).filter(|(what, _)| !what.starts_with("GET ") && !what.ends_with("/access_tokens")).collect();
+            all
+        };
+        wrote();
+
+        // What the approver sees comes from GitHub.
+        let asked = ask(&["comment", "1", "--body", "Done in the last commit", "--reason", "To answer"]);
+        let seen: Value = serde_json::from_slice(&w.look(&asked.id).1).unwrap();
+        assert_eq!((&seen["now"]["title"], &seen["now"]["author"]), (&json!("Fix the login"), &json!("nedry-x[bot]")));
+        assert!(wrote().is_empty());
+        let answer = sign(&asked.id);
+        assert_eq!(w.answer(&asked.id, &answer), 200);
+        let end = asked.end();
+        assert!(end.code == 0 && end.stdout == "https://github.example/pull/1#1\n", "{} {}", end.stdout, end.stderr);
+        let said = json!({ "body": "Done in the last commit" });
+        assert_eq!(wrote(), [("POST /repos/example/web/issues/1/comments".to_owned(), said)]);
+
+        // The signature of a push is good for nothing else.
+        let asked = ask(&["comment", "1", "--body", "With the key of a push"]);
+        assert_eq!(w.answer(&asked.id, &signed(&w, &asked.id)), 200);
+        assert_eq!(asked.end().code, 123);
+        let asked = ask(&["close", "1"]);
+        w.deny(&asked.id);
+        assert_eq!(asked.end().code, 120);
+        assert!(wrote().is_empty());
+
+        // Somebody changes it meanwhile.
+        let asked = ask(&["edit", "1", "--body", "All new"]);
+        assert_eq!(serde_json::from_slice::<Value>(&w.look(&asked.id).1).unwrap()["now"]["body"], "Done");
+        at_github(&api, "PATCH", "/repos/example/web/pulls/1", &json!({ "body": "Done, and more" }));
+        wrote();
+        assert_eq!(w.answer(&asked.id, &sign(&asked.id)), 200);
+        let end = asked.end();
+        assert!(end.code == 1 && end.stderr.contains("another title or text"), "{}", end.stderr);
+        assert!(wrote().is_empty());
+
+        for (args, state) in [(["close", "1"], "closed"), (["reopen", "1"], "open")] {
+            let asked = ask(&args);
+            assert_eq!(w.answer(&asked.id, &sign(&asked.id)), 200);
+            assert_eq!(asked.end().code, 0);
+            assert!(pr(&w, "view 1").1.contains(state));
+        }
+        let log = w.log("host-a");
+        assert!(log.contains(r#""audit":"pull request done""#) && !log.contains("Done in the last commit"), "{log}");
+
+        // Nobody is asked for these.
+        for (args, why) in [
+            ("reopen 1", "it is open already"),
+            ("comment 9 --body x", "pull request 9 is not there"),
+            ("close 1 -R example/secret", "needs a git-push rule"),
+            ("review 1 --body x --approve", "a person does it at GitHub"),
+            ("merge 1", "not understood"),
+        ] {
+            let (code, said) = pr(&w, args);
+            assert!(code != 0 && said.contains(why) && !said.contains("/r/"), "{args}: {said}");
+        }
+    }
+}
+
 /// The list, one with its comments, the checks and a log, without asking anybody, and only what the policy lets read.
 #[test]
 #[ignore = "needs systemd"]
@@ -915,18 +1012,7 @@ fn pull_requests_are_read_without_asking() {
     for apart in [false, true] {
         let (w, _server, api) = pushing_at(apart);
         assert_eq!(pr(&w, "list"), (0, "No pull requests.\n".into()));
-        // One that is there, as if somebody had opened it at GitHub.
-        let tls = nedry_http::client_config(&std::fs::read(&api.ca).unwrap()).unwrap();
-        let client = nedry_http::Client {
-            tls,
-            name: "localhost".into(),
-            address: format!("localhost:{}", api.port),
-            token: Some("ghs_pretend".into()),
-            says: Some(("User-Agent", "nedry".into())),
-        };
-        let body = json!({ "title": "Fix the login", "head": "main", "base": "main", "body": "Done" }).to_string();
-        let mut open = client.connect(PATIENCE).unwrap();
-        assert_eq!(client.send(&mut open, "POST", "/repos/example/web/pulls", body.as_bytes(), 9999).unwrap().status, 201);
+        opened(&api);
         let long: String = (0..60_000).map(|i| format!("line {i}\n")).collect();
         std::fs::write(w.dir.join("api/log"), format!("{long}the test failed\n")).unwrap();
         api.seen.lock().unwrap().clear();

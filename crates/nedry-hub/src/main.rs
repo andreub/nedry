@@ -31,7 +31,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use nedry_core::{Access, Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, Push, Request, b64};
+use nedry_core::{Access, Assertion, CREDENTIALS_HEADER, HubMessage, MAX_MESSAGE_BYTES, PullWrite, Push, Request, b64};
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -315,6 +315,21 @@ async fn publish_access(State(hub): Shared, ConnectInfo(peer): From, headers: He
     hub.keep(access.id, entry)
 }
 
+/// The same for something written on a pull request.
+async fn publish_pull(State(hub): Shared, ConnectInfo(peer): From, headers: HeaderMap, bytes: Bytes) -> StatusCode {
+    let host = match hub.host(&headers, peer).await {
+        Ok((host, _)) => host,
+        Err(status) => return status,
+    };
+    let Ok(pull) = serde_json::from_slice::<PullWrite>(&bytes) else { return StatusCode::BAD_REQUEST };
+    if pull.host != host {
+        return StatusCode::FORBIDDEN;
+    }
+    let summary = list::Summary::of_pull(&pull, &bytes);
+    let entry = Entry::new(host, bytes, pull.expires_at, credentials(&headers), summary);
+    hub.keep(pull.id, entry)
+}
+
 /// Keeps an entry. A host only publishes again what it still has pending, so that makes it pending again.
 impl Hub {
     fn keep(self: &Arc<Self>, id: String, entry: Entry) -> StatusCode {
@@ -427,6 +442,8 @@ struct View {
     /// It is a push.
     push: bool,
     access: bool,
+    /// It is something for a pull request.
+    pull: bool,
     host_version: Option<String>,
 }
 
@@ -447,6 +464,7 @@ impl Hub {
             policy: entry.summary.policy,
             push: entry.summary.push.is_some(),
             access: entry.summary.access.is_some(),
+            pull: entry.summary.pull.is_some(),
             host_version: entry.summary.host_version.clone(),
         })
     }
@@ -533,6 +551,7 @@ fn github_routes() -> Router<Arc<Hub>> {
         .route("/api/v1/keeper/see", post(github::see))
         .route("/api/v1/pushes", post(publish_push))
         .route("/api/v1/accesses", post(publish_access))
+        .route("/api/v1/pulls", post(publish_pull))
         .route("/github", get(github::page))
         .route("/api/v1/github/app", post(github::make))
 }

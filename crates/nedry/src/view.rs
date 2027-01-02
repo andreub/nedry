@@ -8,7 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use nedry_core::{
-    Access, PendingAccess, PendingPolicy, PendingPush, PendingRequest, PolicyChange, Push, Request, Requester, unb64,
+    Access, PendingAccess, PendingPolicy, PendingPull, PendingPush, PendingRequest, PolicyChange, PullAct, PullWrite, Push,
+    Request, Requester, unb64,
 };
 use nedry_policy::{Change, What};
 
@@ -84,6 +85,10 @@ impl View {
 
     pub fn show_access(&self, pending: &PendingAccess, code: &str) -> Shown {
         self.put(&pending.access().id, || access_page(pending.access(), code))
+    }
+
+    pub fn show_pull(&self, pending: &PendingPull, code: &str) -> Shown {
+        self.put(&pending.write().id, || pull_page(pending.write(), code))
     }
 
     fn put(&self, id: &str, page: impl FnOnce() -> String) -> Shown {
@@ -188,6 +193,50 @@ fn access_page(a: &Access, code: &str) -> String {
     );
     row(&mut html, "Reason / Motivo", &text(&a.reason, ""));
     row(&mut html, "Expires / Caduca", &utc(a.expires_at));
+    html.push_str("</dl>\n</body>\n</html>\n");
+    html
+}
+
+/// The page of something written on a pull request. What is there now came through the keeper.
+fn pull_page(p: &PullWrite, code: &str) -> String {
+    let mut html = start(&p.host);
+    row(&mut html, "Host / Host", &text(&p.host, ""));
+    row(&mut html, "Code / Código", &text(code, ""));
+    row(&mut html, "Requester / Solicitante", &who(&p.requester));
+    let what = match &p.act {
+        PullAct::Comment { .. } => "a comment / un comentario",
+        PullAct::Review { changes: false, .. } => "a review, without approving / una revisión, sin aprobar",
+        PullAct::Review { changes: true, .. } => "a review that asks for changes / una revisión que pide cambios",
+        PullAct::Edit { .. } => "change its title or text / cambiar su título o texto",
+        PullAct::Close => "close it / cerrarlo",
+        PullAct::Reopen => "open it again / reabrirlo",
+    };
+    row(&mut html, "Asks for / Pide", &format!("<b>{what}</b>"));
+    row(&mut html, "Pull request / Pull request", &format!("{} <b>#{}</b>", text(&p.repo.to_string(), ""), p.number));
+    let state = if p.now.open { "open / abierto" } else { "closed / cerrado" };
+    row(
+        &mut html,
+        "Title, author / Título, autor",
+        &format!("{}<br>{} ({state})", text(&p.now.title, ""), text(&p.now.author, "")),
+    );
+    let pre = |t: &str| format!("<pre>{}</pre>", text(t, "\n\t"));
+    match &p.act {
+        PullAct::Comment { body } | PullAct::Review { body, .. } => row(&mut html, "Text / Texto", &pre(body)),
+        PullAct::Edit { title, body } => {
+            if let Some(title) = title {
+                row(&mut html, "New title / Título nuevo", &text(title, ""));
+            }
+            if let Some(body) = body {
+                row(&mut html, "New text / Texto nuevo", &pre(body));
+                row(&mut html, "Text before / Texto anterior", &pre(p.now.body.as_deref().unwrap_or_default()));
+            }
+        }
+        PullAct::Close | PullAct::Reopen => {}
+    }
+    row(&mut html, "Last commit / Último commit", &format!("<code>{}</code>", p.now.commit.as_str()));
+    row(&mut html, "Reason / Motivo", &text(&p.reason, ""));
+    row(&mut html, "Rule / Regla", &text(&p.rule, ""));
+    row(&mut html, "Expires / Caduca", &utc(p.expires_at));
     html.push_str("</dl>\n</body>\n</html>\n");
     html
 }

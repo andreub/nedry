@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use nedry_core::{Access, PolicyChange, Push, Request, access_code, code, policy_code, push_code};
+use nedry_core::{Access, PolicyChange, PullAct, PullWrite, Push, Request, access_code, code, policy_code, pull_code, push_code};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
@@ -41,6 +41,9 @@ pub struct Summary {
     /// It is access to a repository: which one.
     #[serde(default)]
     pub access: Option<String>,
+    /// It is something for a pull request: the repository, the number and what.
+    #[serde(default)]
+    pub pull: Option<(String, u64, String)>,
     /// What the thing that it updates had when it was asked: the hub, or that host.
     pub host_version: Option<String>,
 }
@@ -80,6 +83,7 @@ impl Summary {
             policy: false,
             push: None,
             access: None,
+            pull: None,
             host_version: None,
         }
     }
@@ -98,6 +102,7 @@ impl Summary {
             policy: true,
             push: None,
             access: None,
+            pull: None,
             host_version: None,
         }
     }
@@ -116,12 +121,40 @@ impl Summary {
             policy: false,
             push: Some((cut(&push.repo.to_string()), cut(push.branch.as_str()), push.new.is_none())),
             access: None,
+            pull: None,
             host_version: None,
         }
     }
 }
 
 impl Summary {
+    pub fn of_pull(pull: &PullWrite, bytes: &[u8]) -> Self {
+        let what = match &pull.act {
+            PullAct::Comment { .. } => "comment",
+            PullAct::Review { changes: false, .. } => "review",
+            PullAct::Review { changes: true, .. } => "changes",
+            PullAct::Edit { .. } => "edit",
+            PullAct::Close => "close",
+            PullAct::Reopen => "reopen",
+        };
+        Summary {
+            host: pull.host.clone(),
+            requester: pull.requester.label(),
+            run_as: String::new(),
+            code: pull_code(bytes),
+            command: Vec::new(),
+            more_steps: 0,
+            reason: cut(&pull.reason),
+            expires_at: pull.expires_at,
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            policy: false,
+            push: None,
+            access: None,
+            pull: Some((cut(&pull.repo.to_string()), pull.number, what.into())),
+            host_version: None,
+        }
+    }
+
     pub fn of_access(access: &Access, bytes: &[u8]) -> Self {
         Summary {
             host: access.host.clone(),
@@ -136,6 +169,7 @@ impl Summary {
             policy: false,
             push: None,
             access: Some(cut(&access.repo.to_string())),
+            pull: None,
             host_version: None,
         }
     }

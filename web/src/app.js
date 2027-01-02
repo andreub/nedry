@@ -8,6 +8,7 @@ import { githubPage } from './github.js';
 import { homePage, strangerPage } from './home.js';
 import { pairPage, passkeyPage } from './passkey.js';
 import { pageFoot, policyPage, policyRequestPage } from './policy.js';
+import { pullRequestPage } from './pull.js';
 import { pushRequestPage } from './push.js';
 import { settingsPage } from './settings.js';
 
@@ -72,4 +73,5 @@ else if (!data.request) app.replaceChildren(bar(title(T.gone)));
 else if (data.access) accessRequestPage(app, data);
 else if (data.policy) policyRequestPage(app, data);
 else if (data.push) pushRequestPage(app, data);
+else if (data.pull) pullRequestPage(app, data);
 else approvalPage();
