@@ -19,8 +19,9 @@ const MAX_TEXT: usize = 20_000;
 /// How much of the end of a log is read.
 const LOG: u64 = 256 * 1024;
 
-/// The hub waits five minutes for an answer. This is less, also with a last call that is slow: nobody reads for a hub that left.
-const ENOUGH: Duration = Duration::from_secs(150);
+/// The hub waits five minutes for an answer. This is less, also with a last one that takes all of its time, which for a log is
+/// three calls: nobody reads for a hub that left.
+const ENOUGH: Duration = Duration::from_secs(120);
 
 /// Makes no more calls after a moment.
 struct Until<'a, A> {

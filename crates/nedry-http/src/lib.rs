@@ -3,7 +3,7 @@
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
@@ -85,7 +85,40 @@ pub fn parse_url(url: &str) -> std::result::Result<(String, String, String), &'s
 }
 
 pub struct Connection {
-    io: BufReader<StreamOwned<ClientConnection, TcpStream>>,
+    io: BufReader<StreamOwned<ClientConnection, Timed>>,
+}
+
+/// The timeout of a socket is for each read, so an answer that comes a byte at a time never ends. With `end`, it does.
+struct Timed {
+    tcp: TcpStream,
+    /// Of each read.
+    silence: Duration,
+    end: Option<Instant>,
+}
+
+impl Timed {
+    fn left(&self) -> Result<Option<Duration>> {
+        let Some(end) = self.end else { return Ok(None) };
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(Error::new(ErrorKind::TimedOut, "it takes too long")) } else { Ok(Some(left)) }
+    }
+}
+impl Read for Timed {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        if let Some(left) = self.left()? {
+            self.tcp.set_read_timeout(Some(left.min(self.silence)))?;
+        }
+        self.tcp.read(to)
+    }
+}
+impl Write for Timed {
+    fn write(&mut self, from: &[u8]) -> Result<usize> {
+        self.left()?;
+        self.tcp.write(from)
+    }
+    fn flush(&mut self) -> Result<()> {
+        self.tcp.flush()
+    }
 }
 
 /// The start of an answer.
@@ -130,6 +163,7 @@ impl Client {
         tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
         let name = ServerName::try_from(self.name.clone()).map_err(bad)?;
         let tls = ClientConnection::new(self.tls.clone(), name).map_err(bad)?;
+        let tcp = Timed { tcp, silence: read_timeout, end: None };
         Ok(Connection { io: BufReader::new(StreamOwned::new(tls, tcp)) })
     }
 
@@ -245,6 +279,11 @@ impl Client {
 }
 
 impl Connection {
+    /// Nothing is read or sent after this moment.
+    pub fn ends(&mut self, at: Instant) {
+        self.io.get_mut().sock.end = Some(at);
+    }
+
     /// Next line, without its end. Fails on a closed connection, a silence longer than the timeout, or a long line.
     pub fn read_line(&mut self) -> Result<String> {
         read_line(&mut self.io, MAX_LINE)
