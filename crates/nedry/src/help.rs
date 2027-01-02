@@ -1,6 +1,6 @@
 //! `nedry help`, and the help of each command.
 
-use crate::{access, admin, approver, cli, git, git_push, host_key, install, keys, notifier, skill, status};
+use crate::{access, admin, approver, cli, git, git_push, host_key, install, keys, notifier, pulls, skill, status};
 
 /// Title of each group, and its commands with what they do.
 const GROUPS: [(&str, &[(&str, &str)]); 4] = [
@@ -9,6 +9,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 4] = [
         &[
             ("run", "Run a command as root, or as another user, once it is approved"),
             ("push", "Push a branch to GitHub, once it is approved"),
+            ("pr", "Read pull requests, their comments, checks and logs"),
             ("access", "Get a GitHub repository, once it is approved"),
             ("whoami", "Show what this user may do here"),
             ("status", "Show if Nedry works here, and what is waiting"),
@@ -57,6 +58,7 @@ fn of(command: &str) -> Option<&'static str> {
         "skill" => skill::USAGE,
         "git" => git::USAGE,
         "push" => git_push::USAGE,
+        "pr" => pulls::USAGE,
         "access" => access::USAGE,
         "install" | "verify" | "uninstall" => install::USAGE,
         "approver" => approver::USAGE,

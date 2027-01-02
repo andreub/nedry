@@ -899,3 +899,74 @@ fn access_to_a_repository_takes_one_approval() {
     // The same answer again is for nobody.
     assert_ne!(w.answer(&id, &answer), 200);
 }
+
+/// As `bot` in its copy of the repository.
+fn pr(w: &World, args: &str) -> (i32, String) {
+    let mut command = Command::new(binary("nedry"));
+    command.arg("pr").args(args.split(' ')).env("NEDRY_SOCKET", w.socket("host-a", "bot")).env("HOME", w.home(BOT));
+    let out = command.current_dir(w.home(BOT).join("web")).uid(BOT).gid(BOT).stdin(Stdio::null()).output().unwrap();
+    (out.status.code().unwrap(), String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned())
+}
+
+/// The list, one with its comments, the checks and a log, without asking anybody, and only what the policy lets read.
+#[test]
+#[ignore = "needs systemd"]
+fn pull_requests_are_read_without_asking() {
+    for apart in [false, true] {
+        let (w, _server, api) = pushing_at(apart);
+        assert_eq!(pr(&w, "list"), (0, "No pull requests.\n".into()));
+        // One that is there, as if somebody had opened it at GitHub.
+        let tls = nedry_http::client_config(&std::fs::read(&api.ca).unwrap()).unwrap();
+        let client = nedry_http::Client {
+            tls,
+            name: "localhost".into(),
+            address: format!("localhost:{}", api.port),
+            token: Some("ghs_pretend".into()),
+            says: Some(("User-Agent", "nedry".into())),
+        };
+        let body = json!({ "title": "Fix the login", "head": "main", "base": "main", "body": "Done" }).to_string();
+        let mut open = client.connect(PATIENCE).unwrap();
+        assert_eq!(client.send(&mut open, "POST", "/repos/example/web/pulls", body.as_bytes(), 9999).unwrap().status, 201);
+        let long: String = (0..60_000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(w.dir.join("api/log"), format!("{long}the test failed\n")).unwrap();
+        api.seen.lock().unwrap().clear();
+
+        let (code, said) = pr(&w, "list");
+        assert!(code == 0 && said.contains("#1\topen\tFix the login"), "{said}");
+        let (code, said) = pr(&w, "view 1");
+        assert!(code == 0 && said.contains("comment by admin (OWNER)") && said.contains("Please add a test"), "{said}");
+        let (code, said) = pr(&w, "checks 1");
+        assert!(code == 1 && said.contains("fail\ttests\tfailure\tjob 3"), "{said}");
+        let (code, said) = pr(&w, "log 3");
+        assert!(code == 0 && said.contains("(Only the end.)") && said.ends_with("the test failed\n"), "{said}");
+        assert!(!said.contains("line 59000\n") && pr(&w, "log 3 --all").1.contains("line 59000\n"));
+        // Nothing was written, and every token could only read.
+        for (what, body) in api.seen.lock().unwrap().iter().filter(|(what, _)| !what.starts_with("GET ")) {
+            assert!(what.ends_with("/access_tokens"), "{what}");
+            assert!(body["permissions"].as_object().unwrap().values().all(|v| v == "read"), "{body}");
+        }
+        let log = w.log("host-a");
+        assert!(log.contains(r#""audit":"see""#) && !log.contains("Please add a test"), "{log}");
+
+        // What is not there, or not allowed.
+        let (code, said) = pr(&w, "view 9");
+        assert!(code == 1 && said.contains("pull request 9 is not there"), "{said}");
+        let (code, said) = pr(&w, "list -R example/secret");
+        assert!(code == 122 && said.contains("the policy does not let bot read"), "{said}");
+        std::fs::write(w.dir.join("api/lacks"), "checks\n").unwrap();
+        let (code, said) = pr(&w, "checks 1");
+        assert!(code == 1 && said.contains("Its owner gives it these permissions"), "{said}");
+
+        // A hub that invents a question, or a host without a token.
+        let call = |token, body: &Value| w.call(token, "POST", "/api/v1/keeper/see", body.to_string().as_bytes());
+        let invented = json!({ "bytes": nedry_core::b64(&serde_json::to_vec(&json!({ "v": 1, "host": "host-a", "requester": "bot",
+            "repo": "github:example/web", "what": { "pull": 1 }, "created_at": 0 })).unwrap()), "host": { "es256": "", "mldsa65": "" } });
+        let (status, said) = call(Some(w.token("host-a")), &invented);
+        assert!(status == 422 && String::from_utf8_lossy(&said).contains("did not sign"), "{status}");
+        assert_eq!(call(None, &invented).0, 401);
+        let lock =
+            |order: &str| Command::new(binary("nedry")).args([order, "--config"]).arg(w.dir.join("host-a")).status().unwrap();
+        assert!(lock("lock").success());
+        assert_eq!(pr(&w, "list").0, 122);
+    }
+}

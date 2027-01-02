@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use nedry_core::{MAX_MESSAGE_BYTES, MAX_PACK, Order};
+use nedry_core::{MAX_MESSAGE_BYTES, MAX_PACK, Order, SealedQuestion};
 use serde::{Deserialize, Serialize};
 
 use crate::api::Api;
@@ -21,7 +21,8 @@ type Result<T> = std::result::Result<T, String>;
 
 /// An order has the signed bytes in base64, and two signatures.
 const MAX_ASK: usize = MAX_MESSAGE_BYTES * 2;
-const AT_ONCE: usize = 4;
+/// Two orders, two questions, and how it is.
+const AT_ONCE: usize = 6;
 /// Longer than what the keeper gives to GitHub for everything.
 const PATIENCE: Duration = Duration::from_secs(300);
 
@@ -56,6 +57,10 @@ pub enum Ask {
     Order {
         order: Order,
         pack: Option<u64>,
+    },
+    /// A question about pull requests. Its answer is JSON.
+    See {
+        question: SealedQuestion,
     },
     /// The code that GitHub gives for a new App.
     App {
@@ -94,6 +99,7 @@ impl Service {
     pub fn answer(&self, ask: Ask, pack: Option<File>) -> Answer {
         let done = match ask {
             Ask::Order { order, .. } => self.keeper.take(&order, pack),
+            Ask::See { question } => self.keeper.see(&question),
             Ask::App { code } => self.keeper.api.make(&code),
             Ask::Name => self.keeper.api.name(),
             Ask::State => match trust::load(&self.data) {

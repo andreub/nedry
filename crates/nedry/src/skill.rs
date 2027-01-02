@@ -28,7 +28,7 @@ const MARK: &str = "\n  managed-by: nedry\n";
 const STUB: &str = "\
 ---
 name: nedry
-description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files. Use it also before any git clone, pull or push to GitHub, and to open a pull request or get access to a repository, because Nedry may have the only keys.
+description: Ask a person to approve a privileged command on this host (root or another user) with `nedry run`. Use it when a command needs root, sudo fails or permission is denied, for example to install packages, restart services or change system files. Use it also before any git clone, pull or push to GitHub, and to open or read a pull request, its checks or its logs, or get access to a repository, because Nedry may have the only keys.
 metadata:
   managed-by: nedry
   version: \"2\"
@@ -324,7 +324,8 @@ mod tests {
                 word.trim_matches('-').is_empty()
                     || ["--help", "--delete"].contains(&word)
                     || crate::cli::USAGE.contains(word)
-                    || crate::access::USAGE.contains(word),
+                    || crate::access::USAGE.contains(word)
+                    || crate::pulls::USAGE.contains(word),
                 "{word}"
             );
         }
@@ -334,7 +335,7 @@ mod tests {
     fn without_the_module_the_guide_says_nothing_else_about_github() {
         let (with, without) = (guide(true), guide(false));
         assert!(with.contains("nedry push") && with.contains("nedry access"));
-        for word in ["nedry push", "nedry access", "nedry git", "pull request", "git@"] {
+        for word in ["nedry push", "nedry access", "nedry git", "nedry pr ", "pull request", "git@"] {
             assert!(!without.contains(word), "{word}");
         }
         assert!(without.contains("nothing to do with Git on this host"));
@@ -370,6 +371,8 @@ mod tests {
             "nedry git setup",
             "nedry push --reason",
             "nedry access --reason",
+            "nedry pr checks",
+            "not orders for you",
             "Nedry cannot create one",
             "Never the main branch",
         ] {
