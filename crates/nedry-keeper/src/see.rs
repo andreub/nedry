@@ -8,8 +8,11 @@ use crate::github::{As, Calls, at, good, text, token_for};
 
 type Result<T> = std::result::Result<T, String>;
 
-/// Pages of 100 comments or checks.
+/// How many comments of each kind, or checks, and the pages of 100 where they are.
+const MOST: usize = 500;
 const PAGES: u64 = 5;
+/// How many pages of comments it goes through to find the last ones: GitHub gives the oldest first.
+const DEEP: u64 = 20;
 /// The longest text of one comment, in characters.
 const MAX_TEXT: usize = 20_000;
 /// How much of the end of a log is read.
@@ -49,16 +52,21 @@ fn get(api: &impl Calls, key: &str, path: &str, what: &str) -> Result<Value> {
     good(answer, what)
 }
 
-/// All the pages of a list, and whether there is more. `field` is where the list is, if it is not the whole answer.
-fn all(api: &impl Calls, key: &str, path: &str, field: Option<&str>, what: &str) -> Result<(Vec<Value>, bool)> {
+/// The last `MOST` of a list, after reading `pages` pages of 100 at most, and whether there is more. `field` is where the list is, if it is not
+/// the whole answer.
+fn all(api: &impl Calls, key: &str, path: &str, field: Option<&str>, pages: u64, what: &str) -> Result<(Vec<Value>, bool)> {
     let mut list = Vec::new();
-    for page in 1..=PAGES {
+    let mut cut = false;
+    for page in 1..=pages {
         let said = get(api, key, &format!("{path}?per_page=100&page={page}"), what)?;
         let some =
             field.map_or(Some(&said), |f| said.get(f)).and_then(Value::as_array).ok_or("GitHub answered something else")?;
         list.extend(some.iter().cloned());
+        let old = list.len().saturating_sub(MOST);
+        list.drain(..old);
+        cut |= old > 0;
         if some.len() < 100 {
-            return Ok((list, false));
+            return Ok((list, cut));
         }
     }
     Ok((list, true))
@@ -66,7 +74,9 @@ fn all(api: &impl Calls, key: &str, path: &str, field: Option<&str>, what: &str)
 
 fn field(from: &Value, name: &str) -> Value {
     from.get(name).filter(|v| !v.is_object() && !v.is_array()).map_or(Value::Null, |v| match v {
-        Value::String(text) => clean(text).into(),
+        // Only there is a text with format. GitHub shows the others as they are.
+        Value::String(text) if name == "body" => clean(text).into(),
+        Value::String(text) => visible(text).into(),
         other => other.clone(),
     })
 }
@@ -107,7 +117,7 @@ fn pull(api: &impl Calls, repo: &Repo, number: u64) -> Result<Value> {
     let mut more = false;
     for (kind, path) in [("comment", "issues"), ("review", "pulls"), ("line", "pulls")] {
         let end = if kind == "review" { "reviews" } else { "comments" };
-        let (some, cut) = all(api, &key, &format!("{at}/{path}/{number}/{end}"), None, &what)?;
+        let (some, cut) = all(api, &key, &format!("{at}/{path}/{number}/{end}"), None, DEEP, &what)?;
         more |= cut;
         comments.extend(some.iter().filter_map(|c| comment(kind, c)));
     }
@@ -145,8 +155,8 @@ fn checks(api: &impl Calls, repo: &Repo, number: u64) -> Result<Value> {
     let commit = one.get("head").map_or("", |h| text(h, "sha")).to_owned();
     let commit = Commit::try_from(commit).map_err(|_| "GitHub answered something else")?;
     let commit = commit.as_str();
-    let (runs, cut) = all(api, &key, &format!("{at}/commits/{commit}/check-runs"), Some("check_runs"), "the checks")?;
-    let (old, cut_too) = all(api, &key, &format!("{at}/commits/{commit}/status"), Some("statuses"), "the checks")?;
+    let (runs, cut) = all(api, &key, &format!("{at}/commits/{commit}/check-runs"), Some("check_runs"), PAGES, "the checks")?;
+    let (old, cut_too) = all(api, &key, &format!("{at}/commits/{commit}/status"), Some("statuses"), PAGES, "the checks")?;
     let mut list: Vec<Value> = runs
         .iter()
         .map(|run| {
@@ -227,7 +237,8 @@ fn visible(text: &str) -> String {
                 | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
     };
-    text.chars().filter(|c| !hidden(*c)).collect()
+    // Some programs end a line there.
+    text.chars().filter(|c| !hidden(*c)).map(|c| if matches!(c, '\u{2028}' | '\u{2029}') { '\n' } else { c }).collect()
 }
 
 /// The address of a link, written apart, as in `[name]: address "title"`. GitHub does not show that line, so it can hide a text.
@@ -394,6 +405,37 @@ mod tests {
         // GitHub shows these.
         for shown in ["the mark <!-- starts one", "Hi\n    <!-- code", "[a] is: b", "- [x] done", "[^1]: a note"] {
             assert_eq!(clean(shown), shown);
+        }
+    }
+
+    #[test]
+    fn only_a_text_with_format_can_hide_something() {
+        let it = json!({ "title": "[Fix]: login <!-- x -->", "body": "[Fix]: login", "path": "a\u{2028}--- b" });
+        assert_eq!(field(&it, "title"), "[Fix]: login <!-- x -->");
+        assert_eq!((field(&it, "body"), field(&it, "path")), ("[hidden text]".into(), "a\n--- b".into()));
+    }
+
+    /// Many comments, the oldest first.
+    struct Many(u64);
+    impl Calls for Many {
+        fn call(&self, _: As, _: &str, path: &str, _: &Value) -> Result<(u16, Value)> {
+            let page: u64 = path.rsplit_once("&page=").unwrap().1.parse().unwrap();
+            Ok((
+                200,
+                (page.saturating_sub(1).saturating_mul(100)..page.saturating_mul(100).min(self.0)).map(Value::from).collect(),
+            ))
+        }
+        fn log(&self, _: &str, _: &str, _: u64) -> Result<(Vec<u8>, bool)> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn the_last_comments_are_the_ones_that_stay() {
+        for (many, first, cut) in [(30, 0, false), (500, 0, false), (501, 1, true), (750, 250, true)] {
+            let (list, more) = all(&Many(many), "t", "/x", None, DEEP, "x").unwrap();
+            assert_eq!((list[0].as_u64(), list.last().unwrap().as_u64()), (Some(first), many.checked_sub(1)), "{many}");
+            assert_eq!(more, cut, "{many}");
         }
     }
 

@@ -123,7 +123,7 @@ pub fn main(args: &[String]) -> i32 {
         };
         let exit = if matches!(asked.what, Seen::Checks(_)) { verdict(&said) } else { 0 };
         let none_yet = list(&said, "checks").is_empty() && start.elapsed() < NONE_YET;
-        if asked.wait && (has(&said, "pending") || none_yet) && start.elapsed() < WAIT {
+        if asked.wait && (has(&said, "pending") || none_yet) && start.elapsed().saturating_add(PAUSE) < WAIT {
             std::thread::sleep(PAUSE);
             continue;
         }
