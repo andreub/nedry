@@ -1,8 +1,9 @@
-# Publishes the images of a version: git tag v0.1.0 && git push origin v0.1.0
+# Publishes the images of a version. `next-release` makes the tag and starts this on it; pushing a tag by hand also works.
 name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
   packages: write
@@ -21,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
       - name: The tag is the version in Cargo.toml
-        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+        run: test "$GITHUB_REF" = "refs/tags/v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
       - name: The changelog says what is new, with its date
         run: ./changelog.sh "${GITHUB_REF_NAME#v}" > /dev/null
       - name: Tests

@@ -1,0 +1,62 @@
+# After each merge: if it was the one of a new version, makes its tag and publishes it. If not, prepares the next version in the
+# branch `next-release`, for a person to open its pull request: workflows may not create or approve them in this repository.
+name: next-release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: next-release
+  # Each merge has its turn: skipping the one of a version would put its tag on a later commit.
+  queue: max
+jobs:
+  next:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # To start `release` and `test`: what this token pushes does not start them.
+      actions: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Who writes
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+      - name: Publish, if this is a new version
+        id: publish
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if git rev-parse -q --verify "refs/tags/v$v" > /dev/null; then echo "$v has its tag"; exit; fi
+          if ! ./changelog.sh "$v" > /dev/null; then echo "$v is not ready"; exit; fi
+          git tag -a "v$v" -m "Nedry $v"
+          git push origin "refs/tags/v$v"
+          gh workflow run release.yml --ref "v$v"
+          echo "done=1" >> "$GITHUB_OUTPUT"
+      - name: Prepare the next version
+        if: steps.publish.outputs.done != '1'
+        run: |
+          v=$(./release.sh next)
+          if [ -z "$v" ]; then echo "Nothing to publish yet" >> "$GITHUB_STEP_SUMMARY"; exit; fi
+          title="chore(release): $v"
+          ./release.sh prepare "$v"
+          git switch -c next-release
+          git commit -qam "$title"
+          git push --force origin next-release
+          gh workflow run test.yml --ref next-release
+          number=$(gh pr list --head next-release --base main --state open --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+          if [ -n "$number" ]; then
+            # The title says the version, which may have changed.
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -f "title=$title" > /dev/null
+            echo "$v is ready in #$number" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$v is ready. To publish it, [open its pull request]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...next-release?expand=1) and merge it." >> "$GITHUB_STEP_SUMMARY"
+          fi
