@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use nedry_approval::{AuthorizedPush, Site, authorize_push};
 use nedry_core::{
-    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, Look, MAX_PACK, MAX_REASON_CHARS, OrderKind, PendingPush,
-    PushFacts, Requester, push_code, sha256_of,
+    AskPush, CliEvent, EXIT_REFUSED, EXIT_UNAVAILABLE, EventKind, Look, MAX_PACK, MAX_REASON_CHARS, OrderKind, PROTOCOL_TITLE,
+    PendingPush, Push, PushFacts, Requester, push_code, sha256_of,
 };
 
 use crate::config::{self, Runner};
@@ -48,7 +48,7 @@ impl Daemon {
     pub fn push(&self, from: &mut BufReader<&UnixStream>, cli: &Arc<Out>, who: &Requester, ask: AskPush) -> Result<i32, Stop> {
         let refuse = |why: String| (EXIT_REFUSED, why);
         let missing = |why: String| (EXIT_UNAVAILABLE, why);
-        let AskPush { git_push: repo, branch, old, new, pack_bytes, reason, pull_request } = ask;
+        let AskPush { git_push: repo, branch, old, new, pack_bytes, reason, pull_request, title } = ask;
         if branch.tag().is_some() && (old.is_some() || new.is_none()) {
             return Err(refuse("a tag cannot be moved or deleted through Nedry".into()));
         }
@@ -58,6 +58,7 @@ impl Daemon {
         if pull_request && (branch.tag().is_some() || new.is_none()) {
             return Err(refuse("a pull request is for a branch that is pushed".into()));
         }
+        Push::check_title(pull_request, title.as_deref()).map_err(refuse)?;
         let github = self.config.github().map_err(missing)?;
         // The keeper refuses it too, but nobody should be asked for that.
         if ["main", "master"].iter().any(|name| branch.as_str().eq_ignore_ascii_case(name)) {
@@ -79,6 +80,10 @@ impl Daemon {
             return Err(missing(format!("there is no key for it yet: nedry access {repo}")));
         }
         let keeper = self.hub.keeper_ready().map_err(missing)?;
+        let link = self.hub.link();
+        if title.is_some() && link.protocol < PROTOCOL_TITLE {
+            return Err(missing(format!("the hub has Nedry {}, too old for --title: update it", link.version)));
+        }
         // Before anybody is asked: without this, the approval would be for nothing.
         if !keeper.repos.contains(&format!("{}/{}", repo.owner(), repo.name())) {
             return Err(missing(format!("the keeper may not push to {repo} for this host yet: nedry access {repo}")));
@@ -166,6 +171,7 @@ impl Daemon {
             look,
             reason,
             pull_request,
+            title,
             rule: rule.rule,
             now: now(),
         };

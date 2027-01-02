@@ -265,6 +265,7 @@ fn push_page(p: &Push, code: &str) -> String {
     row(&mut html, "Changes workflows / Cambia workflows", if p.look.workflows { yes } else { no });
     if p.pull_request {
         row(&mut html, "Then / Después", "it opens a pull request to the main branch / abre un pull request a la rama principal");
+        row(&mut html, "Its title / Su título", &text(p.pull_title(), ""));
     }
     if p.look.older_missing {
         row(&mut html, "Note / Nota", "older commits are not in the list / faltan commits anteriores en la lista");

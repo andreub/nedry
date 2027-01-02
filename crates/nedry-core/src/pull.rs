@@ -32,6 +32,14 @@ pub enum PullAct {
     Reopen,
 }
 
+/// The title of a pull request: one line that somebody reads on a phone.
+pub fn check_title(title: &str) -> Result<(), String> {
+    if title.trim().is_empty() || title.chars().count() > MAX_TITLE || title.chars().any(char::is_control) {
+        return Err(format!("the title has to be one line, of {MAX_TITLE} characters at most"));
+    }
+    Ok(())
+}
+
 impl PullAct {
     /// The host looks at it before it asks, and the keeper before it writes.
     pub fn check(&self) -> Result<(), String> {
@@ -51,11 +59,7 @@ impl PullAct {
             PullAct::Comment { body } | PullAct::Review { body, .. } => text(body),
             PullAct::Edit { title: None, body: None } => Err("there is nothing to change".into()),
             PullAct::Edit { title, body } => {
-                let good =
-                    |t: &String| !t.trim().is_empty() && t.chars().count() <= MAX_TITLE && !t.chars().any(char::is_control);
-                if !title.as_ref().is_none_or(good) {
-                    return Err(format!("the title has to be one line, of {MAX_TITLE} characters at most"));
-                }
+                title.as_deref().map_or(Ok(()), check_title)?;
                 body.as_deref().map_or(Ok(()), text)
             }
             PullAct::Close | PullAct::Reopen => Ok(()),

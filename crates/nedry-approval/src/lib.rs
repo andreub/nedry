@@ -617,7 +617,7 @@ mod tests {
         let site = Site { origin: ORIGIN, rp_id: RP };
         let pinned = [pin(&key, "admin")];
         let commit = |c: &str| Commit::try_from(c.repeat(40)).unwrap();
-        let push = |branch: &str| {
+        let titled = |branch: &str, title: &str| {
             let look = Look {
                 commits: vec![],
                 commits_total: 1,
@@ -640,12 +640,14 @@ mod tests {
                 pack_bytes: 4,
                 look,
                 reason: "why".into(),
-                pull_request: false,
+                pull_request: true,
+                title: Some(title.into()),
                 rule: "r".into(),
                 now: 1000,
             };
             PendingPush::new(facts).unwrap()
         };
+        let push = |branch: &str| titled(branch, "feat: x");
         let sign = |p: &PendingPush| key.prove(PUSH_CONTEXT, p.bytes(), ORIGIN, RP).assertion;
         let try_it = |pack: &[u8], who: &str, now: u64, make: &dyn Fn(&PendingPush) -> Assertion| {
             let p = push("bot/x");
@@ -662,6 +664,8 @@ mod tests {
         assert_eq!(refused(b"PACk", "admin", 1001, &sign), Reject::Outdated);
         assert_eq!(refused(b"PACK", "other", 1001, &sign), Reject::ApproverNotAllowed);
         assert_eq!(refused(b"PACK", "admin", 1001, &|_| sign(&push("main"))), Reject::ClientData);
+        // The same push, with another title for its pull request.
+        assert_eq!(refused(b"PACK", "admin", 1001, &|_| sign(&titled("bot/x", "fix: x"))), Reject::ClientData);
         // The signature of a command or of a policy over the same bytes, and half of it.
         assert_eq!(refused(b"PACK", "admin", 1001, &|p| key.sign(p.bytes(), ORIGIN, RP, &Forge::default())), Reject::ClientData);
         let as_policy = |p: &PendingPush| key.prove(POLICY_CONTEXT, p.bytes(), ORIGIN, RP).assertion;

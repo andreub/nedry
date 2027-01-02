@@ -9,6 +9,8 @@ pub const PROTOCOL: u32 = 4;
 pub const PROTOCOL_FAR: u32 = 2;
 /// The first one where a request can wait for hours. An older hub closes it before, so with it every request is short.
 pub const PROTOCOL_LONG: u32 = 3;
+/// The first one where a push can say the title of its pull request. The page of an older hub would not show it.
+pub const PROTOCOL_TITLE: u32 = 4;
 /// The oldest that this version still works with. 0 is Nedry 0.2.0 and older, which do not say it.
 pub const OLDEST_PROTOCOL: u32 = 0;
 /// `PROTOCOL OLDEST VERSION`, in both directions.

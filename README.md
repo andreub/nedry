@@ -275,6 +275,7 @@ git clone git@github.com:example/web.git && cd web                # does not ask
 git switch -c bot/login                                           # a branch of its own, and its commits
 nedry push --reason "Fixes the login" origin bot/login            # waits for your approval
 nedry push --reason "Fixes the login" --pr origin bot/login       # the same, and opens the pull request
+nedry push --reason "Fixes the login" --pr --title "fix: spaces in the login" origin bot/login
 nedry push --reason "It is merged" origin --delete bot/login
 nedry push --reason "New version" origin v1.2.0                   # a tag, of a commit that GitHub already has
 
@@ -293,7 +294,7 @@ nedry pr close 7                                                  # and reopen
 
 To write on a pull request, the agent needs a `git-push` rule for that repository, and the people of that rule approve each thing. The phone shows the whole text, and the title and the author that GitHub has, not what the agent says. Nothing is written if, before you answer, somebody changes its title, closes it or opens it again, or changes the text that an edit replaces. New commits only stop a review. Nedry never approves or merges one: that is yours.
 
-The phone shows the repository, the branch, the commits and the files before you approve. The main branch only changes through a pull request that you merge:
+The phone shows the repository, the branch, the commits and the files before you approve, and the title of the pull request if it opens one. Without `--title` that is the one of the last commit. The main branch only changes through a pull request that you merge:
 
 ```
 $ nedry push --reason "Quick fix" origin main

@@ -46,8 +46,8 @@ pub const MAX_STEPS: usize = 20;
 pub const MAX_FILES: usize = 20;
 pub const MAX_REASON_CHARS: usize = 1000;
 /// Header with the ids of the passkeys that may answer, separated by commas.
-pub use pull::{AskPull, MAX_PULL_TEXT, PendingPull, PullAct, PullFacts, PullNow, PullWrite};
-pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, PROTOCOL_LONG, Speaks, about};
+pub use pull::{AskPull, MAX_PULL_TEXT, PendingPull, PullAct, PullFacts, PullNow, PullWrite, check_title};
+pub use version::{Fit, OLDEST_PROTOCOL, PROTOCOL, PROTOCOL_FAR, PROTOCOL_HEADER, PROTOCOL_LONG, PROTOCOL_TITLE, Speaks, about};
 
 pub const CREDENTIALS_HEADER: &str = "x-nedry-credentials";
 /// Largest JSON message accepted anywhere: the files in base64, plus everything else.
@@ -184,6 +184,9 @@ pub struct AskPush {
     /// To open a pull request too.
     #[serde(default)]
     pub pull_request: bool,
+    /// Of the pull request. Without it, the one of the last commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// To get access to a repository. Somebody has to approve it.
@@ -651,9 +654,29 @@ pub struct Push {
     /// After it, a pull request from that branch to the main one is opened, with the reason in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pull_request: bool,
+    /// Of the pull request, if the requester chose one. An older keeper refuses it instead of using another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub rule: String,
     pub created_at: u64,
     pub expires_at: u64,
+}
+
+impl Push {
+    /// The title of the pull request that it opens. Without a chosen one, the last commit has it, which is signed too.
+    pub fn pull_title(&self) -> &str {
+        let commit = || self.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty());
+        self.title.as_deref().or_else(commit).unwrap_or(self.branch.as_str())
+    }
+
+    /// The host looks at it before it asks, and the keeper before it pushes.
+    pub fn check_title(pull_request: bool, title: Option<&str>) -> Result<(), String> {
+        match title {
+            Some(_) if !pull_request => Err("the title is for a pull request: ask for one too, with --pr".into()),
+            Some(title) => check_title(title),
+            None => Ok(()),
+        }
+    }
 }
 
 /// What the host knows about a push before it asks.
@@ -669,6 +692,7 @@ pub struct PushFacts {
     pub look: Look,
     pub reason: String,
     pub pull_request: bool,
+    pub title: Option<String>,
     pub rule: String,
     pub now: u64,
 }
@@ -699,6 +723,7 @@ impl PendingPush {
             look: facts.look,
             reason: facts.reason,
             pull_request: facts.pull_request,
+            title: facts.title,
             rule: facts.rule,
             created_at: facts.now,
             expires_at: facts.now.saturating_add(REQUEST_SECONDS),

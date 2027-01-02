@@ -106,10 +106,12 @@ pub fn pull_request(api: &impl Calls, push: &Push, main: &str) -> Result<String>
     let path = format!("{at}/pulls?state=open&base={}&head={}:{}", safe(main), push.repo.owner(), safe(branch));
     let open = good(api.call(As::Token(&key), "GET", &path, &Value::Null)?, "the pull requests")?;
     if let Some(one) = open.as_array().and_then(|all| all.first()) {
-        return Ok(plain(text(one, "html_url")));
+        let address = plain(text(one, "html_url"));
+        let other = push.title.as_ref().is_some_and(|t| t != text(one, "title"));
+        let note = if other { " (it was open already and keeps its title: nedry pr edit changes it)" } else { "" };
+        return Ok(address + note);
     }
-    let title = push.look.commits.first().map(|c| c.subject.trim()).filter(|t| !t.is_empty()).unwrap_or(branch);
-    let body = json!({ "title": title, "head": branch, "base": main, "body": push.reason });
+    let body = json!({ "title": push.pull_title(), "head": branch, "base": main, "body": push.reason });
     let made = good(api.call(As::Token(&key), "POST", &format!("{at}/pulls"), &body)?, "the pull request")?;
     Ok(plain(text(&made, "html_url")))
 }

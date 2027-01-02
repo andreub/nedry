@@ -1525,6 +1525,23 @@ fn a_push_shows_its_commits_and_files() {
     assert!(b.text(".target").contains("La rama es nueva") && b.text(".warn").contains("No parte de la rama principal"));
     end(&id);
     b.phase("denied");
+    // The title of the pull request: the chosen one, or the one of the last commit.
+    for (title, shown) in [(None, "Corrige el acceso"), (Some("feat: <b>a</b>\u{202e}b"), "feat: <b>a</b>U+202Eb")] {
+        let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
+            p["pull_request"] = json!(true);
+            if let Some(title) = title {
+                p["title"] = json!(title);
+            }
+        });
+        b.open(&format!("/r/{id}"));
+        b.phase("pending");
+        let seen = b.text("main");
+        assert!(seen.contains(&format!("Título del pull request\n\n{shown}")), "{seen}");
+        assert_eq!(seen.contains("caracteres invisibles"), title.is_some());
+        b.shot(if title.is_some() { "g-title" } else { "g-title-commit" });
+        end(&id);
+        b.phase("denied");
+    }
     // A branch that goes away, and a tag: with a branch at that commit, and without one.
     let id = show_push(&w, &w.key.id, "bot/acceso", |p| {
         p["new"] = Value::Null;
@@ -1573,7 +1590,7 @@ fn a_push_shows_its_commits_and_files() {
         b.phase("denied");
     }
     b.open("/");
-    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(6));
+    assert!(b.text(".recent").contains("example/web") && b.act(json!({ "op": "elements", "at": ".old.k-git" })) == json!(8));
     b.shot("g-history");
 
     // The signature of the page, with the passkey of this browser, is the one that the host asks for.

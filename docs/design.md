@@ -442,7 +442,7 @@ The keeper learns both public keys from a line that `sudo nedry keeper trust` pr
 
 **Automatic rules (later).** They will live in the keeper, approved once with a signature: a requester, a repository, and branches. They can allow deleting and rewriting branches that the same requester made, or that the rule names. The keeper writes down who made each branch. Changing the workflows can only be allowed where Actions is off or GitHub protects the main branch, because a workflow on a branch can give itself permission to write.
 
-**Pull requests.** A push can open one. The rest of what `gh` does with them goes in 0.8.0:
+**Pull requests.** A push can open one. Its title is the one that the requester chose, or the one of the last commit; both are in what is signed, and the page shows it. With a chosen title, the host asks nobody if the hub is too old to show it (before protocol 4), and an older keeper refuses the order. If the branch has one open already, that one keeps its title, and the answer says so. The rest of what `gh` does with them goes in 0.8.0:
 
 - *Read* (`nedry pr`: list, view with comments and reviews, checks, and the end of a log), without asking. Built (`crates/nedry-keeper/src/see.rs`):
   - The host looks at the policy (the same `git-read` rule as `git pull`) and signs the question. The keeper checks that signature, that the question is less than two minutes old, and that the host has that repository. So a hub that was broken into cannot ask on its own. It can bring a question again while it is new, which changes nothing: it saw the answer already.

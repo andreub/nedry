@@ -784,6 +784,24 @@ fn a_push_opens_its_pull_request_only_if_it_was_asked_and_approved() {
     assert!(yes(with(&["origin", "HEAD:bot/x"])).contains("https://github.example/pull/1"));
     assert_eq!(seen("POST /repos/example/web/pulls").len(), before + 1);
 
+    // With a title it says that the one of GitHub stays.
+    let titled = |title: &str, to: &str| {
+        Asked::wait(push(&w, &["origin", to]).env("NEDRY_PULL_REQUEST", "1").env("NEDRY_TITLE", title).spawn().unwrap())
+    };
+    commit(&w, "test: more", "titled");
+    assert!(yes(titled("feat: other", "HEAD:bot/x")).contains("keeps its title"));
+    commit(&w, "test: one for another branch", "another-branch");
+    let asked = titled("feat: <b>spaces</b> in the login", "HEAD:bot/z");
+    assert_eq!(request(&asked)["title"], "feat: <b>spaces</b> in the login");
+    yes(asked);
+    let last = seen("POST /repos/example/web/pulls").pop().unwrap();
+    assert_eq!((&last["title"], &last["head"]), (&json!("feat: <b>spaces</b> in the login"), &json!("bot/z")));
+    // Nobody is asked for these.
+    for (title, pull, why) in [("feat: x", "0", "with --pr"), (&*"x".repeat(257), "1", "256 characters")] {
+        let mut refused = push(&w, &["origin", "HEAD:bot/w"]);
+        fails(&refused.env("NEDRY_PULL_REQUEST", pull).env("NEDRY_TITLE", title).output().unwrap(), why);
+    }
+
     let out = push(&w, &["origin", "--delete", "bot/x"]).env("NEDRY_PULL_REQUEST", "1").output().unwrap();
     fails(&out, "a pull request is for a branch that is pushed");
 }

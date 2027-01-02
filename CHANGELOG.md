@@ -8,6 +8,7 @@ What changes for whoever uses Nedry. The newest version is first. Update the hub
 
 - **Agents read pull requests without asking**: `nedry pr list`, `view` (with comments and reviews), `checks` and `log`. Only in the repositories that they can read already, and with a token that can only read.
 - **Agents write on pull requests, each time with your approval**: `nedry pr comment`, `review`, `edit`, `close` and `reopen`. The phone shows the pull request as GitHub has it, and the whole text. Nedry never approves or merges one.
+- **The title of a pull request can be chosen**: `nedry push --pr --title "feat: …"`. The phone shows it before you approve, also when it comes from the last commit. It needs the hub and the keeper of this version.
 - **The name of the GitHub App says where a push comes from**: Nedry proposes `nedry-HOST-agents`, and says before you create it that GitHub shows that name as the author.
 
 ### Fixed

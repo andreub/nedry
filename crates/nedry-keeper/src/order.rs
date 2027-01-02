@@ -111,6 +111,7 @@ pub fn push(order: &Order, hosts: &[Trusted], now: u64) -> Result<GoodPush, Stri
     if push.old.is_none() && push.new.is_none() {
         return Err("there is nothing to push".into());
     }
+    Push::check_title(push.pull_request, push.title.as_deref())?;
     Ok(GoodPush { push, by })
 }
 
@@ -315,6 +316,13 @@ pub(crate) mod tests {
         other["branch"] = "bot/y".into();
         let other = order_for(&w, &other);
         let bytes = unb64(&good.bytes).unwrap();
+        let titled = |title: &str| {
+            let mut what = asked();
+            (what["pull_request"], what["title"]) = (true.into(), title.into());
+            order_for(&w, &what)
+        };
+        let (title, title_later) = (titled("feat: x"), titled("fix: x"));
+        assert_eq!(push(&title, &w.known, 1100).unwrap().push().pull_title(), "feat: x");
         let stranger = HostKey::new();
         let half = HostSeal { es256: good.host.es256.clone(), mldsa65: stranger.seal(&bytes, PUSH_HOST_CONTEXT).mldsa65 };
         let (ends_host, ends_approval) = ("did not sign", "approval is not valid");
@@ -334,6 +342,8 @@ pub(crate) mod tests {
                 Order { answer: w.phone.sign(&bytes, ORIGIN, RP, &Forge::default()), ..good.clone() },
                 ends_approval,
             ),
+            ("a title changed after the signatures", Order { bytes: title_later.bytes.clone(), ..title.clone() }, ends_host),
+            ("the approval of another title", Order { answer: title.answer.clone(), ..title_later.clone() }, ends_approval),
             ("another kind", Order { kind: OrderKind::Access, ..good.clone() }, "another kind"),
         ] {
             let said = push(&bad, &w.known, 1100).unwrap_err();
@@ -361,6 +371,13 @@ pub(crate) mod tests {
             let mut what = asked();
             what[field] = value.clone();
             assert!(push(&order_for(&w, &what), &w.known, 1100).is_err(), "{field}: {value}");
+        }
+        for (title, pull_request) in
+            [("x".repeat(257), true), (String::new(), true), ("a\nb".into(), true), ("feat: x".into(), false)]
+        {
+            let mut what = asked();
+            (what["title"], what["pull_request"]) = (title.clone().into(), pull_request.into());
+            assert!(push(&order_for(&w, &what), &w.known, 1100).unwrap_err().contains("the title"), "{title:?}");
         }
         for (old, new) in [(one.clone(), json!(null)), (one.clone(), json!("2".repeat(40)))] {
             let mut what = asked();
